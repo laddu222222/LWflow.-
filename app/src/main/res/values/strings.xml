@@ -1,1 +1,3 @@
-<string name="default_web_client_id">placeholder-client-id</string>
+<resources>
+    <string name="app_name">LWflow</string>
+</resources>

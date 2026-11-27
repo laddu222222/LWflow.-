@@ -30,14 +30,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -56,6 +57,8 @@ import com.example.data.local.LwflowDatabase
 import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.LearningRepository
 import com.example.data.remote.authStateFlow
+import com.example.data.remote.safeCredentialManager
+import com.example.data.remote.safeFirebaseAuth
 import com.example.data.remote.signOut
 import com.example.domain.model.ThemePreference
 import com.example.ui.screens.AuthScreen
@@ -70,9 +73,9 @@ import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SectionLessonScreen
 import com.example.ui.theme.LWflowTheme
 import com.example.ui.viewmodel.LwflowViewModel
-import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.flowOf
 
 private object LwflowRoutes {
   const val HOME = "home"
@@ -119,30 +122,54 @@ fun LwflowAppRoot() {
       ThemePreference.DARK -> true
     }
 
-  val auth = Firebase.auth
-  val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+  val auth = remember(context) { safeFirebaseAuth(context) }
+  val currentUser by
+    remember(auth) { auth?.authStateFlow() ?: flowOf(null) }
+      .collectAsStateWithLifecycle(initialValue = auth?.currentUser)
+  var offlineMode by remember { mutableStateOf(false) }
 
   LWflowTheme(darkTheme = isDark) {
     val user = currentUser
-    if (user == null) {
-      AuthScreen(onAuthSuccess = {})
-    } else {
-      key(user.uid) {
-        AuthenticatedLwflowShell(user = user)
+    when {
+      user != null -> {
+        key(user.uid) {
+          AuthenticatedLwflowShell(user = user, auth = auth, onExitOffline = {})
+        }
+      }
+      auth == null && offlineMode -> {
+        key("local_offline") {
+          AuthenticatedLwflowShell(
+            user = null,
+            auth = null,
+            onExitOffline = { offlineMode = false },
+          )
+        }
+      }
+      else -> {
+        AuthScreen(
+          isFirebaseConfigured = auth != null,
+          onContinueOffline = { offlineMode = true },
+          onAuthSuccess = {},
+        )
       }
     }
   }
 }
 
 @Composable
-private fun AuthenticatedLwflowShell(user: FirebaseUser) {
+private fun AuthenticatedLwflowShell(
+  user: FirebaseUser?,
+  auth: FirebaseAuth?,
+  onExitOffline: () -> Unit,
+) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val credentialManager = remember(context) { CredentialManager.create(context) }
+  val credentialManager = remember(context) { safeCredentialManager(context) }
+  val effectiveUid = user?.uid ?: "local_offline"
 
   val viewModel: LwflowViewModel =
     viewModel(
-      key = user.uid,
+      key = effectiveUid,
       factory =
         viewModelFactory {
           initializer {
@@ -155,7 +182,7 @@ private fun AuthenticatedLwflowShell(user: FirebaseUser) {
               localDao = dao,
               preferences = UserPreferencesDataStore(app),
               connectivityObserver = ConnectivityObserver(app),
-              currentUserId = user.uid,
+              currentUserId = effectiveUid,
               currentUser = user,
             )
           }
@@ -248,7 +275,7 @@ private fun AuthenticatedLwflowShell(user: FirebaseUser) {
               HomeDashboardScreen(
                 learningState = learningState,
                 curriculum = viewModel.curriculum,
-                fallbackDisplayName = user.displayName ?: "Learner",
+                fallbackDisplayName = user?.displayName ?: "Learner",
                 onOpenSection = { sectionId ->
                   navController.navigate(LwflowRoutes.sectionLesson(sectionId))
                 },
@@ -309,12 +336,18 @@ private fun AuthenticatedLwflowShell(user: FirebaseUser) {
               ProfileSettingsScreen(
                 learningState = learningState,
                 themePreference = themePreference,
-                fallbackName = user.displayName ?: "LWflow Learner",
-                fallbackEmail = user.email,
+                fallbackName = user?.displayName ?: "Offline Learner",
+                fallbackEmail = user?.email ?: "Local offline mode (Firebase not configured)",
                 onBack = { navController.popBackStack() },
                 onSetThemePreference = viewModel::setThemePreference,
                 onRetrySync = viewModel::retryPendingSync,
-                onSignOut = { signOut(credentialManager, scope) },
+                onSignOut = {
+                  if (user != null) {
+                    signOut(credentialManager, scope, auth = auth)
+                  } else {
+                    onExitOffline()
+                  }
+                },
                 onDeleteCloudData = viewModel::deleteAllLearningData,
               )
             }

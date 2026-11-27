@@ -11,10 +11,9 @@ import com.example.domain.model.Section
 import com.example.domain.model.SectionProgress
 import com.example.domain.model.UserNote
 import com.example.domain.model.UserProfile
-import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -31,24 +30,25 @@ import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 class LearningRepository(
-  private val db: FirebaseFirestore,
+  private val db: FirebaseFirestore?,
   private val localDao: LwflowLocalDao,
-  private val auth: FirebaseAuth = Firebase.auth,
+  private val auth: FirebaseAuth?,
 ) {
   constructor(
     context: Context,
     localDao: LwflowLocalDao,
   ) : this(
-    db =
-      FirebaseFirestore.getInstance(
-        context.applicationContext.getString(R.string.firestore_database_id)
-      ),
+    db = safeFirestore(context),
     localDao = localDao,
+    auth = safeFirebaseAuth(context),
   )
 
   private fun requireUserId(expectedUid: String? = null): String {
+    val activeAuth =
+      auth
+        ?: throw IllegalStateException("Firebase is not configured; cloud sync is unavailable.")
     val uid =
-      auth.currentUser?.uid
+      activeAuth.currentUser?.uid
         ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     if (expectedUid != null) {
       check(uid == expectedUid) { "Signed-in user changed; refusing cross-user operation." }
@@ -57,13 +57,15 @@ class LearningRepository(
   }
 
   fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
-    if (userId.isBlank() || auth.currentUser?.uid != userId) {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null || userId.isBlank() || activeAuth.currentUser?.uid != userId) {
       emit(null)
       return@flow
     }
     val path = "users/$userId"
     emitAll(
-      db.collection("users")
+      firestore.collection("users")
         .document(userId)
         .snapshots()
         .map { snapshot ->
@@ -83,13 +85,33 @@ class LearningRepository(
   }
 
   fun observeSectionProgress(userId: String): Flow<List<SectionProgress>> = flow {
-    if (userId.isBlank() || auth.currentUser?.uid != userId) {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emitAll(
+        localDao.observePendingSync(userId).map { list ->
+          list.map { item ->
+            SectionProgress(
+              id = item.sectionId,
+              sectionId = item.sectionId,
+              milestoneId = item.milestoneId,
+              categoryId = item.categoryId,
+              completed = item.completed,
+              contentVersion = item.contentVersion,
+              lastVisitedAt = Timestamp(item.queuedAtEpochMs / 1000L, 0),
+            )
+          }
+        }
+      )
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
       emit(emptyList())
       return@flow
     }
     val path = "users/$userId/sectionProgress"
     emitAll(
-      db.collection("users")
+      firestore.collection("users")
         .document(userId)
         .collection("sectionProgress")
         .snapshots()
@@ -106,13 +128,15 @@ class LearningRepository(
   }
 
   fun observeBookmarks(userId: String): Flow<List<Bookmark>> = flow {
-    if (userId.isBlank() || auth.currentUser?.uid != userId) {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null || userId.isBlank() || activeAuth.currentUser?.uid != userId) {
       emit(emptyList())
       return@flow
     }
     val path = "users/$userId/bookmarks"
     emitAll(
-      db.collection("users")
+      firestore.collection("users")
         .document(userId)
         .collection("bookmarks")
         .orderBy("createdAt", Query.Direction.DESCENDING)
@@ -130,13 +154,15 @@ class LearningRepository(
   }
 
   fun observeNotes(userId: String): Flow<List<UserNote>> = flow {
-    if (userId.isBlank() || auth.currentUser?.uid != userId) {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null || userId.isBlank() || activeAuth.currentUser?.uid != userId) {
       emit(emptyList())
       return@flow
     }
     val path = "users/$userId/notes"
     emitAll(
-      db.collection("users")
+      firestore.collection("users")
         .document(userId)
         .collection("notes")
         .orderBy("updatedAt", Query.Direction.DESCENDING)
@@ -154,13 +180,15 @@ class LearningRepository(
   }
 
   fun observeQuizAttempts(userId: String): Flow<List<QuizAttempt>> = flow {
-    if (userId.isBlank() || auth.currentUser?.uid != userId) {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null || userId.isBlank() || activeAuth.currentUser?.uid != userId) {
       emit(emptyList())
       return@flow
     }
     val path = "users/$userId/quizAttempts"
     emitAll(
-      db.collection("users")
+      firestore.collection("users")
         .document(userId)
         .collection("quizAttempts")
         .orderBy("submittedAt", Query.Direction.DESCENDING)
@@ -181,16 +209,17 @@ class LearningRepository(
     localDao.observePendingSync(userId).map { it.size }
 
   suspend fun ensureUserProfile(user: FirebaseUser): Result<Unit> {
+    val firestore = db ?: return Result.failure(IllegalStateException("Firebase is not configured."))
     val path = "users/${user.uid}"
     return try {
       val uid = requireUserId(user.uid)
-      val userRef = db.collection("users").document(uid)
+      val userRef = firestore.collection("users").document(uid)
       val displayName =
         (user.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: "LWflow Learner").take(80)
       val email = user.email?.trim()?.takeIf { it.isNotEmpty() }?.take(160)
       val photoUrl = user.photoUrl?.toString()?.takeIf { it.isNotEmpty() }?.take(500)
 
-      db.runTransaction { tx ->
+      firestore.runTransaction { tx ->
           val existing = tx.get(userRef)
           if (!existing.exists()) {
             val payload =
@@ -229,14 +258,15 @@ class LearningRepository(
   }
 
   suspend fun recordSectionVisited(userId: String, section: Section): Result<Unit> {
+    val firestore = db ?: return Result.success(Unit)
     val path = "users/$userId/sectionProgress/${section.id}"
     return try {
       val uid = requireUserId(userId)
       val progressRef =
-        db.collection("users").document(uid).collection("sectionProgress").document(section.id)
-      val userRef = db.collection("users").document(uid)
+        firestore.collection("users").document(uid).collection("sectionProgress").document(section.id)
+      val userRef = firestore.collection("users").document(uid)
 
-      db.runTransaction { tx ->
+      firestore.runTransaction { tx ->
           val progressSnap = tx.get(progressRef)
           val userSnap = tx.get(userRef)
           if (!progressSnap.exists()) {
@@ -289,6 +319,20 @@ class LearningRepository(
     section: Section,
     completed: Boolean,
   ): Result<Unit> {
+    if (db == null || auth == null) {
+      localDao.upsertPendingSync(
+        PendingProgressSyncEntity(
+          sectionId = section.id,
+          userId = userId,
+          milestoneId = section.milestoneId,
+          categoryId = section.categoryId,
+          completed = completed,
+          contentVersion = section.contentVersion.toLong(),
+          queuedAtEpochMs = System.currentTimeMillis(),
+        )
+      )
+      return Result.failure(IllegalStateException("Saved locally; Firebase is not configured."))
+    }
     val path = "users/$userId/sectionProgress/${section.id}"
     return try {
       val uid = requireUserId(userId)
@@ -316,6 +360,9 @@ class LearningRepository(
   }
 
   suspend fun flushPendingSync(userId: String): Result<Int> {
+    if (db == null || auth == null) {
+      return Result.failure(IllegalStateException("Firebase is not configured."))
+    }
     return try {
       val uid = requireUserId(userId)
       val pending = localDao.getPendingSync(uid)
@@ -349,11 +396,13 @@ class LearningRepository(
     completed: Boolean,
     contentVersion: Long,
   ) {
+    val firestore =
+      db ?: throw IllegalStateException("Firebase is not configured.")
     val progressRef =
-      db.collection("users").document(uid).collection("sectionProgress").document(sectionId)
-    val userRef = db.collection("users").document(uid)
+      firestore.collection("users").document(uid).collection("sectionProgress").document(sectionId)
+    val userRef = firestore.collection("users").document(uid)
 
-    db.runTransaction { tx ->
+    firestore.runTransaction { tx ->
         val progressSnap = tx.get(progressRef)
         val userSnap = tx.get(userRef)
 
@@ -406,10 +455,11 @@ class LearningRepository(
     section: Section,
     currentlyBookmarked: Boolean,
   ): Result<Unit> {
+    val firestore = db ?: return Result.failure(IllegalStateException("Firebase is not configured."))
     val path = "users/$userId/bookmarks/${section.id}"
     return try {
       val uid = requireUserId(userId)
-      val ref = db.collection("users").document(uid).collection("bookmarks").document(section.id)
+      val ref = firestore.collection("users").document(uid).collection("bookmarks").document(section.id)
       if (currentlyBookmarked) {
         ref.delete().await()
       } else {
@@ -438,6 +488,7 @@ class LearningRepository(
   }
 
   suspend fun addNote(userId: String, section: Section, rawContent: String): Result<Unit> {
+    val firestore = db ?: return Result.failure(IllegalStateException("Firebase is not configured."))
     val trimmed = rawContent.trim()
     if (trimmed.isEmpty() || trimmed.length > 4000) {
       return Result.failure(IllegalArgumentException("Note must be between 1 and 4000 characters."))
@@ -446,7 +497,7 @@ class LearningRepository(
     val path = "users/$userId/notes/$noteId"
     return try {
       val uid = requireUserId(userId)
-      db.collection("users")
+      firestore.collection("users")
         .document(uid)
         .collection("notes")
         .document(noteId)
@@ -471,6 +522,7 @@ class LearningRepository(
   }
 
   suspend fun updateNote(userId: String, noteId: String, rawContent: String): Result<Unit> {
+    val firestore = db ?: return Result.failure(IllegalStateException("Firebase is not configured."))
     val trimmed = rawContent.trim()
     if (noteId.isBlank() || trimmed.isEmpty() || trimmed.length > 4000) {
       return Result.failure(IllegalArgumentException("Note must be between 1 and 4000 characters."))
@@ -478,7 +530,7 @@ class LearningRepository(
     val path = "users/$userId/notes/$noteId"
     return try {
       val uid = requireUserId(userId)
-      db.collection("users")
+      firestore.collection("users")
         .document(uid)
         .collection("notes")
         .document(noteId)
@@ -499,13 +551,14 @@ class LearningRepository(
   }
 
   suspend fun deleteNote(userId: String, noteId: String): Result<Unit> {
+    val firestore = db ?: return Result.failure(IllegalStateException("Firebase is not configured."))
     if (noteId.isBlank()) {
       return Result.failure(IllegalArgumentException("Note ID is required."))
     }
     val path = "users/$userId/notes/$noteId"
     return try {
       val uid = requireUserId(userId)
-      db.collection("users").document(uid).collection("notes").document(noteId).delete().await()
+      firestore.collection("users").document(uid).collection("notes").document(noteId).delete().await()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -524,19 +577,32 @@ class LearningRepository(
       return Result.failure(IllegalStateException("No quiz questions available for this section."))
     }
     val attemptId = "quiz_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+    val (score, outcomes) = ProgressCalculator.gradeQuiz(section.quiz, selectedByQuestion)
+    val total = section.quiz.size
+    val passed = score * 2 >= total
+    val firestore = db
+    if (firestore == null || auth == null) {
+      return Result.success(
+        QuizAttemptResult(
+          attemptId = attemptId,
+          sectionId = section.id,
+          score = score,
+          totalQuestions = total,
+          passed = passed,
+          questionOutcomes = outcomes,
+        )
+      )
+    }
     val path = "users/$userId/quizAttempts/$attemptId"
     return try {
       val uid = requireUserId(userId)
-      val (score, outcomes) = ProgressCalculator.gradeQuiz(section.quiz, selectedByQuestion)
-      val total = section.quiz.size
-      val passed = score * 2 >= total
       val serializedAnswers =
         section.quiz.map { q ->
           val chosen = selectedByQuestion[q.id].orEmpty().sorted().joinToString(",")
           "${q.id}:$chosen"
         }
 
-      db.collection("users")
+      firestore.collection("users")
         .document(uid)
         .collection("quizAttempts")
         .document(attemptId)
@@ -572,15 +638,19 @@ class LearningRepository(
   }
 
   suspend fun deleteAccountLearningData(userId: String): Result<Unit> {
+    val firestore = db ?: run {
+      localDao.clearPendingSyncForUser(userId)
+      return Result.success(Unit)
+    }
     val path = "users/$userId"
     return try {
       val uid = requireUserId(userId)
-      val userDoc = db.collection("users").document(uid)
+      val userDoc = firestore.collection("users").document(uid)
       val subcollections = listOf("sectionProgress", "bookmarks", "notes", "quizAttempts")
       for (sub in subcollections) {
         val docs = userDoc.collection(sub).get().await().documents
         docs.chunked(400).forEach { chunk ->
-          val batch = db.batch()
+          val batch = firestore.batch()
           chunk.forEach { batch.delete(it.reference) }
           batch.commit().await()
         }
@@ -606,7 +676,7 @@ class LearningRepository(
       generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
     if (firestoreError == null && error is CancellationException) throw error
     val exceptionToLog = firestoreError ?: (error as? Exception)
-    if (exceptionToLog != null && auth.currentUser?.uid == expectedUid) {
+    if (exceptionToLog != null && auth?.currentUser?.uid == expectedUid) {
       handleFirestoreError(exceptionToLog, op, path)
     }
     throw error

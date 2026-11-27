@@ -29,6 +29,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,9 +47,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.data.remote.attemptAutoSignIn
 import com.example.data.remote.onGoogleSignInClicked
+import com.example.data.remote.safeCredentialManager
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LwflowBrandMark
 
@@ -56,16 +57,22 @@ import com.example.ui.components.LwflowBrandMark
 fun AuthScreen(
   onAuthSuccess: () -> Unit,
   modifier: Modifier = Modifier,
+  isFirebaseConfigured: Boolean = true,
+  onContinueOffline: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val credentialManager = remember(context) { CredentialManager.create(context) }
+  val credentialManager = remember(context) { safeCredentialManager(context) }
 
-  var isCheckingAutoSignIn by remember { mutableStateOf(true) }
+  var isCheckingAutoSignIn by remember { mutableStateOf(isFirebaseConfigured) }
   var isSigningIn by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
 
-  LaunchedEffect(Unit) {
+  LaunchedEffect(isFirebaseConfigured) {
+    if (!isFirebaseConfigured) {
+      isCheckingAutoSignIn = false
+      return@LaunchedEffect
+    }
     attemptAutoSignIn(
       context = context,
       credentialManager = credentialManager,
@@ -159,7 +166,13 @@ fun AuthScreen(
 
       Spacer(Modifier.height(28.dp))
 
-      if (errorMessage != null) {
+      if (!isFirebaseConfigured) {
+        ErrorStateCard(
+          message =
+            "Cloud sign-in is unavailable because Firebase (google-services.json) is missing or uses placeholder values. You can still browse all 500 sections offline."
+        )
+        Spacer(Modifier.height(16.dp))
+      } else if (errorMessage != null) {
         ErrorStateCard(message = errorMessage!!)
         Spacer(Modifier.height(16.dp))
       }
@@ -171,49 +184,70 @@ fun AuthScreen(
       ) {
         Column(modifier = Modifier.padding(20.dp)) {
           Text(
-            text = "Sign in to start learning",
+            text = if (isFirebaseConfigured) "Sign in to start learning" else "Offline curriculum mode",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
           )
           Spacer(Modifier.height(4.dp))
           Text(
-            text = "Use your Google account to save progress, bookmarks, notes, and quiz scores.",
+            text =
+              if (isFirebaseConfigured)
+                "Use your Google account to save progress, bookmarks, notes, and quiz scores."
+              else
+                "Explore all 10 categories, 50 milestones, 500 sections, and local progress without cloud sync.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Spacer(Modifier.height(16.dp))
-          Button(
-            onClick = {
-              errorMessage = null
-              isSigningIn = true
-              onGoogleSignInClicked(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = {
-                  isSigningIn = false
-                  onAuthSuccess()
-                },
-                onAuthError = { msg ->
-                  isSigningIn = false
-                  errorMessage = msg
-                },
-                scope = scope,
-                onAuthCancelled = { isSigningIn = false },
-              )
-            },
-            enabled = !isSigningIn && !isCheckingAutoSignIn,
-            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("google_sign_in_button"),
-          ) {
-            if (isSigningIn || isCheckingAutoSignIn) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                strokeWidth = 2.5.dp,
-                color = MaterialTheme.colorScheme.onPrimary,
-              )
-              Spacer(Modifier.width(10.dp))
-              Text(if (isCheckingAutoSignIn) "Checking session..." else "Signing in...")
-            } else {
-              Text("Sign in with Google")
+          if (isFirebaseConfigured) {
+            Button(
+              onClick = {
+                errorMessage = null
+                isSigningIn = true
+                onGoogleSignInClicked(
+                  context = context,
+                  credentialManager = credentialManager,
+                  onAuthSuccess = {
+                    isSigningIn = false
+                    onAuthSuccess()
+                  },
+                  onAuthError = { msg ->
+                    isSigningIn = false
+                    errorMessage = msg
+                  },
+                  scope = scope,
+                  onAuthCancelled = { isSigningIn = false },
+                )
+              },
+              enabled = !isSigningIn && !isCheckingAutoSignIn,
+              modifier = Modifier.fillMaxWidth().height(52.dp).testTag("google_sign_in_button"),
+            ) {
+              if (isSigningIn || isCheckingAutoSignIn) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(22.dp),
+                  strokeWidth = 2.5.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(if (isCheckingAutoSignIn) "Checking session..." else "Signing in...")
+              } else {
+                Text("Sign in with Google")
+              }
+            }
+          } else {
+            Button(
+              onClick = onContinueOffline,
+              modifier = Modifier.fillMaxWidth().height(52.dp).testTag("continue_offline_button"),
+            ) {
+              Text("Explore Curriculum Offline")
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+              onClick = {},
+              enabled = false,
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("google_sign_in_button"),
+            ) {
+              Text("Google Sign-In Unavailable")
             }
           }
         }
