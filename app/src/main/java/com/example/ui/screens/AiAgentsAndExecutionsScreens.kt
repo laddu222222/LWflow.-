@@ -1,0 +1,510 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiProviderType
+import com.example.domain.model.ExecutionStatus
+import com.example.domain.model.UiState
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErrorStateCard
+import com.example.ui.components.JsonCodeBlock
+import com.example.ui.components.PillTone
+import com.example.ui.components.StatusPill
+import com.example.ui.components.pillTone
+import com.example.ui.viewmodel.AiTestUiState
+import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
+import kotlin.math.roundToInt
+
+private val geminiModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AiAgentsScreen(
+  dashboardState: UiState<WorkspaceDashboardSnapshot>,
+  aiTestState: AiTestUiState,
+  onBack: () -> Unit,
+  onSaveAgent: (
+    workspaceId: String,
+    name: String,
+    provider: AiProviderType,
+    modelId: String,
+    systemPrompt: String,
+    allowedTools: List<String>,
+    requireApproval: Boolean,
+    temperature: Double,
+    onSaved: () -> Unit,
+  ) -> Unit,
+  onRunAgentTest: (workspaceId: String, agent: AiAgentConfig, promptInput: String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  BackHandler(onBack = onBack)
+
+  var name by remember { mutableStateOf("") }
+  var provider by remember { mutableStateOf(AiProviderType.GEMINI) }
+  var modelId by remember { mutableStateOf("gemini-3.8-flash") }
+  var systemPrompt by remember { mutableStateOf("You are an enterprise automation assistant. Return concise structured outputs.") }
+  var requireApproval by remember { mutableStateOf(true) }
+  var temperature by remember { mutableFloatStateOf(0.3f) }
+  var promptInput by remember { mutableStateOf("Triage incoming customer escalation: API returned 502 on webhook delivery.") }
+
+  Scaffold(
+    modifier = modifier.fillMaxSize(),
+    topBar = {
+      TopAppBar(
+        title = { Text("AI Agents & Models", fontWeight = FontWeight.Bold) },
+        navigationIcon = {
+          IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          }
+        },
+      )
+    },
+  ) { innerPadding ->
+    when (dashboardState) {
+      is UiState.Loading -> {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator()
+        }
+      }
+      is UiState.Error -> {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
+          ErrorStateCard(message = dashboardState.message)
+        }
+      }
+      is UiState.Success -> {
+        val data = dashboardState.data
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
+          LazyColumn(
+            modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            item {
+              Card(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Text("Configure AI Agent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                  OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Agent Name (e.g. Incident Triage Agent)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_agent_name_input"),
+                  )
+                  LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AiProviderType.entries) { p ->
+                      FilterChip(
+                        selected = provider == p,
+                        onClick = {
+                          provider = p
+                          modelId = p.defaultModel
+                        },
+                        label = { Text(p.name) },
+                      )
+                    }
+                  }
+                  if (provider == AiProviderType.GEMINI) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      items(geminiModels) { gm ->
+                        FilterChip(
+                          selected = modelId == gm,
+                          onClick = { modelId = gm },
+                          label = { Text(gm) },
+                        )
+                      }
+                    }
+                  } else {
+                    Text(
+                      text = "${provider.label} executes through your backend worker. Use Google Gemini for live in-app execution via Firebase AI Logic.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  OutlinedTextField(
+                    value = systemPrompt,
+                    onValueChange = { systemPrompt = it },
+                    label = { Text("System Prompt & Guardrails") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                  )
+                  Column {
+                    Text(
+                      text = "Temperature: ${(temperature * 10f).roundToInt() / 10f}",
+                      style = MaterialTheme.typography.labelMedium,
+                    )
+                    Slider(
+                      value = temperature,
+                      onValueChange = { temperature = it },
+                      valueRange = 0f..1.5f,
+                    )
+                  }
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text("Require human approval before tool side-effects", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = requireApproval, onCheckedChange = { requireApproval = it })
+                  }
+                  Button(
+                    onClick = {
+                      onSaveAgent(
+                        data.activeWorkspace.workspaceId,
+                        name,
+                        provider,
+                        modelId,
+                        systemPrompt,
+                        data.mcpServers.flatMap { it.parsedTools() }.map { it.name }.take(10),
+                        requireApproval,
+                        temperature.toDouble(),
+                      ) {
+                        name = ""
+                      }
+                    },
+                    enabled = name.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("ai_agent_save_button"),
+                  ) {
+                    Text("Save AI Agent")
+                  }
+                }
+              }
+            }
+
+            item {
+              OutlinedTextField(
+                value = promptInput,
+                onValueChange = { promptInput = it },
+                label = { Text("Test Input Prompt (sent to selected agent)") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth().testTag("ai_test_prompt_input"),
+              )
+            }
+
+            if (aiTestState.outputText != null || aiTestState.errorText != null) {
+              item {
+                if (aiTestState.errorText != null) {
+                  ErrorStateCard(message = aiTestState.errorText)
+                } else {
+                  Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                  ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                      Text("Live Gemini Response", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                      Text(aiTestState.outputText.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                    }
+                  }
+                }
+              }
+            }
+
+            if (data.aiAgents.isEmpty()) {
+              item {
+                EmptyStateCard(
+                  icon = Icons.Default.AutoAwesome,
+                  title = "No AI agents configured",
+                  message = "Create a Gemini agent above to run live prompts and connect MCP tools.",
+                )
+              }
+            } else {
+              items(data.aiAgents, key = { it.agentId }) { agent ->
+                val isTestingThis = aiTestState.isRunning && aiTestState.agentId == agent.agentId
+                Card(
+                  modifier = Modifier.fillMaxWidth(),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                  Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(agent.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("${agent.provider.uppercase()} • ${agent.modelId}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                      }
+                      StatusPill(
+                        label = if (agent.requireApproval) "Approval Gated" else "Autonomous",
+                        tone = if (agent.requireApproval) PillTone.WARNING else PillTone.SUCCESS,
+                      )
+                    }
+                    if (agent.systemPrompt.isNotBlank()) {
+                      Text(agent.systemPrompt, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(
+                      onClick = { onRunAgentTest(data.activeWorkspace.workspaceId, agent, promptInput) },
+                      enabled = !aiTestState.isRunning,
+                      modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("run_agent_${agent.agentId}"),
+                    ) {
+                      if (isTestingThis) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Running Gemini...")
+                      } else {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Run Live Test")
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExecutionsScreen(
+  dashboardState: UiState<WorkspaceDashboardSnapshot>,
+  onOpenExecutionDetail: (String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var searchQuery by remember { mutableStateOf("") }
+  var selectedStatus by remember { mutableStateOf<ExecutionStatus?>(null) }
+
+  Column(modifier = modifier.fillMaxSize()) {
+    TopAppBar(title = { Text("Execution Logs", fontWeight = FontWeight.Bold) })
+
+    when (dashboardState) {
+      is UiState.Loading -> {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator()
+        }
+      }
+      is UiState.Error -> {
+        Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+          ErrorStateCard(message = dashboardState.message)
+        }
+      }
+      is UiState.Success -> {
+        val runs = dashboardState.data.executions
+        val filtered =
+          remember(runs, searchQuery, selectedStatus) {
+            val q = searchQuery.trim().lowercase()
+            runs.filter { exec ->
+              val statusOk = selectedStatus == null || exec.parsedStatus() == selectedStatus
+              val queryOk =
+                q.isEmpty() ||
+                  exec.workflowName.lowercase().contains(q) ||
+                  exec.errorSummary.orEmpty().lowercase().contains(q)
+              statusOk && queryOk
+            }
+          }
+
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+          LazyColumn(
+            modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            item {
+              OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text("Search executions or errors") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("executions_search_input"),
+              )
+            }
+            item {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                  FilterChip(
+                    selected = selectedStatus == null,
+                    onClick = { selectedStatus = null },
+                    label = { Text("All (${runs.size})") },
+                  )
+                }
+                items(ExecutionStatus.entries) { status ->
+                  FilterChip(
+                    selected = selectedStatus == status,
+                    onClick = { selectedStatus = if (selectedStatus == status) null else status },
+                    label = { Text(status.label) },
+                  )
+                }
+              }
+            }
+
+            if (filtered.isEmpty()) {
+              item {
+                EmptyStateCard(
+                  icon = Icons.Default.History,
+                  title = "No execution logs yet",
+                  message = "Run a Workflow Test Preview or AI Agent test to inspect node-by-node execution traces.",
+                )
+              }
+            } else {
+              items(filtered, key = { it.executionId }) { exec ->
+                ExecutionSummaryRow(exec = exec, onClick = { onOpenExecutionDetail(exec.executionId) })
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExecutionDetailScreen(
+  executionId: String,
+  dashboardState: UiState<WorkspaceDashboardSnapshot>,
+  onBack: () -> Unit,
+  onOpenWorkflowById: (String) -> Unit,
+  onCopied: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  BackHandler(onBack = onBack)
+
+  Scaffold(
+    modifier = modifier.fillMaxSize(),
+    topBar = {
+      TopAppBar(
+        title = { Text("Execution Trace", fontWeight = FontWeight.Bold) },
+        navigationIcon = {
+          IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          }
+        },
+      )
+    },
+  ) { innerPadding ->
+    val snapshot = (dashboardState as? UiState.Success)?.data
+    val exec = snapshot?.executions?.firstOrNull { it.executionId == executionId }
+    if (exec == null) {
+      Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
+        ErrorStateCard(message = "Execution record not found.")
+      }
+      return@Scaffold
+    }
+
+    val steps = exec.parsedNodeResults()
+    Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
+      LazyColumn(
+        modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        item {
+          Card(
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(exec.workflowName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusPill(label = exec.parsedStatus().label, tone = exec.parsedStatus().pillTone())
+                StatusPill(label = exec.parsedMode().label, tone = exec.parsedMode().pillTone())
+                StatusPill(label = "${exec.durationMs}ms")
+              }
+              if (!exec.errorSummary.isNullOrBlank()) {
+                Text(exec.errorSummary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+              }
+              if (snapshot.workflows.any { it.workflowId == exec.workflowId }) {
+                OutlinedButton(
+                  onClick = { onOpenWorkflowById(exec.workflowId) },
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                  Text("Open Workflow in Editor")
+                }
+              }
+            }
+          }
+        }
+
+        item {
+          Text("Node Steps (${steps.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        }
+
+        items(steps) { step ->
+          val stepStatus = ExecutionStatus.fromWire(step.status)
+          Card(
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(step.nodeLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                StatusPill(label = "${stepStatus.label} • ${step.durationMs}ms", tone = stepStatus.pillTone())
+              }
+              if (!step.errorMessage.isNullOrBlank()) {
+                Text(step.errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+              }
+              JsonCodeBlock(
+                title = "REDACTED OUTPUT (${step.nodeType})",
+                code = step.outputPreview.ifBlank { "(no output)" },
+                onCopied = onCopied,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}

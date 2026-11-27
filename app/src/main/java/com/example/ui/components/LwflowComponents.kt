@@ -8,33 +8,38 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Http
+import androidx.compose.material.icons.filled.Loop
+import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SettingsEthernet
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.RadioButtonUnchecked
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Webhook
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -45,69 +50,77 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.domain.model.Category
-import com.example.domain.model.CategoryProgressSummary
-import com.example.domain.model.CodeSample
-import com.example.domain.model.LessonReviewStatus
-import com.example.domain.model.Milestone
-import com.example.domain.model.MilestoneProgressSummary
-import com.example.domain.model.OverallProgressSummary
-import com.example.domain.model.Section
+import com.example.domain.model.ExecutionMode
+import com.example.domain.model.ExecutionStatus
+import com.example.domain.model.WorkflowNodeType
+import com.example.domain.model.WorkflowStatus
+import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.AmberWarningContainer
 import com.example.ui.theme.CodeSurfaceDark
 import com.example.ui.theme.CodeTextLight
+import com.example.ui.theme.OnAmberWarningContainer
+
+enum class PillTone {
+  NEUTRAL,
+  PRIMARY,
+  SUCCESS,
+  WARNING,
+  ERROR,
+  VIOLET,
+}
 
 @Composable
-fun LwflowBrandMark(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 40.dp) {
+fun LwflowBrandMark(modifier: Modifier = Modifier, size: Dp = 40.dp) {
   val primary = MaterialTheme.colorScheme.primary
-  val secondary = MaterialTheme.colorScheme.secondary
+  val tertiary = MaterialTheme.colorScheme.tertiary
   Box(
     modifier =
       modifier
         .size(size)
         .clip(RoundedCornerShape(12.dp))
-        .background(Brush.linearGradient(listOf(primary, secondary))),
+        .background(Brush.linearGradient(listOf(primary, tertiary))),
     contentAlignment = Alignment.Center,
   ) {
-    Canvas(modifier = Modifier.size(size * 0.65f)) {
+    Canvas(modifier = Modifier.size(size * 0.68f)) {
       val w = this.size.width
       val h = this.size.height
       drawLine(
-        color = Color.White.copy(alpha = 0.78f),
-        start = Offset(w * 0.22f, h * 0.28f),
-        end = Offset(w * 0.5f, h * 0.5f),
+        color = Color.White.copy(alpha = 0.82f),
+        start = Offset(w * 0.2f, h * 0.28f),
+        end = Offset(w * 0.52f, h * 0.5f),
         strokeWidth = w * 0.1f,
         cap = StrokeCap.Round,
       )
       drawLine(
-        color = Color.White.copy(alpha = 0.78f),
-        start = Offset(w * 0.5f, h * 0.5f),
-        end = Offset(w * 0.78f, h * 0.72f),
+        color = Color.White.copy(alpha = 0.82f),
+        start = Offset(w * 0.52f, h * 0.5f),
+        end = Offset(w * 0.82f, h * 0.28f),
         strokeWidth = w * 0.1f,
         cap = StrokeCap.Round,
       )
       drawLine(
-        color = Color.White.copy(alpha = 0.78f),
-        start = Offset(w * 0.5f, h * 0.5f),
-        end = Offset(w * 0.78f, h * 0.28f),
-        strokeWidth = w * 0.09f,
+        color = Color.White.copy(alpha = 0.82f),
+        start = Offset(w * 0.52f, h * 0.5f),
+        end = Offset(w * 0.82f, h * 0.72f),
+        strokeWidth = w * 0.1f,
         cap = StrokeCap.Round,
       )
-      drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.22f, h * 0.28f))
-      drawCircle(Color.White, radius = w * 0.14f, center = Offset(w * 0.5f, h * 0.5f))
-      drawCircle(Color.White, radius = w * 0.11f, center = Offset(w * 0.78f, h * 0.28f))
-      drawCircle(Color(0xFF99F6E4), radius = w * 0.13f, center = Offset(w * 0.78f, h * 0.72f))
+      drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.2f, h * 0.28f))
+      drawCircle(Color.White, radius = w * 0.14f, center = Offset(w * 0.52f, h * 0.5f))
+      drawCircle(Color(0xFF6EE7B7), radius = w * 0.13f, center = Offset(w * 0.82f, h * 0.28f))
+      drawCircle(Color(0xFFC4B5FD), radius = w * 0.12f, center = Offset(w * 0.82f, h * 0.72f))
     }
   }
 }
@@ -115,518 +128,191 @@ fun LwflowBrandMark(modifier: Modifier = Modifier, size: androidx.compose.ui.uni
 @Composable
 fun OfflineStatusBanner(
   isOnline: Boolean,
-  pendingSyncCount: Int,
-  onRetrySync: () -> Unit,
+  isCloudBacked: Boolean,
   modifier: Modifier = Modifier,
 ) {
-  if (isOnline && pendingSyncCount == 0) return
+  if (isOnline && isCloudBacked) return
+  val text =
+    when {
+      !isCloudBacked && !isOnline -> "Offline Sandbox Mode • No network or Firebase cloud config active."
+      !isCloudBacked -> "Local Sandbox Mode • Direct HTTPS/MCP tests active; Firebase config not attached."
+      else -> "Offline • Cached workflows visible; live HTTP/AI calls require connectivity."
+    }
   Surface(
     modifier = modifier.fillMaxWidth(),
-    color = MaterialTheme.colorScheme.tertiaryContainer,
+    color = AmberWarningContainer,
     shape = MaterialTheme.shapes.medium,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Row(
-        modifier = Modifier.weight(1f),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(
-          imageVector = Icons.Default.CloudOff,
-          contentDescription = "Offline status",
-          tint = MaterialTheme.colorScheme.onTertiaryContainer,
-          modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(10.dp))
-        Text(
-          text =
-            if (!isOnline) {
-              "Offline mode: published lessons stay readable. ${if (pendingSyncCount > 0) "$pendingSyncCount update(s) queued." else ""}"
-            } else {
-              "$pendingSyncCount progress update(s) waiting to sync."
-            },
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onTertiaryContainer,
-        )
-      }
-      if (isOnline && pendingSyncCount > 0) {
-        TextButton(
-          onClick = onRetrySync,
-          modifier = Modifier.testTag("retry_sync_button"),
-        ) {
-          Icon(Icons.Default.Refresh, contentDescription = "Sync now", modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
-          Text("Sync")
-        }
-      }
-    }
-  }
-}
-
-@Composable
-fun ContinueLearningHeroCard(
-  section: Section,
-  milestoneTitle: String,
-  hasStarted: Boolean,
-  onResumeClick: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val gradient =
-    Brush.linearGradient(
-      colors =
-        listOf(
-          MaterialTheme.colorScheme.primary,
-          MaterialTheme.colorScheme.secondary,
-        )
-    )
-  Card(
-    modifier = modifier.fillMaxWidth().testTag("continue_learning_card"),
-    shape = MaterialTheme.shapes.large,
-    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-  ) {
-    Box(
-      modifier = Modifier.fillMaxWidth().background(gradient).padding(20.dp)
-    ) {
-      Column {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Surface(
-            color = Color.White.copy(alpha = 0.2f),
-            shape = RoundedCornerShape(8.dp),
-          ) {
-            Text(
-              text = if (hasStarted) "CONTINUE LEARNING" else "START YOUR JOURNEY",
-              style = MaterialTheme.typography.labelSmall,
-              color = Color.White,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-          }
-          Surface(
-            color = Color.Black.copy(alpha = 0.22f),
-            shape = RoundedCornerShape(8.dp),
-          ) {
-            Text(
-              text = section.id,
-              style = MaterialTheme.typography.labelSmall,
-              color = Color.White,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-          }
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-          text = section.title,
-          style = MaterialTheme.typography.headlineSmall,
-          color = Color.White,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-          text = "${section.milestoneId} · $milestoneTitle",
-          style = MaterialTheme.typography.bodyMedium,
-          color = Color.White.copy(alpha = 0.88f),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(16.dp))
-        Button(
-          onClick = onResumeClick,
-          modifier = Modifier.testTag("resume_lesson_button"),
-          colors =
-            ButtonDefaults.buttonColors(
-              containerColor = Color.White,
-              contentColor = MaterialTheme.colorScheme.primary,
-            ),
-        ) {
-          Icon(
-            imageVector = Icons.Default.PlayArrow,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(Modifier.width(6.dp))
-          Text(if (hasStarted) "Resume Lesson" else "Start Lesson 1")
-        }
-      }
-    }
-  }
-}
-
-@Composable
-fun OverallProgressCard(
-  progress: OverallProgressSummary,
-  modifier: Modifier = Modifier,
-) {
-  val trackColor = MaterialTheme.colorScheme.surfaceVariant
-  val indicatorColor = MaterialTheme.colorScheme.secondary
-  Card(
-    modifier = modifier.fillMaxWidth(),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-  ) {
-    Row(
-      modifier = Modifier.padding(20.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Box(
-        modifier = Modifier.size(84.dp),
-        contentAlignment = Alignment.Center,
-      ) {
-        Canvas(modifier = Modifier.size(84.dp)) {
-          val stroke = 9.dp.toPx()
-          val arcSize = Size(size.width - stroke, size.height - stroke)
-          val topLeft = Offset(stroke / 2f, stroke / 2f)
-          drawArc(
-            color = trackColor,
-            startAngle = 0f,
-            sweepAngle = 360f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-          )
-          drawArc(
-            color = indicatorColor,
-            startAngle = -90f,
-            sweepAngle = 360f * progress.fraction.coerceIn(0f, 1f),
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-          )
-        }
-        Text(
-          text = "${progress.percent}%",
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-      }
-      Spacer(Modifier.width(20.dp))
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = "Curriculum Mastery",
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-          text = "${progress.completedSections} of ${progress.totalSections} sections completed",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-          StatPill(label = "Milestones", value = "${progress.completedMilestones}/${progress.totalMilestones}")
-          StatPill(label = "Categories", value = "${progress.completedCategories}/${progress.totalCategories}")
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun StatPill(label: String, value: String) {
-  Column {
-    Text(
-      text = value,
-      style = MaterialTheme.typography.labelLarge,
-      color = MaterialTheme.colorScheme.primary,
-    )
-    Text(
-      text = label,
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-  }
-}
-
-@Composable
-fun CategoryCard(
-  category: Category,
-  progress: CategoryProgressSummary?,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val completedSections = progress?.completedSections ?: 0
-  val totalSections = progress?.totalSections ?: 50
-  val fraction = progress?.fraction ?: 0f
-  val isDone = totalSections > 0 && completedSections >= totalSections
-
-  Card(
-    onClick = onClick,
-    modifier = modifier.fillMaxWidth().testTag("category_card_${category.id}"),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-  ) {
-    Column(modifier = Modifier.padding(16.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Surface(
-          color =
-            if (isDone) MaterialTheme.colorScheme.secondaryContainer
-            else MaterialTheme.colorScheme.primaryContainer,
-          shape = RoundedCornerShape(8.dp),
-        ) {
-          Text(
-            text = category.id,
-            style = MaterialTheme.typography.labelMedium,
-            color =
-              if (isDone) MaterialTheme.colorScheme.onSecondaryContainer
-              else MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-          )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          if (isDone) {
-            Icon(
-              imageVector = Icons.Default.CheckCircle,
-              contentDescription = "Category completed",
-              tint = MaterialTheme.colorScheme.secondary,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-          }
-          Text(
-            text = "$completedSections/$totalSections",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-      Spacer(Modifier.height(10.dp))
-      Text(
-        text = category.title,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Spacer(Modifier.height(4.dp))
-      Text(
-        text = category.description,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Spacer(Modifier.height(12.dp))
-      LinearProgressIndicator(
-        progress = { fraction },
-        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-        color = if (isDone) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-      )
-      Spacer(Modifier.height(8.dp))
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = "${category.milestoneCount} milestones · 50 sections",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Icon(
-          imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-          contentDescription = "Open category",
-          tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(18.dp),
-        )
-      }
-    }
-  }
-}
-
-@Composable
-fun MilestoneCard(
-  milestone: Milestone,
-  progress: MilestoneProgressSummary?,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val completed = progress?.completedSections ?: 0
-  val total = progress?.totalSections ?: 10
-  val fraction = progress?.fraction ?: 0f
-  val isDone = progress?.isFinished == true
-
-  Card(
-    onClick = onClick,
-    modifier = modifier.fillMaxWidth().testTag("milestone_card_${milestone.id}"),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-  ) {
-    Column(modifier = Modifier.padding(16.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = RoundedCornerShape(8.dp),
-          ) {
-            Text(
-              text = milestone.id,
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-          }
-          StatusChip(
-            label = if (isDone) "Completed" else if (completed > 0) "In Progress" else "Available",
-            isSuccess = isDone,
-          )
-        }
-        Text(
-          text = "$completed/$total",
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      Spacer(Modifier.height(10.dp))
-      Text(
-        text = milestone.title,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      Spacer(Modifier.height(4.dp))
-      Text(
-        text = milestone.summary,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Spacer(Modifier.height(10.dp))
-      LinearProgressIndicator(
-        progress = { fraction },
-        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-        color = if (isDone) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-      )
-    }
-  }
-}
-
-@Composable
-fun SectionListItem(
-  section: Section,
-  isCompleted: Boolean,
-  isBookmarked: Boolean,
-  onClick: () -> Unit,
-  onToggleBookmark: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  Card(
-    onClick = onClick,
-    modifier = modifier.fillMaxWidth().testTag("section_item_${section.id}"),
-    colors =
-      CardDefaults.cardColors(
-        containerColor =
-          if (isCompleted) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
-          else MaterialTheme.colorScheme.surface
-      ),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-  ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Icon(
-        imageVector =
-          if (isCompleted) Icons.Default.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-        contentDescription = if (isCompleted) "Completed" else "Not completed",
-        tint =
-          if (isCompleted) MaterialTheme.colorScheme.secondary
-          else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.size(22.dp),
+        imageVector = Icons.Default.CloudOff,
+        contentDescription = "Connection state",
+        tint = OnAmberWarningContainer,
+        modifier = Modifier.size(18.dp),
       )
-      Spacer(Modifier.width(12.dp))
-      Column(modifier = Modifier.weight(1f)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Text(
-            text = "S${section.order.toString().padStart(2, '0')}",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-          )
-          Text(
-            text = "• ${section.estimatedMinutes} min",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          if (section.reviewStatus == LessonReviewStatus.OUTLINE_REVIEW_PENDING) {
-            Surface(
-              color = MaterialTheme.colorScheme.tertiaryContainer,
-              shape = RoundedCornerShape(6.dp),
-            ) {
-              Text(
-                text = "Outline",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-              )
-            }
-          }
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(
-          text = section.title,
-          style = MaterialTheme.typography.titleSmall,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-      }
-      IconButton(
-        onClick = onToggleBookmark,
-        modifier = Modifier.testTag("bookmark_toggle_${section.id}"),
-      ) {
-        Icon(
-          imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
-          contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark section",
-          tint =
-            if (isBookmarked) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
+      Spacer(Modifier.width(10.dp))
+      Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = OnAmberWarningContainer,
+      )
     }
   }
 }
 
 @Composable
-fun StatusChip(label: String, isSuccess: Boolean = false, isWarning: Boolean = false) {
-  val bg =
-    when {
-      isSuccess -> MaterialTheme.colorScheme.secondaryContainer
-      isWarning -> MaterialTheme.colorScheme.tertiaryContainer
-      else -> MaterialTheme.colorScheme.surfaceVariant
+fun StatusPill(
+  label: String,
+  tone: PillTone = PillTone.NEUTRAL,
+  modifier: Modifier = Modifier,
+) {
+  val (bg, fg) =
+    when (tone) {
+      PillTone.NEUTRAL -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+      PillTone.PRIMARY -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+      PillTone.SUCCESS -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+      PillTone.WARNING -> AmberWarningContainer to OnAmberWarningContainer
+      PillTone.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+      PillTone.VIOLET -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
     }
-  val fg =
-    when {
-      isSuccess -> MaterialTheme.colorScheme.onSecondaryContainer
-      isWarning -> MaterialTheme.colorScheme.onTertiaryContainer
-      else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-  Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
+  Surface(
+    modifier = modifier,
+    color = bg,
+    shape = RoundedCornerShape(8.dp),
+  ) {
     Text(
       text = label,
       style = MaterialTheme.typography.labelSmall,
+      fontWeight = FontWeight.SemiBold,
       color = fg,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
       modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
     )
   }
 }
 
+fun WorkflowStatus.pillTone(): PillTone =
+  when (this) {
+    WorkflowStatus.ACTIVE -> PillTone.SUCCESS
+    WorkflowStatus.DRAFT -> PillTone.PRIMARY
+    WorkflowStatus.INACTIVE -> PillTone.WARNING
+    WorkflowStatus.ARCHIVED -> PillTone.NEUTRAL
+  }
+
+fun ExecutionStatus.pillTone(): PillTone =
+  when (this) {
+    ExecutionStatus.SUCCEEDED -> PillTone.SUCCESS
+    ExecutionStatus.FAILED -> PillTone.ERROR
+    ExecutionStatus.RUNNING -> PillTone.PRIMARY
+    ExecutionStatus.WAITING -> PillTone.WARNING
+    ExecutionStatus.CANCELLED -> PillTone.NEUTRAL
+  }
+
+fun ExecutionMode.pillTone(): PillTone =
+  when (this) {
+    ExecutionMode.LIVE -> PillTone.SUCCESS
+    ExecutionMode.TEST_PREVIEW -> PillTone.WARNING
+    ExecutionMode.AGENT_RUN -> PillTone.VIOLET
+  }
+
+fun WorkflowNodeType.icon(): ImageVector =
+  when (this) {
+    WorkflowNodeType.TRIGGER_MANUAL -> Icons.Default.PlayArrow
+    WorkflowNodeType.TRIGGER_WEBHOOK -> Icons.Default.Webhook
+    WorkflowNodeType.TRIGGER_SCHEDULE -> Icons.Default.Schedule
+    WorkflowNodeType.TRIGGER_APP_EVENT -> Icons.Default.Bolt
+    WorkflowNodeType.TRIGGER_POLLING -> Icons.Default.Sync
+    WorkflowNodeType.ACTION_HTTP -> Icons.Default.Http
+    WorkflowNodeType.ACTION_APP -> Icons.Default.SettingsEthernet
+    WorkflowNodeType.LOGIC_IF -> Icons.Default.CallSplit
+    WorkflowNodeType.LOGIC_SWITCH -> Icons.Default.AccountTree
+    WorkflowNodeType.LOGIC_MERGE -> Icons.Default.MergeType
+    WorkflowNodeType.LOGIC_LOOP -> Icons.Default.Loop
+    WorkflowNodeType.LOGIC_WAIT -> Icons.Default.HourglassTop
+    WorkflowNodeType.DATA_FILTER -> Icons.Default.FilterAlt
+    WorkflowNodeType.DATA_TRANSFORM -> Icons.Default.Transform
+    WorkflowNodeType.AI_MODEL, WorkflowNodeType.AI_AGENT -> Icons.Default.AutoAwesome
+    WorkflowNodeType.MCP_TOOL -> Icons.Default.Hub
+    WorkflowNodeType.CUSTOM_CODE -> Icons.Default.Code
+    WorkflowNodeType.SUB_WORKFLOW -> Icons.Default.AccountTree
+    WorkflowNodeType.ERROR_HANDLER -> Icons.Default.WarningAmber
+  }
+
 @Composable
-fun CodeSampleBlock(
-  sample: CodeSample,
+fun WorkflowNodeType.accentColor(): Color =
+  when {
+    isTrigger -> MaterialTheme.colorScheme.secondary
+    this == WorkflowNodeType.AI_MODEL || this == WorkflowNodeType.AI_AGENT || this == WorkflowNodeType.MCP_TOOL ->
+      MaterialTheme.colorScheme.tertiary
+    this == WorkflowNodeType.ERROR_HANDLER -> AmberWarning
+    this == WorkflowNodeType.LOGIC_IF ||
+      this == WorkflowNodeType.LOGIC_SWITCH ||
+      this == WorkflowNodeType.LOGIC_LOOP ||
+      this == WorkflowNodeType.LOGIC_MERGE ||
+      this == WorkflowNodeType.LOGIC_WAIT -> MaterialTheme.colorScheme.primary
+    else -> MaterialTheme.colorScheme.primary
+  }
+
+@Composable
+fun MetricTile(
+  label: String,
+  value: String,
+  icon: ImageVector,
+  tone: PillTone = PillTone.PRIMARY,
+  modifier: Modifier = Modifier,
+) {
+  val iconTint =
+    when (tone) {
+      PillTone.SUCCESS -> MaterialTheme.colorScheme.secondary
+      PillTone.ERROR -> MaterialTheme.colorScheme.error
+      PillTone.WARNING -> AmberWarning
+      PillTone.VIOLET -> MaterialTheme.colorScheme.tertiary
+      else -> MaterialTheme.colorScheme.primary
+    }
+  Card(
+    modifier = modifier,
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Column(modifier = Modifier.padding(14.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = label,
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+      Spacer(Modifier.height(6.dp))
+      Text(
+        text = value,
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+    }
+  }
+}
+
+@Composable
+fun JsonCodeBlock(
+  title: String,
+  code: String,
   onCopied: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -643,21 +329,21 @@ fun CodeSampleBlock(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
-          text = "${sample.label} · ${sample.language.uppercase()}",
+          text = title,
           style = MaterialTheme.typography.labelSmall,
           color = Color(0xFF93C5FD),
           modifier = Modifier.weight(1f),
         )
         TextButton(
           onClick = {
-            clipboard.setText(AnnotatedString(sample.code))
+            clipboard.setText(AnnotatedString(code))
             onCopied()
           },
-          modifier = Modifier.testTag("copy_code_button"),
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("copy_payload_button"),
         ) {
           Icon(
             imageVector = Icons.Default.ContentCopy,
-            contentDescription = "Copy code sample",
+            contentDescription = "Copy payload",
             tint = CodeTextLight,
             modifier = Modifier.size(16.dp),
           )
@@ -665,51 +351,12 @@ fun CodeSampleBlock(
           Text("Copy", color = CodeTextLight, style = MaterialTheme.typography.labelSmall)
         }
       }
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(4.dp))
       Text(
-        text = sample.code,
-        style = MaterialTheme.typography.labelMedium,
+        text = code.ifBlank { "{}" },
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         color = CodeTextLight,
       )
-    }
-  }
-}
-
-@Composable
-fun CalloutCard(
-  title: String,
-  items: List<String>,
-  isWarning: Boolean = false,
-  modifier: Modifier = Modifier,
-) {
-  val bg =
-    if (isWarning) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
-    else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-  val fg =
-    if (isWarning) MaterialTheme.colorScheme.onTertiaryContainer
-    else MaterialTheme.colorScheme.onPrimaryContainer
-  val icon = if (isWarning) Icons.Default.WarningAmber else Icons.Default.Info
-
-  Surface(
-    modifier = modifier.fillMaxWidth(),
-    color = bg,
-    shape = MaterialTheme.shapes.medium,
-  ) {
-    Column(modifier = Modifier.padding(16.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(text = title, style = MaterialTheme.typography.titleSmall, color = fg)
-      }
-      Spacer(Modifier.height(8.dp))
-      items.forEach { line ->
-        Text(
-          text = "• $line",
-          style = MaterialTheme.typography.bodyMedium,
-          color = fg,
-          modifier = Modifier.padding(vertical = 2.dp),
-        )
-      }
     }
   }
 }
@@ -738,17 +385,26 @@ fun EmptyStateCard(
         tint = MaterialTheme.colorScheme.primary,
         modifier = Modifier.size(40.dp),
       )
-      Spacer(Modifier.height(12.dp))
-      Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+      Spacer(Modifier.height(10.dp))
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
       Spacer(Modifier.height(4.dp))
       Text(
-        message,
+        text = message,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
       if (actionLabel != null && onAction != null) {
         Spacer(Modifier.height(14.dp))
-        OutlinedButton(onClick = onAction) { Text(actionLabel) }
+        OutlinedButton(
+          onClick = onAction,
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        ) {
+          Text(actionLabel)
+        }
       }
     }
   }
@@ -768,7 +424,7 @@ fun ErrorStateCard(
     Column(modifier = Modifier.padding(16.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
-          Icons.Default.ErrorOutline,
+          imageVector = Icons.Default.ErrorOutline,
           contentDescription = "Error",
           tint = MaterialTheme.colorScheme.onErrorContainer,
         )
@@ -782,7 +438,12 @@ fun ErrorStateCard(
       }
       if (onRetry != null) {
         Spacer(Modifier.height(10.dp))
-        OutlinedButton(onClick = onRetry) { Text("Retry") }
+        OutlinedButton(
+          onClick = onRetry,
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        ) {
+          Text("Retry")
+        }
       }
     }
   }

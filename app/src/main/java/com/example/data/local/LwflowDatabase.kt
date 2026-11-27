@@ -12,15 +12,16 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "pending_progress_sync")
-data class PendingProgressSyncEntity(
-  @PrimaryKey val sectionId: String,
+@Entity(tableName = "cached_workflows")
+data class CachedWorkflowEntity(
+  @PrimaryKey val workflowId: String,
   val userId: String,
-  val milestoneId: String,
-  val categoryId: String,
-  val completed: Boolean,
-  val contentVersion: Long,
-  val queuedAtEpochMs: Long,
+  val workspaceId: String,
+  val name: String,
+  val status: String,
+  val triggerType: String,
+  val nodeCount: Int,
+  val updatedAtEpochMs: Long,
 )
 
 @Entity(tableName = "recent_searches")
@@ -29,22 +30,28 @@ data class RecentSearchEntity(
   val searchedAtEpochMs: Long,
 )
 
+@Entity(tableName = "workspace_notifications")
+data class NotificationAlertEntity(
+  @PrimaryKey val id: String,
+  val userId: String,
+  val title: String,
+  val message: String,
+  val severity: String,
+  val targetRoute: String?,
+  val createdAtEpochMs: Long,
+  val unread: Boolean,
+)
+
 @Dao
 interface LwflowLocalDao {
-  @Query("SELECT * FROM pending_progress_sync WHERE userId = :userId ORDER BY queuedAtEpochMs ASC")
-  fun observePendingSync(userId: String): Flow<List<PendingProgressSyncEntity>>
-
-  @Query("SELECT * FROM pending_progress_sync WHERE userId = :userId ORDER BY queuedAtEpochMs ASC")
-  suspend fun getPendingSync(userId: String): List<PendingProgressSyncEntity>
+  @Query("SELECT * FROM cached_workflows WHERE userId = :userId ORDER BY updatedAtEpochMs DESC")
+  fun observeCachedWorkflows(userId: String): Flow<List<CachedWorkflowEntity>>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
-  suspend fun upsertPendingSync(item: PendingProgressSyncEntity)
+  suspend fun upsertCachedWorkflows(items: List<CachedWorkflowEntity>)
 
-  @Query("DELETE FROM pending_progress_sync WHERE userId = :userId AND sectionId = :sectionId")
-  suspend fun deletePendingSync(userId: String, sectionId: String)
-
-  @Query("DELETE FROM pending_progress_sync WHERE userId = :userId")
-  suspend fun clearPendingSyncForUser(userId: String)
+  @Query("DELETE FROM cached_workflows WHERE userId = :userId")
+  suspend fun clearCachedWorkflows(userId: String)
 
   @Query("SELECT * FROM recent_searches ORDER BY searchedAtEpochMs DESC LIMIT 8")
   fun observeRecentSearches(): Flow<List<RecentSearchEntity>>
@@ -54,11 +61,23 @@ interface LwflowLocalDao {
 
   @Query("DELETE FROM recent_searches")
   suspend fun clearRecentSearches()
+
+  @Query("SELECT * FROM workspace_notifications WHERE userId = :userId ORDER BY createdAtEpochMs DESC LIMIT 50")
+  fun observeNotifications(userId: String): Flow<List<NotificationAlertEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertNotification(alert: NotificationAlertEntity)
+
+  @Query("UPDATE workspace_notifications SET unread = 0 WHERE userId = :userId")
+  suspend fun markAllNotificationsRead(userId: String)
+
+  @Query("DELETE FROM workspace_notifications WHERE userId = :userId")
+  suspend fun clearNotificationsForUser(userId: String)
 }
 
 @Database(
-  entities = [PendingProgressSyncEntity::class, RecentSearchEntity::class],
-  version = 1,
+  entities = [CachedWorkflowEntity::class, RecentSearchEntity::class, NotificationAlertEntity::class],
+  version = 2,
   exportSchema = false,
 )
 abstract class LwflowDatabase : RoomDatabase() {
@@ -76,6 +95,7 @@ abstract class LwflowDatabase : RoomDatabase() {
                 LwflowDatabase::class.java,
                 "lwflow_local.db",
               )
+              .fallbackToDestructiveMigration(true)
               .build()
               .also { instance = it }
         }

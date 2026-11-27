@@ -2,101 +2,196 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Learner account profile and continue-learning pointers scoped to the authenticated Firebase UID.",
+      "description": "Authenticated automation operator profile and active workspace selection.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
-        "displayName": { "type": "string", "description": "Learner display name." },
+        "displayName": { "type": "string", "description": "Operator display name." },
         "email": { "type": "string", "description": "Optional Google account email." },
-        "photoUrl": { "type": "string", "description": "Optional profile avatar URL." },
-        "role": { "type": "string", "enum": ["learner", "editor", "admin"], "description": "Account role; clients initialize only as learner." },
-        "lastOpenedSectionId": { "type": "string", "description": "Last visited section ID (e.g. C01-M01-S01)." },
-        "lastCompletedSectionId": { "type": "string", "description": "Most recently completed section ID." },
+        "photoUrl": { "type": "string", "description": "Optional profile photo URL." },
+        "role": { "type": "string", "enum": ["owner", "admin"], "description": "Account role; clients initialize only as owner." },
+        "activeWorkspaceId": { "type": "string", "description": "Currently selected workspace ID." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of profile creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
       },
-      "required": ["userId", "displayName", "role", "createdAt", "updatedAt"]
+      "required": ["userId", "displayName", "role", "activeWorkspaceId", "createdAt", "updatedAt"]
     },
-    "SectionProgress": {
-      "title": "SectionProgress",
-      "description": "Per-section completion and visit state deduplicated by sectionId.",
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Automation workspace container grouping workflows, connections, MCP servers, and executions.",
       "type": "object",
       "properties": {
-        "sectionId": { "type": "string", "description": "Stable section ID matching document ID (e.g. C01-M01-S01)." },
-        "milestoneId": { "type": "string", "description": "Parent milestone ID (e.g. M01)." },
-        "categoryId": { "type": "string", "description": "Parent category ID (e.g. C01)." },
-        "completed": { "type": "boolean", "description": "Whether the learner marked this section complete." },
-        "contentVersion": { "type": "integer", "description": "Lesson content version at completion/visit time." },
-        "completedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when marked complete." },
-        "lastVisitedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last opened." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of first visit." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last progress update." }
+        "workspaceId": { "type": "string", "description": "Stable workspace ID matching document ID." },
+        "name": { "type": "string", "description": "Workspace display name." },
+        "slug": { "type": "string", "description": "URL-safe workspace slug." },
+        "role": { "type": "string", "enum": ["owner", "admin", "editor", "viewer"], "description": "Operator role within the workspace." },
+        "environmentLabel": { "type": "string", "enum": ["production", "staging", "sandbox"], "description": "Workspace environment classification." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of workspace creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last workspace update." }
       },
-      "required": ["sectionId", "milestoneId", "categoryId", "completed", "contentVersion", "lastVisitedAt", "createdAt", "updatedAt"]
+      "required": ["workspaceId", "name", "slug", "role", "environmentLabel", "createdAt", "updatedAt"]
     },
-    "Bookmark": {
-      "title": "Bookmark",
-      "description": "User-saved bookmark for quick access to a curriculum section.",
+    "WorkflowDocument": {
+      "title": "WorkflowDocument",
+      "description": "Visual automation workflow definition with ordered nodes and directed connections.",
       "type": "object",
       "properties": {
-        "sectionId": { "type": "string", "description": "Stable section ID matching document ID." },
-        "milestoneId": { "type": "string", "description": "Parent milestone ID." },
-        "categoryId": { "type": "string", "description": "Parent category ID." },
-        "sectionTitle": { "type": "string", "description": "Display title of the bookmarked section." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when bookmarked." }
+        "workflowId": { "type": "string", "description": "Stable workflow ID matching document ID." },
+        "workspaceId": { "type": "string", "description": "Owning workspace ID." },
+        "name": { "type": "string", "description": "Workflow title." },
+        "description": { "type": "string", "description": "Workflow summary." },
+        "status": { "type": "string", "enum": ["draft", "active", "inactive", "archived"], "description": "Lifecycle status." },
+        "version": { "type": "integer", "description": "Incrementing workflow revision number." },
+        "triggerType": { "type": "string", "description": "Primary trigger category (manual, webhook, schedule, app_event, etc.)." },
+        "nodeCount": { "type": "integer", "description": "Count of configured nodes." },
+        "nodes": { "type": "array", "description": "Bounded list of serialized node configuration maps (max 50)." },
+        "connections": { "type": "array", "description": "Bounded list of directed edge maps (max 100)." },
+        "lastExecutionStatus": { "type": "string", "enum": ["running", "succeeded", "failed", "cancelled", "waiting"], "description": "Optional latest execution outcome." },
+        "lastRunAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp of last execution." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of workflow creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last workflow save." }
       },
-      "required": ["sectionId", "milestoneId", "categoryId", "sectionTitle", "createdAt"]
+      "required": ["workflowId", "workspaceId", "name", "status", "version", "triggerType", "nodeCount", "nodes", "connections", "createdAt", "updatedAt"]
     },
-    "UserNote": {
-      "title": "UserNote",
-      "description": "Private learner study note attached to a specific curriculum section.",
+    "ConnectedAccount": {
+      "title": "ConnectedAccount",
+      "description": "Integration connection metadata; raw secrets stay in Android Keystore and are never stored in Firestore.",
       "type": "object",
       "properties": {
-        "sectionId": { "type": "string", "description": "Target section ID." },
-        "milestoneId": { "type": "string", "description": "Parent milestone ID." },
-        "sectionTitle": { "type": "string", "description": "Section title snapshot for display in Saved Notes." },
-        "content": { "type": "string", "description": "Private markdown/plain-text note body." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of note creation." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last note edit." }
+        "connectionId": { "type": "string", "description": "Stable connection ID matching document ID." },
+        "workspaceId": { "type": "string", "description": "Owning workspace ID." },
+        "integrationId": { "type": "string", "description": "Catalog integration identifier." },
+        "integrationName": { "type": "string", "description": "Human-readable app name." },
+        "authType": { "type": "string", "description": "Authentication scheme (oauth2, api_key, bearer, basic, custom_headers)." },
+        "accountLabel": { "type": "string", "description": "Connected workspace or account label." },
+        "status": { "type": "string", "enum": ["connected", "expiring", "expired", "disconnected"], "description": "Connection health state." },
+        "scopes": { "type": "array", "description": "Bounded list of granted permission scopes (max 20)." },
+        "maskedSecretHint": { "type": "string", "description": "Redacted last-4 hint for display only." },
+        "hasLocalSecret": { "type": "boolean", "description": "Whether an Android Keystore-encrypted secret exists locally." },
+        "lastCheckedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp of last verification." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when connected." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
       },
-      "required": ["sectionId", "milestoneId", "sectionTitle", "content", "createdAt", "updatedAt"]
+      "required": ["connectionId", "workspaceId", "integrationId", "integrationName", "authType", "accountLabel", "status", "scopes", "maskedSecretHint", "hasLocalSecret", "createdAt", "updatedAt"]
     },
-    "QuizAttempt": {
-      "title": "QuizAttempt",
-      "description": "Recorded knowledge-check quiz submission and score for a section.",
+    "McpServerConnection": {
+      "title": "McpServerConnection",
+      "description": "Remote MCP server endpoint, transport configuration, approval policy, and discovered tool metadata.",
       "type": "object",
       "properties": {
-        "sectionId": { "type": "string", "description": "Target section ID." },
-        "milestoneId": { "type": "string", "description": "Parent milestone ID." },
-        "score": { "type": "integer", "description": "Number of correct answers." },
-        "totalQuestions": { "type": "integer", "description": "Total number of questions in the quiz." },
-        "passed": { "type": "boolean", "description": "Whether the pass threshold was met." },
-        "selectedAnswers": { "type": "array", "description": "Serialized learner answer selections." },
-        "submittedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of submission." }
+        "serverId": { "type": "string", "description": "Stable server ID matching document ID." },
+        "workspaceId": { "type": "string", "description": "Owning workspace ID." },
+        "name": { "type": "string", "description": "Display name for the MCP server." },
+        "endpointUrl": { "type": "string", "description": "Remote HTTPS MCP endpoint URL." },
+        "transport": { "type": "string", "enum": ["streamable_http", "sse"], "description": "MCP transport protocol." },
+        "authMode": { "type": "string", "enum": ["none", "bearer", "api_key", "oauth"], "description": "Authentication mode." },
+        "requiresApproval": { "type": "boolean", "description": "Whether sensitive tool calls require explicit user approval." },
+        "status": { "type": "string", "enum": ["connected", "error", "untested"], "description": "Latest MCP handshake status." },
+        "discoveredTools": { "type": "array", "description": "Bounded list of discovered MCP tool summary maps (max 50)." },
+        "resourcesCount": { "type": "integer", "description": "Number of discovered resources." },
+        "promptsCount": { "type": "integer", "description": "Number of discovered prompts." },
+        "lastError": { "type": "string", "description": "Optional last connection error message." },
+        "lastSyncedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp of last capability refresh." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
       },
-      "required": ["sectionId", "milestoneId", "score", "totalQuestions", "passed", "selectedAnswers", "submittedAt"]
+      "required": ["serverId", "workspaceId", "name", "endpointUrl", "transport", "authMode", "requiresApproval", "status", "discoveredTools", "resourcesCount", "promptsCount", "createdAt", "updatedAt"]
+    },
+    "CustomIntegration": {
+      "title": "CustomIntegration",
+      "description": "User-defined REST, GraphQL, webhook, or custom node connector specification.",
+      "type": "object",
+      "properties": {
+        "customId": { "type": "string", "description": "Stable custom integration ID matching document ID." },
+        "workspaceId": { "type": "string", "description": "Owning workspace ID." },
+        "name": { "type": "string", "description": "Connector name." },
+        "description": { "type": "string", "description": "Connector purpose and notes." },
+        "connectorType": { "type": "string", "enum": ["rest_api", "graphql", "incoming_webhook", "outgoing_webhook", "custom_node"], "description": "Connector archetype." },
+        "baseUrl": { "type": "string", "description": "HTTPS endpoint URL." },
+        "httpMethod": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "HTTP verb." },
+        "authType": { "type": "string", "enum": ["none", "bearer", "api_key", "basic"], "description": "Authentication strategy." },
+        "headersSummary": { "type": "string", "description": "Non-secret header definitions." },
+        "samplePayload": { "type": "string", "description": "Request JSON/XML template." },
+        "published": { "type": "boolean", "description": "Whether published to the workspace catalog." },
+        "version": { "type": "integer", "description": "Connector manifest version." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": ["customId", "workspaceId", "name", "description", "connectorType", "baseUrl", "httpMethod", "authType", "headersSummary", "samplePayload", "published", "version", "createdAt", "updatedAt"]
+    },
+    "AiAgentConfig": {
+      "title": "AiAgentConfig",
+      "description": "Configured AI model or agent profile with allowed tools and approval policy.",
+      "type": "object",
+      "properties": {
+        "agentId": { "type": "string", "description": "Stable agent ID matching document ID." },
+        "workspaceId": { "type": "string", "description": "Owning workspace ID." },
+        "name": { "type": "string", "description": "Agent display name." },
+        "provider": { "type": "string", "enum": ["gemini", "openai", "anthropic", "groq", "ollama"], "description": "Model provider." },
+        "modelId": { "type": "string", "description": "Selected model identifier (e.g. gemini-3.8-flash)." },
+        "systemPrompt": { "type": "string", "description": "Agent instruction prompt." },
+        "allowedTools": { "type": "array", "description": "Bounded list of approved tool IDs (max 20)." },
+        "requireApproval": { "type": "boolean", "description": "Require human confirmation before high-impact tool calls." },
+        "temperature": { "type": "number", "description": "Sampling temperature between 0.0 and 2.0." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": ["agentId", "workspaceId", "name", "provider", "modelId", "systemPrompt", "allowedTools", "requireApproval", "temperature", "createdAt", "updatedAt"]
+    },
+    "WorkflowExecution": {
+      "title": "WorkflowExecution",
+      "description": "Recorded workflow or agent run with node-by-node redacted execution trace.",
+      "type": "object",
+      "properties": {
+        "executionId": { "type": "string", "description": "Stable execution ID matching document ID." },
+        "workspaceId": { "type": "string", "description": "Owning workspace ID." },
+        "workflowId": { "type": "string", "description": "Executed workflow or agent ID." },
+        "workflowName": { "type": "string", "description": "Workflow or agent display title." },
+        "triggerType": { "type": "string", "description": "Trigger that initiated the run." },
+        "status": { "type": "string", "enum": ["running", "succeeded", "failed", "cancelled", "waiting"], "description": "Execution outcome." },
+        "mode": { "type": "string", "enum": ["live", "test_preview", "agent_run"], "description": "Distinguishes live HTTP/AI runs from local previews." },
+        "durationMs": { "type": "integer", "description": "Total duration in milliseconds." },
+        "errorSummary": { "type": "string", "description": "Optional redacted error summary." },
+        "nodeResults": { "type": "array", "description": "Bounded list of node execution step maps (max 50)." },
+        "startedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when run started." },
+        "finishedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp when run completed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of log entry creation." }
+      },
+      "required": ["executionId", "workspaceId", "workflowId", "workflowName", "triggerType", "status", "mode", "durationMs", "nodeResults", "startedAt", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Learner account profile and continue-learning summary."
+      "description": "Operator profile and active workspace selection."
     },
-    "/users/{userId}/sectionProgress/{sectionId}": {
-      "schema": { "$ref": "#/entities/SectionProgress" },
-      "description": "User-scoped section progress records keyed by stable sectionId."
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "User-owned automation workspaces."
     },
-    "/users/{userId}/bookmarks/{sectionId}": {
-      "schema": { "$ref": "#/entities/Bookmark" },
-      "description": "User-scoped saved section bookmarks keyed by sectionId."
+    "/users/{userId}/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/WorkflowDocument" },
+      "description": "User-scoped workflow definitions and visual canvas graphs."
     },
-    "/users/{userId}/notes/{noteId}": {
-      "schema": { "$ref": "#/entities/UserNote" },
-      "description": "User-scoped private notes on curriculum sections."
+    "/users/{userId}/connections/{connectionId}": {
+      "schema": { "$ref": "#/entities/ConnectedAccount" },
+      "description": "Redacted integration connection metadata."
     },
-    "/users/{userId}/quizAttempts/{attemptId}": {
-      "schema": { "$ref": "#/entities/QuizAttempt" },
-      "description": "User-scoped knowledge-check quiz attempt history."
+    "/users/{userId}/mcpServers/{serverId}": {
+      "schema": { "$ref": "#/entities/McpServerConnection" },
+      "description": "Remote MCP server endpoints and discovered tool manifests."
+    },
+    "/users/{userId}/customIntegrations/{customId}": {
+      "schema": { "$ref": "#/entities/CustomIntegration" },
+      "description": "Custom REST, GraphQL, webhook, and node definitions."
+    },
+    "/users/{userId}/aiAgents/{agentId}": {
+      "schema": { "$ref": "#/entities/AiAgentConfig" },
+      "description": "Configured AI model and agent definitions."
+    },
+    "/users/{userId}/executions/{executionId}": {
+      "schema": { "$ref": "#/entities/WorkflowExecution" },
+      "description": "Workflow and agent execution history with redacted node traces."
     }
   }
 }

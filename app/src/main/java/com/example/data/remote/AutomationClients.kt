@@ -1,0 +1,361 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.util.Log
+import com.example.data.security.AndroidKeystoreVault
+import com.example.domain.model.HttpExecutionPreview
+import com.example.domain.model.McpToolSummary
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+data class McpDiscoveryResult(
+  val ok: Boolean,
+  val serverTitle: String,
+  val protocolVersion: String,
+  val tools: List<McpToolSummary>,
+  val resourcesCount: Int,
+  val promptsCount: Int,
+  val errorMessage: String? = null,
+)
+
+class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
+  private val client =
+    OkHttpClient.Builder()
+      .connectTimeout(15, TimeUnit.SECONDS)
+      .readTimeout(25, TimeUnit.SECONDS)
+      .writeTimeout(20, TimeUnit.SECONDS)
+      .build()
+
+  fun isAllowedEndpointUrl(url: String): Boolean {
+    val trimmed = url.trim().lowercase()
+    return trimmed.startsWith("https://") ||
+      trimmed.startsWith("http://localhost") ||
+      trimmed.startsWith("http://127.0.0.1") ||
+      trimmed.startsWith("http://10.0.2.2")
+  }
+
+  suspend fun executeHttpRequest(
+    url: String,
+    method: String,
+    headersRaw: String,
+    bodyPayload: String,
+    authType: String = "none",
+    secretId: String? = null,
+  ): HttpExecutionPreview =
+    withContext(Dispatchers.IO) {
+      val cleanUrl = url.trim()
+      if (!isAllowedEndpointUrl(cleanUrl)) {
+        return@withContext HttpExecutionPreview(
+          url = cleanUrl,
+          method = method,
+          statusCode = 0,
+          durationMs = 0L,
+          responseHeaders = "",
+          responseBody = "",
+          succeeded = false,
+          errorMessage = "Only HTTPS endpoints (or local dev hosts) are permitted.",
+        )
+      }
+
+      val knownSecrets = mutableListOf<String>()
+      val secretValue = secretId?.let { vault.readSecret(it) }?.also { knownSecrets += it }
+
+      val started = System.currentTimeMillis()
+      try {
+        val builder = Request.Builder().url(cleanUrl)
+        headersRaw.lines().forEach { line ->
+          val idx = line.indexOf(':')
+          if (idx > 0) {
+            val k = line.substring(0, idx).trim()
+            val v = line.substring(idx + 1).trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) {
+              builder.addHeader(k, v)
+            }
+          }
+        }
+        when (authType.lowercase()) {
+          "bearer" -> if (!secretValue.isNullOrBlank()) builder.header("Authorization", "Bearer $secretValue")
+          "api_key" -> if (!secretValue.isNullOrBlank()) builder.header("X-API-Key", secretValue)
+        }
+
+        val upperMethod = method.uppercase()
+        val requestBody =
+          if (upperMethod in listOf("POST", "PUT", "PATCH")) {
+            bodyPayload.ifBlank { "{}" }.toRequestBody("application/json; charset=utf-8".toMediaType())
+          } else {
+            null
+          }
+        builder.method(upperMethod, requestBody)
+
+        client.newCall(builder.build()).execute().use { response ->
+          val elapsed = System.currentTimeMillis() - started
+          val rawBody = response.body?.string().orEmpty().take(8000)
+          val headersText =
+            response.headers.toMultimap().entries.joinToString("\n") { (k, vals) ->
+              "$k: ${vals.joinToString(", ")}"
+            }
+          HttpExecutionPreview(
+            url = cleanUrl,
+            method = upperMethod,
+            statusCode = response.code,
+            durationMs = elapsed,
+            responseHeaders = AndroidKeystoreVault.redactSecrets(headersText, knownSecrets),
+            responseBody = AndroidKeystoreVault.redactSecrets(rawBody, knownSecrets),
+            succeeded = response.isSuccessful,
+            errorMessage = if (response.isSuccessful) null else "HTTP ${response.code}: ${response.message}",
+          )
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        val elapsed = System.currentTimeMillis() - started
+        HttpExecutionPreview(
+          url = cleanUrl,
+          method = method.uppercase(),
+          statusCode = 0,
+          durationMs = elapsed,
+          responseHeaders = "",
+          responseBody = "",
+          succeeded = false,
+          errorMessage = AndroidKeystoreVault.redactSecrets(e.localizedMessage ?: "Request failed", knownSecrets),
+        )
+      }
+    }
+
+  suspend fun discoverMcpCapabilities(
+    endpointUrl: String,
+    authMode: String,
+    secretId: String? = null,
+  ): McpDiscoveryResult =
+    withContext(Dispatchers.IO) {
+      val cleanUrl = endpointUrl.trim()
+      if (!isAllowedEndpointUrl(cleanUrl)) {
+        return@withContext McpDiscoveryResult(
+          ok = false,
+          serverTitle = "",
+          protocolVersion = "",
+          tools = emptyList(),
+          resourcesCount = 0,
+          promptsCount = 0,
+          errorMessage = "MCP endpoint must use HTTPS.",
+        )
+      }
+      val secretValue = secretId?.let { vault.readSecret(it) }
+      try {
+        val initBody =
+          JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", 1)
+            put("method", "initialize")
+            put(
+              "params",
+              JSONObject().apply {
+                put("protocolVersion", "2025-03-26")
+                put("capabilities", JSONObject())
+                put(
+                  "clientInfo",
+                  JSONObject().apply {
+                    put("name", "LWflow-Android")
+                    put("version", "2.0.0")
+                  },
+                )
+              },
+            )
+          }
+
+        val initResponse = postJsonRpc(cleanUrl, initBody.toString(), authMode, secretValue)
+        if (initResponse.first !in 200..299) {
+          return@withContext McpDiscoveryResult(
+            ok = false,
+            serverTitle = "",
+            protocolVersion = "",
+            tools = emptyList(),
+            resourcesCount = 0,
+            promptsCount = 0,
+            errorMessage = "MCP initialize failed with HTTP ${initResponse.first}",
+          )
+        }
+
+        val initJson = parseJsonRpcPayload(initResponse.second)
+        val initResult = initJson.optJSONObject("result") ?: JSONObject()
+        val serverInfo = initResult.optJSONObject("serverInfo")
+        val serverTitle = serverInfo?.optString("name").orEmpty()
+        val protocolVersion = initResult.optString("protocolVersion")
+
+        val toolsReq =
+          JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", 2)
+            put("method", "tools/list")
+            put("params", JSONObject())
+          }
+        val toolsResp = postJsonRpc(cleanUrl, toolsReq.toString(), authMode, secretValue)
+        val tools = mutableListOf<McpToolSummary>()
+        if (toolsResp.first in 200..299) {
+          val toolsJson = parseJsonRpcPayload(toolsResp.second)
+          val toolsArr = toolsJson.optJSONObject("result")?.optJSONArray("tools") ?: JSONArray()
+          for (i in 0 until minOf(toolsArr.length(), 50)) {
+            val item = toolsArr.optJSONObject(i) ?: continue
+            tools +=
+              McpToolSummary(
+                name = item.optString("name"),
+                description = item.optString("description"),
+                inputSchemaSummary = item.optJSONObject("inputSchema")?.toString() ?: "{}",
+              )
+          }
+        }
+
+        val resCount = countListField(cleanUrl, "resources/list", "resources", authMode, secretValue)
+        val promptCount = countListField(cleanUrl, "prompts/list", "prompts", authMode, secretValue)
+
+        McpDiscoveryResult(
+          ok = true,
+          serverTitle = serverTitle,
+          protocolVersion = protocolVersion,
+          tools = tools,
+          resourcesCount = resCount,
+          promptsCount = promptCount,
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        McpDiscoveryResult(
+          ok = false,
+          serverTitle = "",
+          protocolVersion = "",
+          tools = emptyList(),
+          resourcesCount = 0,
+          promptsCount = 0,
+          errorMessage = e.localizedMessage ?: "Failed connecting to MCP server.",
+        )
+      }
+    }
+
+  private fun countListField(
+    url: String,
+    rpcMethod: String,
+    fieldKey: String,
+    authMode: String,
+    secretValue: String?,
+  ): Int {
+    return try {
+      val req =
+        JSONObject().apply {
+          put("jsonrpc", "2.0")
+          put("id", 3)
+          put("method", rpcMethod)
+          put("params", JSONObject())
+        }
+      val (code, body) = postJsonRpc(url, req.toString(), authMode, secretValue)
+      if (code !in 200..299) 0
+      else parseJsonRpcPayload(body).optJSONObject("result")?.optJSONArray(fieldKey)?.length() ?: 0
+    } catch (_: Exception) {
+      0
+    }
+  }
+
+  private fun postJsonRpc(
+    url: String,
+    jsonPayload: String,
+    authMode: String,
+    secretValue: String?,
+  ): Pair<Int, String> {
+    val builder =
+      Request.Builder()
+        .url(url)
+        .header("Accept", "application/json, text/event-stream")
+        .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+    when (authMode.lowercase()) {
+      "bearer" -> if (!secretValue.isNullOrBlank()) builder.header("Authorization", "Bearer $secretValue")
+      "api_key" -> if (!secretValue.isNullOrBlank()) builder.header("X-API-Key", secretValue)
+    }
+    client.newCall(builder.build()).execute().use { resp ->
+      return resp.code to resp.body?.string().orEmpty()
+    }
+  }
+
+  private fun parseJsonRpcPayload(raw: String): JSONObject {
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("{")) return JSONObject(trimmed)
+    // Support SSE data: lines in Streamable HTTP responses
+    val dataLine =
+      trimmed.lines().firstOrNull { it.startsWith("data:") }?.removePrefix("data:")?.trim()
+    return if (!dataLine.isNullOrBlank() && dataLine.startsWith("{")) JSONObject(dataLine) else JSONObject()
+  }
+}
+
+class AiAgentExecutor(private val context: Context) {
+  companion object {
+    private const val TAG = "LwflowAiExecutor"
+    private val ALLOWED_GEMINI_MODELS = setOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
+  }
+
+  private val defaultModel by lazy {
+    Firebase.ai.generativeModel(modelName = "gemini-3.8-flash")
+  }
+
+  suspend fun runPrompt(
+    modelId: String,
+    systemPrompt: String,
+    userInput: String,
+    temperature: Double,
+  ): Result<String> {
+    if (!initializeFirebaseSafely(context)) {
+      return Result.failure(
+        IllegalStateException("Firebase AI Logic is unavailable (missing or placeholder google-services.json).")
+      )
+    }
+    val selectedModelId =
+      if (modelId in ALLOWED_GEMINI_MODELS) modelId else "gemini-3.8-flash"
+
+    return try {
+      val model =
+        if (selectedModelId == "gemini-3.8-flash" && systemPrompt.isBlank()) {
+          defaultModel
+        } else {
+          Firebase.ai.generativeModel(
+            modelName = selectedModelId,
+            generationConfig =
+              generationConfig {
+                this.temperature = temperature.toFloat().coerceIn(0f, 2f)
+              },
+            systemInstruction =
+              if (systemPrompt.isNotBlank()) content { text(systemPrompt) } else null,
+          )
+        }
+
+      val response =
+        withTimeout(60_000L) {
+          model.generateContent(userInput.ifBlank { "Summarize workspace readiness." })
+        }
+      val output = response.text?.trim()
+      if (!output.isNullOrEmpty()) {
+        Result.success(output)
+      } else {
+        Result.failure(IllegalStateException("Gemini returned an empty response."))
+      }
+    } catch (e: TimeoutCancellationException) {
+      Log.e(TAG, "AI execution timed out", e)
+      Result.failure(IllegalStateException("AI request timed out after 60 seconds."))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.e(TAG, "Firebase AI Logic execution failed", e)
+      Result.failure(e)
+    }
+  }
+}

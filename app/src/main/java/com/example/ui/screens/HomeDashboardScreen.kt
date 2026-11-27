@@ -15,283 +15,551 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Webhook
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.curriculum.CurriculumRepository
+import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.UiState
-import com.example.ui.components.CategoryCard
-import com.example.ui.components.ContinueLearningHeroCard
+import com.example.domain.model.WorkflowExecution
+import com.example.domain.model.Workspace
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LwflowBrandMark
+import com.example.ui.components.MetricTile
 import com.example.ui.components.OfflineStatusBanner
-import com.example.ui.components.OverallProgressCard
-import com.example.ui.viewmodel.LearningSnapshot
+import com.example.ui.components.PillTone
+import com.example.ui.components.StatusPill
+import com.example.ui.components.pillTone
+import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeDashboardScreen(
-  learningState: UiState<LearningSnapshot>,
-  curriculum: CurriculumRepository,
+  dashboardState: UiState<WorkspaceDashboardSnapshot>,
   fallbackDisplayName: String,
-  onOpenSection: (String) -> Unit,
-  onOpenCategory: (String) -> Unit,
-  onOpenAllCategories: () -> Unit,
-  onOpenSearch: () -> Unit,
-  onOpenProfile: () -> Unit,
-  onRetrySync: () -> Unit,
+  onNewWorkflow: (workspaceId: String) -> Unit,
+  onOpenWorkflows: () -> Unit,
+  onOpenIntegrations: () -> Unit,
+  onOpenMcpHub: () -> Unit,
+  onOpenCustomIntegrations: () -> Unit,
+  onOpenAiAgents: () -> Unit,
+  onOpenExecutionDetail: (String) -> Unit,
+  onSwitchWorkspace: (String) -> Unit,
+  onMarkNotificationsRead: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-    when (learningState) {
-      UiState.Loading -> {
+  var showWorkspacePicker by remember { mutableStateOf(false) }
+  var showNotificationsSheet by remember { mutableStateOf(false) }
+
+  Column(modifier = modifier.fillMaxSize()) {
+    val snapshot = (dashboardState as? UiState.Success)?.data
+    val unreadCount = snapshot?.notifications?.count { it.unread } ?: 0
+
+    TopAppBar(
+      title = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          LwflowBrandMark(size = 34.dp)
+          Spacer(Modifier.width(10.dp))
+          Column {
+            Text(
+              text = snapshot?.activeWorkspace?.name ?: "LWflow",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text =
+                snapshot?.activeWorkspace?.let { "${it.environmentLabel.uppercase()} • ${it.role}" }
+                  ?: "Automation Workspace",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+        }
+      },
+      actions = {
+        if (snapshot != null) {
+          IconButton(
+            onClick = { showWorkspacePicker = true },
+            modifier = Modifier.testTag("switch_workspace_button"),
+          ) {
+            Icon(Icons.Default.SwapHoriz, contentDescription = "Switch workspace")
+          }
+          IconButton(
+            onClick = {
+              showNotificationsSheet = true
+              onMarkNotificationsRead()
+            },
+            modifier = Modifier.testTag("notifications_button"),
+          ) {
+            BadgedBox(
+              badge = {
+                if (unreadCount > 0) {
+                  Badge { Text(unreadCount.toString()) }
+                }
+              }
+            ) {
+              Icon(Icons.Default.Notifications, contentDescription = "Workspace alerts")
+            }
+          }
+        }
+      },
+      colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+    )
+
+    when (dashboardState) {
+      is UiState.Loading -> {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           CircularProgressIndicator()
         }
       }
       is UiState.Error -> {
-        Column(modifier = Modifier.widthIn(max = 720.dp).padding(20.dp)) {
-          ErrorStateCard(message = learningState.message)
+        Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+          ErrorStateCard(message = dashboardState.message)
         }
       }
       is UiState.Success -> {
-        val data = learningState.data
-        val displayName =
-          data.profile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackDisplayName
-        val recommended = data.recommendedSection
-        val milestoneTitle = curriculum.getMilestone(recommended.milestoneId)?.title.orEmpty()
-        val hasStarted =
-          data.profile?.lastOpenedSectionId != null || data.completedSectionIds.isNotEmpty()
+        val data = dashboardState.data
+        val recentFailures = data.executions.filter { it.parsedStatus() == ExecutionStatus.FAILED }.take(3)
+        val recentRuns = data.executions.take(6)
 
-        LazyColumn(
-          modifier = Modifier.widthIn(max = 920.dp).fillMaxSize(),
-          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-          verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-          item {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                LwflowBrandMark(size = 42.dp)
-                Spacer(Modifier.width(12.dp))
-                Column {
-                  Text(
-                    text = "Welcome back, $displayName",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                  )
-                  Text(
-                    text = "LWflow · Learn · Build · Automate",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-              }
-              Row {
-                IconButton(
-                  onClick = onOpenSearch,
-                  modifier = Modifier.testTag("dashboard_search_button"),
-                ) {
-                  Icon(Icons.Default.Search, contentDescription = "Search curriculum")
-                }
-                IconButton(
-                  onClick = onOpenProfile,
-                  modifier = Modifier.testTag("dashboard_profile_button"),
-                ) {
-                  Icon(Icons.Default.AccountCircle, contentDescription = "Profile and settings")
-                }
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+          LazyColumn(
+            modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+          ) {
+            if (!data.isOnline || !data.isCloudBacked) {
+              item {
+                OfflineStatusBanner(
+                  isOnline = data.isOnline,
+                  isCloudBacked = data.isCloudBacked,
+                )
               }
             }
-          }
 
-          if (!data.isOnline || data.pendingSyncCount > 0) {
             item {
-              OfflineStatusBanner(
-                isOnline = data.isOnline,
-                pendingSyncCount = data.pendingSyncCount,
-                onRetrySync = onRetrySync,
-              )
-            }
-          }
-
-          item {
-            ContinueLearningHeroCard(
-              section = recommended,
-              milestoneTitle = milestoneTitle,
-              hasStarted = hasStarted,
-              onResumeClick = { onOpenSection(recommended.id) },
-            )
-          }
-
-          item {
-            OverallProgressCard(progress = data.overallProgress)
-          }
-
-          item {
-            val activeCat = curriculum.getCategory(recommended.categoryId)
-            val activeMs = curriculum.getMilestone(recommended.milestoneId)
-            Card(
-              modifier = Modifier.fillMaxWidth(),
-              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+              Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
               ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                  val operatorName = data.profile?.displayName?.ifBlank { fallbackDisplayName } ?: fallbackDisplayName
                   Text(
-                    text = "Current Focus",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "Control Center • $operatorName",
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                   )
-                  Spacer(Modifier.height(2.dp))
+                  Spacer(Modifier.height(4.dp))
                   Text(
-                    text = "${activeCat?.id ?: ""} · ${activeCat?.title ?: ""}",
-                    style = MaterialTheme.typography.titleSmall,
+                    text = "${data.metrics.activeWorkflows} active workflows ready in ${data.activeWorkspace.name}",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                   )
-                  Text(
-                    text = "${activeMs?.id ?: ""} · ${activeMs?.title ?: ""}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                TextButton(
-                  onClick = { onOpenCategory(recommended.categoryId) },
-                  modifier = Modifier.testTag("open_current_category_button"),
-                ) {
-                  Text("View Path")
+                  Spacer(Modifier.height(14.dp))
+                  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                      onClick = { onNewWorkflow(data.activeWorkspace.workspaceId) },
+                      modifier = Modifier.weight(1f).height(48.dp).testTag("home_new_workflow_button"),
+                    ) {
+                      Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("New Workflow")
+                    }
+                    OutlinedButton(
+                      onClick = onOpenWorkflows,
+                      modifier = Modifier.height(48.dp).testTag("home_view_workflows_button"),
+                    ) {
+                      Text("View All")
+                    }
+                  }
                 }
               }
             }
-          }
 
-          item {
-            Text(
-              text = "Recent Activity",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.onBackground,
-            )
-          }
-
-          if (data.recentActivity.isEmpty()) {
+            // KPI Metrics Grid
             item {
-              EmptyStateCard(
-                icon = Icons.Default.History,
-                title = "No lessons visited yet",
-                message = "Open Lesson 1 above to start tracking your progress across all 500 automation sections.",
-                actionLabel = "Start C01-M01-S01",
-                onAction = { onOpenSection("C01-M01-S01") },
-              )
+              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                  MetricTile(
+                    label = "Active / Total",
+                    value = "${data.metrics.activeWorkflows} / ${data.metrics.totalWorkflows}",
+                    icon = Icons.Default.AccountTree,
+                    tone = PillTone.PRIMARY,
+                    modifier = Modifier.weight(1f),
+                  )
+                  MetricTile(
+                    label = "Runs Today",
+                    value = data.metrics.executionsToday.toString(),
+                    icon = Icons.Default.PlayArrow,
+                    tone = PillTone.VIOLET,
+                    modifier = Modifier.weight(1f),
+                  )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                  MetricTile(
+                    label = "Succeeded",
+                    value = data.metrics.succeededExecutions.toString(),
+                    icon = Icons.Default.CheckCircle,
+                    tone = PillTone.SUCCESS,
+                    modifier = Modifier.weight(1f),
+                  )
+                  MetricTile(
+                    label = "Failed",
+                    value = data.metrics.failedExecutions.toString(),
+                    icon = Icons.Default.ErrorOutline,
+                    tone = if (data.metrics.failedExecutions > 0) PillTone.ERROR else PillTone.NEUTRAL,
+                    modifier = Modifier.weight(1f),
+                  )
+                }
+              }
             }
-          } else {
+
+            // Quick Actions Row
             item {
-              LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(data.recentActivity, key = { it.sectionId }) { item ->
-                  val sec = curriculum.getSection(item.sectionId)
-                  if (sec != null) {
-                    Card(
-                      onClick = { onOpenSection(sec.id) },
-                      modifier = Modifier.width(220.dp).testTag("recent_activity_${sec.id}"),
-                      colors =
-                        CardDefaults.cardColors(
-                          containerColor = MaterialTheme.colorScheme.surface
-                        ),
-                      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                      Column(modifier = Modifier.padding(14.dp)) {
+              Text(
+                text = "Automation Modules",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+              )
+              Spacer(Modifier.height(8.dp))
+              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                  QuickActionTile(
+                    title = "Connect App",
+                    subtitle = "${data.metrics.connectedApps} linked",
+                    icon = Icons.Default.Extension,
+                    onClick = onOpenIntegrations,
+                    modifier = Modifier.weight(1f).testTag("quick_connect_app"),
+                  )
+                  QuickActionTile(
+                    title = "MCP Servers",
+                    subtitle = "${data.metrics.mcpServersCount} registered",
+                    icon = Icons.Default.Hub,
+                    onClick = onOpenMcpHub,
+                    modifier = Modifier.weight(1f).testTag("quick_mcp_hub"),
+                  )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                  QuickActionTile(
+                    title = "HTTP & Webhooks",
+                    subtitle = "${data.customIntegrations.size} custom APIs",
+                    icon = Icons.Default.Webhook,
+                    onClick = onOpenCustomIntegrations,
+                    modifier = Modifier.weight(1f).testTag("quick_custom_api"),
+                  )
+                  QuickActionTile(
+                    title = "AI Agents",
+                    subtitle = "${data.aiAgents.size} Gemini agents",
+                    icon = Icons.Default.AutoAwesome,
+                    onClick = onOpenAiAgents,
+                    modifier = Modifier.weight(1f).testTag("quick_ai_agents"),
+                  )
+                }
+              }
+            }
+
+            if (recentFailures.isNotEmpty()) {
+              item {
+                Card(
+                  modifier = Modifier.fillMaxWidth(),
+                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                ) {
+                  Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                      Spacer(Modifier.width(8.dp))
+                      Text(
+                        text = "Recent Failures (${recentFailures.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                      )
+                    }
+                    recentFailures.forEach { failedRun ->
+                      Surface(
+                        onClick = { onOpenExecutionDetail(failedRun.executionId) },
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = MaterialTheme.shapes.small,
+                      ) {
                         Row(
-                          modifier = Modifier.fillMaxWidth(),
+                          modifier = Modifier.fillMaxWidth().padding(12.dp),
                           horizontalArrangement = Arrangement.SpaceBetween,
                           verticalAlignment = Alignment.CenterVertically,
                         ) {
-                          Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = MaterialTheme.shapes.small,
-                          ) {
+                          Column(modifier = Modifier.weight(1f)) {
                             Text(
-                              text = sec.id,
-                              style = MaterialTheme.typography.labelSmall,
-                              color = MaterialTheme.colorScheme.onPrimaryContainer,
-                              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                              text = failedRun.workflowName,
+                              style = MaterialTheme.typography.labelLarge,
+                              color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                              text = failedRun.errorSummary ?: "Execution failed",
+                              style = MaterialTheme.typography.bodySmall,
+                              color = MaterialTheme.colorScheme.error,
+                              maxLines = 1,
+                              overflow = TextOverflow.Ellipsis,
                             )
                           }
-                          if (item.completed) {
-                            Icon(
-                              Icons.Default.CheckCircle,
-                              contentDescription = "Completed",
-                              tint = MaterialTheme.colorScheme.secondary,
-                              modifier = Modifier.size(16.dp),
-                            )
+                          TextButton(onClick = { onOpenExecutionDetail(failedRun.executionId) }) {
+                            Text("Inspect")
                           }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                          text = sec.title,
-                          style = MaterialTheme.typography.titleSmall,
-                          color = MaterialTheme.colorScheme.onSurface,
-                          maxLines = 2,
-                        )
                       }
                     }
                   }
                 }
               }
             }
-          }
 
-          item {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
+            item {
               Text(
-                text = "Curriculum Categories",
+                text = "Recent Execution Activity",
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
               )
-              TextButton(
-                onClick = onOpenAllCategories,
-                modifier = Modifier.testTag("see_all_categories_button"),
-              ) {
-                Text("Explore All 10")
+            }
+
+            if (recentRuns.isEmpty()) {
+              item {
+                EmptyStateCard(
+                  icon = Icons.Default.PlayArrow,
+                  title = "No workflow runs yet",
+                  message = "Build a workflow and run a Test Preview, or test an AI Agent to inspect execution traces here.",
+                  actionLabel = "Create First Workflow",
+                  onAction = { onNewWorkflow(data.activeWorkspace.workspaceId) },
+                )
+              }
+            } else {
+              items(recentRuns, key = { it.executionId }) { exec ->
+                ExecutionSummaryRow(exec = exec, onClick = { onOpenExecutionDetail(exec.executionId) })
               }
             }
           }
+        }
 
-          items(curriculum.categories.take(4), key = { it.id }) { category ->
-            CategoryCard(
-              category = category,
-              progress = data.categoryProgress[category.id],
-              onClick = { onOpenCategory(category.id) },
-            )
+        if (showWorkspacePicker) {
+          WorkspaceSwitchDialog(
+            workspaces = data.workspaces,
+            activeWorkspaceId = data.activeWorkspace.workspaceId,
+            onSelect = { wsId ->
+              onSwitchWorkspace(wsId)
+              showWorkspacePicker = false
+            },
+            onDismiss = { showWorkspacePicker = false },
+          )
+        }
+
+        if (showNotificationsSheet) {
+          ModalBottomSheet(onDismissRequest = { showNotificationsSheet = false }) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Text(
+                text = "Workspace Alerts",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+              )
+              if (data.notifications.isEmpty()) {
+                Text(
+                  text = "No alerts yet. Failed execution previews and system diagnostics appear here.",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              } else {
+                data.notifications.take(15).forEach { alert ->
+                  Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                  ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                      Text(alert.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                      Spacer(Modifier.height(2.dp))
+                      Text(alert.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                  }
+                }
+              }
+              Spacer(Modifier.height(16.dp))
+            }
           }
         }
       }
     }
   }
+}
+
+@Composable
+private fun QuickActionTile(
+  title: String,
+  subtitle: String,
+  icon: ImageVector,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  FilledTonalButton(
+    onClick = onClick,
+    modifier = modifier.height(68.dp),
+    shape = MaterialTheme.shapes.medium,
+    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+      Spacer(Modifier.width(10.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+    }
+  }
+}
+
+@Composable
+fun ExecutionSummaryRow(
+  exec: WorkflowExecution,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val status = exec.parsedStatus()
+  val mode = exec.parsedMode()
+  Card(
+    onClick = onClick,
+    modifier = modifier.fillMaxWidth().testTag("execution_row_${exec.executionId}"),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = exec.workflowName,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          StatusPill(label = status.label, tone = status.pillTone())
+          StatusPill(label = mode.label, tone = mode.pillTone())
+          Text(
+            text = "${exec.durationMs}ms",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        if (!exec.errorSummary.isNullOrBlank()) {
+          Spacer(Modifier.height(4.dp))
+          Text(
+            text = exec.errorSummary,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+      Text(
+        text = "${exec.nodeResults.size} step(s)",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+      )
+    }
+  }
+}
+
+@Composable
+private fun WorkspaceSwitchDialog(
+  workspaces: List<Workspace>,
+  activeWorkspaceId: String,
+  onSelect: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Switch Workspace") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        workspaces.forEach { ws ->
+          val isCurrent = ws.workspaceId == activeWorkspaceId
+          Surface(
+            onClick = { onSelect(ws.workspaceId) },
+            color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            shape = MaterialTheme.shapes.small,
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column {
+                Text(ws.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("${ws.environmentLabel} • ${ws.role}", style = MaterialTheme.typography.bodySmall)
+              }
+              if (isCurrent) {
+                StatusPill(label = "Active", tone = PillTone.SUCCESS)
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text("Close") }
+    },
+  )
 }

@@ -1,0 +1,491 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Webhook
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.catalog.IntegrationCatalog
+import com.example.domain.model.ApiAvailabilityTier
+import com.example.domain.model.ConnectedAccount
+import com.example.domain.model.IntegrationCategory
+import com.example.domain.model.IntegrationDefinition
+import com.example.domain.model.UiState
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErrorStateCard
+import com.example.ui.components.PillTone
+import com.example.ui.components.StatusPill
+import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IntegrationsHubScreen(
+  dashboardState: UiState<WorkspaceDashboardSnapshot>,
+  onConnectIntegration: (
+    workspaceId: String,
+    integrationId: String,
+    integrationName: String,
+    authType: String,
+    accountLabel: String,
+    scopes: List<String>,
+    rawSecret: String,
+    onDone: () -> Unit,
+  ) -> Unit,
+  onDisconnectIntegration: (connectionId: String, name: String) -> Unit,
+  onOpenMcpHub: () -> Unit,
+  onOpenCustomIntegrations: () -> Unit,
+  onOpenAiAgents: () -> Unit,
+  onOpenCredentialsVault: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var searchQuery by remember { mutableStateOf("") }
+  var selectedCategory by remember { mutableStateOf<IntegrationCategory?>(null) }
+  var connectTarget by remember { mutableStateOf<IntegrationDefinition?>(null) }
+  var disconnectTarget by remember { mutableStateOf<ConnectedAccount?>(null) }
+
+  Column(modifier = modifier.fillMaxSize()) {
+    TopAppBar(
+      title = { Text("Integrations & Platform Hub", fontWeight = FontWeight.Bold) },
+      actions = {
+        IconButton(onClick = onOpenCredentialsVault, modifier = Modifier.testTag("open_vault_button")) {
+          Icon(Icons.Default.Key, contentDescription = "Credentials Vault")
+        }
+      },
+    )
+
+    when (dashboardState) {
+      is UiState.Loading -> {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator()
+        }
+      }
+      is UiState.Error -> {
+        Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+          ErrorStateCard(message = dashboardState.message)
+        }
+      }
+      is UiState.Success -> {
+        val data = dashboardState.data
+        val filteredCatalog = remember(searchQuery, selectedCategory) {
+          IntegrationCatalog.filter(searchQuery, selectedCategory)
+        }
+        val connectedByIntegration = remember(data.connections) {
+          data.connections.associateBy { it.integrationId }
+        }
+
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+          LazyColumn(
+            modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            item {
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                  onClick = onOpenMcpHub,
+                  modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("hub_mcp_button"),
+                ) {
+                  Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("MCP (${data.mcpServers.size})", maxLines = 1)
+                }
+                OutlinedButton(
+                  onClick = onOpenCustomIntegrations,
+                  modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("hub_custom_button"),
+                ) {
+                  Icon(Icons.Default.Webhook, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("APIs (${data.customIntegrations.size})", maxLines = 1)
+                }
+                OutlinedButton(
+                  onClick = onOpenAiAgents,
+                  modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("hub_ai_button"),
+                ) {
+                  Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("AI (${data.aiAgents.size})", maxLines = 1)
+                }
+              }
+            }
+
+            item {
+              OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text("Search apps, social media & 30 categories") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("integrations_search_input"),
+              )
+            }
+
+            item {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                  FilterChip(
+                    selected = selectedCategory == null,
+                    onClick = { selectedCategory = null },
+                    label = { Text("All (${IntegrationCatalog.categories.size} categories)") },
+                  )
+                }
+                items(IntegrationCatalog.categories) { cat ->
+                  FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                    label = { Text(cat.title) },
+                  )
+                }
+              }
+            }
+
+            if (filteredCatalog.isEmpty()) {
+              item {
+                EmptyStateCard(
+                  icon = Icons.Default.Search,
+                  title = "No matching connectors",
+                  message = "Clear your filter or build any custom REST/GraphQL/Webhook connector in Custom APIs.",
+                  actionLabel = "Open Custom API Builder",
+                  onAction = onOpenCustomIntegrations,
+                )
+              }
+            } else {
+              items(filteredCatalog, key = { it.id }) { def ->
+                val linked = connectedByIntegration[def.id]
+                IntegrationCatalogCard(
+                  definition = def,
+                  linkedAccount = linked,
+                  onConnect = { connectTarget = def },
+                  onDisconnect = { linked?.let { disconnectTarget = it } },
+                )
+              }
+            }
+          }
+        }
+
+        connectTarget?.let { target ->
+          ConnectAccountSheet(
+            definition = target,
+            onDismiss = { connectTarget = null },
+            onSubmit = { label, secret ->
+              onConnectIntegration(
+                data.activeWorkspace.workspaceId,
+                target.id,
+                target.name,
+                target.authType,
+                label,
+                target.requiredScopes,
+                secret,
+              ) { connectTarget = null }
+            },
+          )
+        }
+
+        disconnectTarget?.let { account ->
+          AlertDialog(
+            onDismissRequest = { disconnectTarget = null },
+            title = { Text("Disconnect ${account.integrationName}?") },
+            text = { Text("Revokes connection '${account.accountLabel}' and deletes its Keystore-encrypted secret.") },
+            confirmButton = {
+              Button(
+                onClick = {
+                  onDisconnectIntegration(account.connectionId, account.integrationName)
+                  disconnectTarget = null
+                }
+              ) { Text("Disconnect") }
+            },
+            dismissButton = {
+              TextButton(onClick = { disconnectTarget = null }) { Text("Cancel") }
+            },
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun IntegrationCatalogCard(
+  definition: IntegrationDefinition,
+  linkedAccount: ConnectedAccount?,
+  onConnect: () -> Unit,
+  onDisconnect: () -> Unit,
+) {
+  val tierTone =
+    when (definition.availability) {
+      ApiAvailabilityTier.DIRECT_AND_BACKEND -> PillTone.SUCCESS
+      ApiAvailabilityTier.OAUTH_BACKEND_REQUIRED -> PillTone.PRIMARY
+      ApiAvailabilityTier.PLATFORM_RESTRICTED -> PillTone.WARNING
+    }
+
+  Card(
+    modifier = Modifier.fillMaxWidth().testTag("integration_card_${definition.id}"),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(definition.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          Text(definition.category.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        StatusPill(label = definition.availability.label, tone = tierTone)
+      }
+
+      Text(definition.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Text(
+        text = "${definition.availability.note} ${definition.docsHint}",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      if (linkedAccount != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+              text = "${linkedAccount.accountLabel} ${linkedAccount.maskedSecretHint}",
+              style = MaterialTheme.typography.labelMedium,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          OutlinedButton(onClick = onDisconnect, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+            Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Disconnect")
+          }
+        }
+      } else {
+        Button(
+          onClick = onConnect,
+          modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("connect_button_${definition.id}"),
+        ) {
+          Text("Connect ${definition.name}")
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConnectAccountSheet(
+  definition: IntegrationDefinition,
+  onDismiss: () -> Unit,
+  onSubmit: (accountLabel: String, secretToken: String) -> Unit,
+) {
+  var accountLabel by remember { mutableStateOf("") }
+  var rawSecret by remember { mutableStateOf("") }
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text("Connect ${definition.name}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+      Text(
+        text = "Auth: ${definition.authType} • Scopes: ${definition.requiredScopes.joinToString()}",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.primary,
+      )
+      OutlinedTextField(
+        value = accountLabel,
+        onValueChange = { accountLabel = it },
+        label = { Text("Account / Connection Label (e.g. Ops Slack Bot)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("connect_label_input"),
+      )
+      OutlinedTextField(
+        value = rawSecret,
+        onValueChange = { rawSecret = it },
+        label = { Text("API Key / Bot Token / OAuth Secret (Keystore encrypted)") },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("connect_secret_input"),
+      )
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+          text = "Raw credentials are encrypted with Android Keystore AES-256-GCM and never written to Firestore.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Button(
+        onClick = { onSubmit(accountLabel, rawSecret) },
+        enabled = accountLabel.trim().isNotEmpty(),
+        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("confirm_connect_button"),
+      ) {
+        Text("Save Encrypted Connection")
+      }
+      Spacer(Modifier.height(16.dp))
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CredentialsVaultScreen(
+  dashboardState: UiState<WorkspaceDashboardSnapshot>,
+  onBack: () -> Unit,
+  onDisconnect: (connectionId: String, name: String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  BackHandler(onBack = onBack)
+
+  Scaffold(
+    modifier = modifier.fillMaxSize(),
+    topBar = {
+      TopAppBar(
+        title = { Text("Credentials Vault", fontWeight = FontWeight.Bold) },
+        navigationIcon = {
+          IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          }
+        },
+      )
+    },
+  ) { innerPadding ->
+    when (dashboardState) {
+      is UiState.Loading -> {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator()
+        }
+      }
+      is UiState.Error -> {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
+          ErrorStateCard(message = dashboardState.message)
+        }
+      }
+      is UiState.Success -> {
+        val connections = dashboardState.data.connections
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
+          LazyColumn(
+            modifier = Modifier.widthIn(max = 840.dp).fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            item {
+              Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+              ) {
+                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                  Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                  Spacer(Modifier.width(10.dp))
+                  Text(
+                    text = "Only masked hints (••••xxxx), scopes, and status sync to Firestore. Secrets remain encrypted on device.",
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                }
+              }
+            }
+
+            if (connections.isEmpty()) {
+              item {
+                EmptyStateCard(
+                  icon = Icons.Default.Key,
+                  title = "Vault is empty",
+                  message = "Connect an app in the Integrations Catalog to store encrypted credentials here.",
+                )
+              }
+            } else {
+              items(connections, key = { it.connectionId }) { conn ->
+                Card(
+                  modifier = Modifier.fillMaxWidth(),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                  Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(conn.integrationName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                      StatusPill(label = conn.parsedStatus().label, tone = PillTone.SUCCESS)
+                    }
+                    Text("Label: ${conn.accountLabel} • Auth: ${conn.authType}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                      text = "Secret Hint: ${conn.maskedSecretHint.ifBlank { "No local token stored" }} • Keystore: ${if (conn.hasLocalSecret) "Encrypted" else "Metadata only"}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                    OutlinedButton(
+                      onClick = { onDisconnect(conn.connectionId, conn.integrationName) },
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                      Text("Revoke & Purge Local Secret")
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

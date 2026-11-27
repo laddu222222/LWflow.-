@@ -1,6 +1,6 @@
 {
   "name": "LWflow",
-  "description": "Interactive workflow automation learning platform with 10 categories, 50 milestones, and 500 structured lessons.",
+  "description": "Android work automation platform for building multi-step workflows, connecting business apps, testing custom APIs, discovering MCP server tools, and running Gemini AI agents.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

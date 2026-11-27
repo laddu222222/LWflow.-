@@ -8,8 +8,8 @@ const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ALICE_UID = "alice_lwflow_1";
-const BOB_UID = "bob_lwflow_2";
+const ALICE_UID = "alice_operator";
+const BOB_UID = "bob_operator";
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -38,59 +38,51 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated users cannot read or write any LWflow user data", async () => {
+test("Unauthenticated operator cannot read or write any workspace or workflow", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const now = new Date(Date.now() - 1000);
-
+  const ts = new Date(Date.now() - 1000);
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("sectionProgress").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("workflows").get());
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
-      displayName: "Alice",
-      role: "learner",
-      createdAt: now,
-      updatedAt: now,
+      displayName: "Unauthorized",
+      role: "owner",
+      activeWorkspaceId: "ws_default",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 });
 
-test("User profile creation, update, and role-escalation protection", async () => {
+test("Operator profile create, role escalation denial, and cross-user isolation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = new Date(Date.now() - 5000);
 
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
-      displayName: "Alice Learner",
+      displayName: "Alice Operator",
       email: "alice@example.com",
-      role: "learner",
-      createdAt: created,
-      updatedAt: created,
+      role: "owner",
+      activeWorkspaceId: "ws_default",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
-  // Reject self-assigned admin role on create
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  // Role escalation must fail on create and update
   await assertFails(
     bobDb.collection("users").doc(BOB_UID).set({
       userId: BOB_UID,
-      displayName: "Bob",
+      displayName: "Bob Escalator",
       role: "admin",
-      createdAt: created,
-      updatedAt: created,
+      activeWorkspaceId: "ws_default",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
-
-  // Allow partial update of lastOpenedSectionId
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      lastOpenedSectionId: "C01-M01-S01",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Reject role escalation on update
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       role: "admin",
@@ -98,172 +90,180 @@ test("User profile creation, update, and role-escalation protection", async () =
     })
   );
 
-  // Reject ghost field
+  // Cross-user read & write must fail
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      isVerified: true,
+    bobDb.collection("users").doc(ALICE_UID).collection("workflows").get()
+  );
+});
+
+test("Workflow CRUD, partial update, and @DocumentId / shadow field rejection", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = new Date(Date.now() - 5000);
+
+  const workflowRef = aliceDb.collection("users").doc(ALICE_UID).collection("workflows").doc("wf_sync_orders");
+  await assertSucceeds(
+    workflowRef.set({
+      workflowId: "wf_sync_orders",
+      workspaceId: "ws_default",
+      name: "Order Sync Automation",
+      description: "Sync incoming webhook orders to Slack and Gemini summary",
+      status: "draft",
+      version: 1,
+      triggerType: "webhook",
+      nodeCount: 2,
+      nodes: [
+        { id: "n1", type: "trigger", label: "Webhook Trigger" },
+        { id: "n2", type: "action", label: "HTTP Request" },
+      ],
+      connections: [{ id: "e1", sourceId: "n1", targetId: "n2" }],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    workflowRef.update({
+      status: "active",
+      version: 2,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
-});
 
-test("Section progress create, partial update, and cross-user isolation", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-
-  const progressRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("sectionProgress")
-    .doc("C01-M01-S01");
-
-  await assertSucceeds(
-    progressRef.set({
-      sectionId: "C01-M01-S01",
-      milestoneId: "M01",
-      categoryId: "C01",
-      completed: false,
-      contentVersion: 1,
-      lastVisitedAt: created,
-      createdAt: created,
-      updatedAt: created,
+  // Reject ghost field `id` and immutable workspaceId changes
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("workflows").doc("wf_bad").set({
+      id: "wf_bad",
+      workflowId: "wf_bad",
+      workspaceId: "ws_default",
+      name: "Bad Workflow",
+      status: "draft",
+      version: 1,
+      triggerType: "manual",
+      nodeCount: 0,
+      nodes: [],
+      connections: [],
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
-
-  // Mark completed
-  await assertSucceeds(
-    progressRef.update({
-      completed: true,
-      completedAt: new Date(Date.now() - 2000),
-      lastVisitedAt: new Date(Date.now() - 2000),
-      updatedAt: new Date(Date.now() - 2000),
+  await assertFails(
+    workflowRef.update({
+      workspaceId: "ws_other",
+      updatedAt: new Date(Date.now() - 500),
     })
-  );
-
-  // Reject mismatched @DocumentId 'id' field in write payload
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sectionProgress")
-      .doc("C01-M01-S02")
-      .set({
-        id: "C01-M01-S02",
-        sectionId: "C01-M01-S02",
-        milestoneId: "M01",
-        categoryId: "C01",
-        completed: true,
-        contentVersion: 1,
-        lastVisitedAt: created,
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  // Reject cross-user read/write
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sectionProgress")
-      .get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sectionProgress")
-      .doc("C01-M01-S01")
-      .update({ completed: false, updatedAt: new Date(Date.now() - 1000) })
   );
 });
 
-test("Bookmarks, private notes, and quiz attempts enforce ownership and schema bounds", async () => {
+test("Connections, MCP servers, Custom Integrations, AI Agents, and Execution terminal locking", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = new Date(Date.now() - 5000);
+  const ts = new Date(Date.now() - 5000);
 
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("bookmarks")
-      .doc("C01-M01-S03")
-      .set({
-        sectionId: "C01-M01-S03",
-        milestoneId: "M01",
-        categoryId: "C01",
-        sectionTitle: "What is LWflow?",
-        createdAt: now,
-      })
+    aliceDb.collection("users").doc(ALICE_UID).collection("connections").doc("conn_slack").set({
+      connectionId: "conn_slack",
+      workspaceId: "ws_default",
+      integrationId: "slack",
+      integrationName: "Slack",
+      authType: "bearer",
+      accountLabel: "Ops Workspace",
+      status: "connected",
+      scopes: ["chat:write", "channels:read"],
+      maskedSecretHint: "••••4a91",
+      hasLocalSecret: true,
+      lastCheckedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("notes")
-      .doc("note_1")
-      .set({
-        sectionId: "C01-M01-S03",
-        milestoneId: "M01",
-        sectionTitle: "What is LWflow?",
-        content: "Remember triggers start every workflow.",
-        createdAt: now,
-        updatedAt: now,
-      })
+    aliceDb.collection("users").doc(ALICE_UID).collection("mcpServers").doc("mcp_ops").set({
+      serverId: "mcp_ops",
+      workspaceId: "ws_default",
+      name: "Ops MCP Gateway",
+      endpointUrl: "https://mcp.example.com/rpc",
+      transport: "streamable_http",
+      authMode: "bearer",
+      requiresApproval: true,
+      status: "connected",
+      discoveredTools: [{ name: "create_ticket", description: "Creates support issue" }],
+      resourcesCount: 2,
+      promptsCount: 1,
+      lastSyncedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("notes")
-      .doc("note_1")
-      .update({
-        content: "Updated note: triggers start workflows and pass items downstream.",
-        updatedAt: new Date(Date.now() - 1000),
-      })
+    aliceDb.collection("users").doc(ALICE_UID).collection("customIntegrations").doc("custom_crm").set({
+      customId: "custom_crm",
+      workspaceId: "ws_default",
+      name: "Internal CRM API",
+      description: "Query customer health",
+      connectorType: "rest_api",
+      baseUrl: "https://api.example.com/v1/customers",
+      httpMethod: "GET",
+      authType: "bearer",
+      headersSummary: "Accept: application/json",
+      samplePayload: "{}",
+      published: true,
+      version: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("quizAttempts")
-      .doc("attempt_1")
-      .set({
-        sectionId: "C01-M01-S01",
-        milestoneId: "M01",
-        score: 2,
-        totalQuestions: 2,
-        passed: true,
-        selectedAnswers: ["q1:0", "q2:1"],
-        submittedAt: now,
-      })
+    aliceDb.collection("users").doc(ALICE_UID).collection("aiAgents").doc("agent_triage").set({
+      agentId: "agent_triage",
+      workspaceId: "ws_default",
+      name: "Support Triage Agent",
+      provider: "gemini",
+      modelId: "gemini-3.8-flash",
+      systemPrompt: "Classify incoming tickets concisely.",
+      allowedTools: ["create_ticket"],
+      requireApproval: true,
+      temperature: 0.3,
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
-  // Reject impossible quiz score > totalQuestions
+  const execRef = aliceDb.collection("users").doc(ALICE_UID).collection("executions").doc("exec_1");
+  await assertSucceeds(
+    execRef.set({
+      executionId: "exec_1",
+      workspaceId: "ws_default",
+      workflowId: "wf_sync_orders",
+      workflowName: "Order Sync Automation",
+      triggerType: "manual",
+      status: "running",
+      mode: "test_preview",
+      durationMs: 0,
+      nodeResults: [],
+      startedAt: ts,
+      createdAt: ts,
+    })
+  );
+
+  // Transition from running -> succeeded succeeds
+  await assertSucceeds(
+    execRef.update({
+      status: "succeeded",
+      durationMs: 420,
+      nodeResults: [{ nodeId: "n1", status: "succeeded" }],
+      finishedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Terminal state lock: updating a succeeded execution must fail
   await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("quizAttempts")
-      .doc("attempt_bad")
-      .set({
-        sectionId: "C01-M01-S01",
-        milestoneId: "M01",
-        score: 5,
-        totalQuestions: 2,
-        passed: true,
-        selectedAnswers: ["q1:0"],
-        submittedAt: now,
-      })
+    execRef.update({
+      status: "failed",
+      durationMs: 999,
+      finishedAt: new Date(Date.now() - 200),
+    })
   );
-
-  // Reject Bob reading Alice's private notes
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("notes").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("bookmarks").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("quizAttempts").get());
 });

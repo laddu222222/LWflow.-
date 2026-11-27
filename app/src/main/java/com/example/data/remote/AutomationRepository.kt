@@ -1,0 +1,1315 @@
+package com.example.data.remote
+
+import android.content.Context
+import com.example.data.local.CachedWorkflowEntity
+import com.example.data.local.LwflowLocalDao
+import com.example.data.local.NotificationAlertEntity
+import com.example.data.security.AndroidKeystoreVault
+import com.example.domain.engine.WorkflowEngine
+import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiProviderType
+import com.example.domain.model.ConnectedAccount
+import com.example.domain.model.CustomIntegration
+import com.example.domain.model.ExecutionMode
+import com.example.domain.model.ExecutionNodeResult
+import com.example.domain.model.ExecutionStatus
+import com.example.domain.model.McpServerConnection
+import com.example.domain.model.McpServerStatus
+import com.example.domain.model.UserProfile
+import com.example.domain.model.WorkflowConnection
+import com.example.domain.model.WorkflowDocument
+import com.example.domain.model.WorkflowExecution
+import com.example.domain.model.WorkflowNode
+import com.example.domain.model.WorkflowNodeType
+import com.example.domain.model.WorkflowStatus
+import com.example.domain.model.Workspace
+import com.example.domain.model.WorkspaceNotification
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+
+class AutomationRepository(
+  private val db: FirebaseFirestore?,
+  private val localDao: LwflowLocalDao,
+  private val auth: FirebaseAuth?,
+  private val vault: AndroidKeystoreVault,
+  private val httpClient: AutomationHttpClient,
+  private val aiExecutor: AiAgentExecutor,
+) {
+  constructor(
+    context: Context,
+    localDao: LwflowLocalDao,
+  ) : this(
+    db = safeFirestore(context),
+    localDao = localDao,
+    auth = safeFirebaseAuth(context),
+    vault = AndroidKeystoreVault(context),
+    httpClient = AutomationHttpClient(AndroidKeystoreVault(context)),
+    aiExecutor = AiAgentExecutor(context.applicationContext),
+  )
+
+  private val offlineWorkspaces =
+    MutableStateFlow(
+      listOf(
+        Workspace(
+          workspaceId = "ws_default",
+          name = "Primary Workspace",
+          slug = "primary-workspace",
+          role = "owner",
+          environmentLabel = "sandbox",
+        )
+      )
+    )
+  private val offlineWorkflows = MutableStateFlow<List<WorkflowDocument>>(emptyList())
+  private val offlineConnections = MutableStateFlow<List<ConnectedAccount>>(emptyList())
+  private val offlineMcpServers = MutableStateFlow<List<McpServerConnection>>(emptyList())
+  private val offlineCustomIntegrations = MutableStateFlow<List<CustomIntegration>>(emptyList())
+  private val offlineAgents = MutableStateFlow<List<AiAgentConfig>>(emptyList())
+  private val offlineExecutions = MutableStateFlow<List<WorkflowExecution>>(emptyList())
+
+  val isCloudBacked: Boolean get() = db != null && auth != null
+
+  private fun requireUserId(expectedUid: String? = null): String {
+    val activeAuth =
+      auth ?: throw IllegalStateException("Firebase is not configured; cloud sync unavailable.")
+    val uid =
+      activeAuth.currentUser?.uid
+        ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    if (expectedUid != null) {
+      check(uid == expectedUid) { "Signed-in user changed; refusing cross-user operation." }
+    }
+    return uid
+  }
+
+  fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emit(
+        UserProfile(
+          userId = userId,
+          displayName = "Offline Operator",
+          email = "Local sandbox mode",
+          role = "owner",
+          activeWorkspaceId = "ws_default",
+        )
+      )
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
+      emit(null)
+      return@flow
+    }
+    val path = "users/$userId"
+    emitAll(
+      firestore.collection("users")
+        .document(userId)
+        .snapshots()
+        .map { snap ->
+          if (snap.exists()) snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          else null
+        }
+        .catch { e -> handleStreamError(e, OperationType.GET, path, userId) }
+    )
+  }
+
+  fun observeWorkspaces(userId: String): Flow<List<Workspace>> = flow {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emitAll(offlineWorkspaces)
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
+      emit(emptyList())
+      return@flow
+    }
+    val path = "users/$userId/workspaces"
+    emitAll(
+      firestore.collection("users").document(userId).collection("workspaces")
+        .orderBy("createdAt", Query.Direction.ASCENDING)
+        .snapshots()
+        .map { it.toObjects(Workspace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .catch { e -> handleStreamError(e, OperationType.LIST, path, userId) }
+    )
+  }
+
+  fun observeWorkflows(userId: String): Flow<List<WorkflowDocument>> = flow {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emitAll(offlineWorkflows)
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
+      emit(emptyList())
+      return@flow
+    }
+    val path = "users/$userId/workflows"
+    emitAll(
+      firestore.collection("users").document(userId).collection("workflows")
+        .orderBy("updatedAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { it.toObjects(WorkflowDocument::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .onEach { workflows ->
+          localDao.upsertCachedWorkflows(
+            workflows.map { wf ->
+              CachedWorkflowEntity(
+                workflowId = wf.workflowId,
+                userId = userId,
+                workspaceId = wf.workspaceId,
+                name = wf.name,
+                status = wf.status,
+                triggerType = wf.triggerType,
+                nodeCount = wf.nodeCount,
+                updatedAtEpochMs = (wf.updatedAt?.seconds ?: 0L) * 1000L,
+              )
+            }
+          )
+        }
+        .catch { e -> handleStreamError(e, OperationType.LIST, path, userId) }
+    )
+  }
+
+  fun observeConnections(userId: String): Flow<List<ConnectedAccount>> = flow {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emitAll(offlineConnections)
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
+      emit(emptyList())
+      return@flow
+    }
+    val path = "users/$userId/connections"
+    emitAll(
+      firestore.collection("users").document(userId).collection("connections")
+        .orderBy("updatedAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { it.toObjects(ConnectedAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .catch { e -> handleStreamError(e, OperationType.LIST, path, userId) }
+    )
+  }
+
+  fun observeMcpServers(userId: String): Flow<List<McpServerConnection>> = flow {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emitAll(offlineMcpServers)
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
+      emit(emptyList())
+      return@flow
+    }
+    val path = "users/$userId/mcpServers"
+    emitAll(
+      firestore.collection("users").document(userId).collection("mcpServers")
+        .orderBy("updatedAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { it.toObjects(McpServerConnection::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .catch { e -> handleStreamError(e, OperationType.LIST, path, userId) }
+    )
+  }
+
+  fun observeCustomIntegrations(userId: String): Flow<List<CustomIntegration>> = flow {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emitAll(offlineCustomIntegrations)
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
+      emit(emptyList())
+      return@flow
+    }
+    val path = "users/$userId/customIntegrations"
+    emitAll(
+      firestore.collection("users").document(userId).collection("customIntegrations")
+        .orderBy("updatedAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { it.toObjects(CustomIntegration::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .catch { e -> handleStreamError(e, OperationType.LIST, path, userId) }
+    )
+  }
+
+  fun observeAiAgents(userId: String): Flow<List<AiAgentConfig>> = flow {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emitAll(offlineAgents)
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
+      emit(emptyList())
+      return@flow
+    }
+    val path = "users/$userId/aiAgents"
+    emitAll(
+      firestore.collection("users").document(userId).collection("aiAgents")
+        .orderBy("updatedAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { it.toObjects(AiAgentConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .catch { e -> handleStreamError(e, OperationType.LIST, path, userId) }
+    )
+  }
+
+  fun observeExecutions(userId: String): Flow<List<WorkflowExecution>> = flow {
+    val firestore = db
+    val activeAuth = auth
+    if (firestore == null || activeAuth == null) {
+      emitAll(offlineExecutions)
+      return@flow
+    }
+    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
+      emit(emptyList())
+      return@flow
+    }
+    val path = "users/$userId/executions"
+    emitAll(
+      firestore.collection("users").document(userId).collection("executions")
+        .orderBy("startedAt", Query.Direction.DESCENDING)
+        .snapshots()
+        .map { it.toObjects(WorkflowExecution::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        .catch { e -> handleStreamError(e, OperationType.LIST, path, userId) }
+    )
+  }
+
+  fun observeNotifications(userId: String): Flow<List<WorkspaceNotification>> =
+    localDao.observeNotifications(userId).map { rows ->
+      rows.map {
+        WorkspaceNotification(
+          id = it.id,
+          title = it.title,
+          message = it.message,
+          severity = it.severity,
+          targetRoute = it.targetRoute,
+          createdAtEpochMs = it.createdAtEpochMs,
+          unread = it.unread,
+        )
+      }
+    }
+
+  suspend fun markAllNotificationsRead(userId: String) {
+    localDao.markAllNotificationsRead(userId)
+  }
+
+  suspend fun ensureOperatorAndDefaultWorkspace(user: FirebaseUser): Result<Unit> {
+    val firestore = db ?: return Result.success(Unit)
+    val path = "users/${user.uid}"
+    return try {
+      val uid = requireUserId(user.uid)
+      val userRef = firestore.collection("users").document(uid)
+      val wsRef = userRef.collection("workspaces").document("ws_default")
+      val displayName =
+        (user.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: "LWflow Operator").take(80)
+      val email = user.email?.trim()?.takeIf { it.isNotEmpty() }?.take(160)
+      val photoUrl = user.photoUrl?.toString()?.takeIf { it.isNotEmpty() }?.take(500)
+
+      firestore.runTransaction { tx ->
+          val userSnap = tx.get(userRef)
+          val wsSnap = tx.get(wsRef)
+          if (!userSnap.exists()) {
+            val profileMap =
+              mapOf(
+                  "userId" to uid,
+                  "displayName" to displayName,
+                  "email" to email,
+                  "photoUrl" to photoUrl,
+                  "role" to "owner",
+                  "activeWorkspaceId" to "ws_default",
+                  "createdAt" to FieldValue.serverTimestamp(),
+                  "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                .filterValues { it != null }
+            tx.set(userRef, profileMap)
+          } else {
+            val updateMap =
+              mapOf(
+                  "displayName" to displayName,
+                  "email" to email,
+                  "photoUrl" to photoUrl,
+                  "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                .filterValues { it != null }
+            tx.update(userRef, updateMap)
+          }
+
+          if (!wsSnap.exists()) {
+            tx.set(
+              wsRef,
+              mapOf(
+                "workspaceId" to "ws_default",
+                "name" to "Primary Workspace",
+                "slug" to "primary-workspace",
+                "role" to "owner",
+                "environmentLabel" to "production",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          null
+        }
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun createWorkspace(
+    userId: String,
+    name: String,
+    environmentLabel: String = "production",
+  ): Result<String> {
+    val cleanName = name.trim().take(80)
+    if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("Workspace name is required."))
+    val wsId = "ws_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+    val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { wsId }.take(80)
+    val env = if (environmentLabel in listOf("production", "staging", "sandbox")) environmentLabel else "production"
+
+    val firestore = db
+    if (firestore == null || auth == null) {
+      offlineWorkspaces.value =
+        offlineWorkspaces.value +
+          Workspace(workspaceId = wsId, name = cleanName, slug = slug, role = "owner", environmentLabel = env)
+      return Result.success(wsId)
+    }
+    return try {
+      val uid = requireUserId(userId)
+      val userRef = firestore.collection("users").document(uid)
+      val wsRef = userRef.collection("workspaces").document(wsId)
+      firestore.runTransaction { tx ->
+          tx.set(
+            wsRef,
+            mapOf(
+              "workspaceId" to wsId,
+              "name" to cleanName,
+              "slug" to slug,
+              "role" to "owner",
+              "environmentLabel" to env,
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+          tx.update(
+            userRef,
+            mapOf(
+              "activeWorkspaceId" to wsId,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          )
+          null
+        }
+        .await()
+      Result.success(wsId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, "users/$userId/workspaces/$wsId")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun switchWorkspace(userId: String, workspaceId: String): Result<Unit> {
+    val firestore = db ?: return Result.success(Unit)
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid)
+        .update(
+          mapOf(
+            "activeWorkspaceId" to workspaceId,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, "users/$userId")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun saveWorkflow(
+    userId: String,
+    workspaceId: String,
+    existingWorkflowId: String?,
+    name: String,
+    description: String,
+    status: WorkflowStatus,
+    nodes: List<WorkflowNode>,
+    connections: List<WorkflowConnection>,
+    currentVersion: Int = 1,
+  ): Result<String> {
+    val cleanName = name.trim().take(120)
+    if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("Workflow name is required."))
+    val wfId = existingWorkflowId?.takeIf { it.isNotBlank() } ?: "wf_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+    val boundedNodes = nodes.take(50)
+    val boundedEdges = connections.take(100)
+    val triggerType = boundedNodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: WorkflowNodeType.TRIGGER_MANUAL.wireValue
+    val nodeMaps = boundedNodes.map { it.toFirestoreMap() }
+    val edgeMaps = boundedEdges.map { it.toFirestoreMap() }
+
+    val firestore = db
+    if (firestore == null || auth == null) {
+      val now = Timestamp.now()
+      val updatedDoc =
+        WorkflowDocument(
+          workflowId = wfId,
+          workspaceId = workspaceId,
+          name = cleanName,
+          description = description.trim().take(500),
+          status = status.wireValue,
+          version = if (existingWorkflowId == null) 1 else currentVersion + 1,
+          triggerType = triggerType,
+          nodeCount = boundedNodes.size,
+          nodes = nodeMaps,
+          connections = edgeMaps,
+          createdAt = now,
+          updatedAt = now,
+        )
+      offlineWorkflows.value =
+        listOf(updatedDoc) + offlineWorkflows.value.filterNot { it.workflowId == wfId }
+      return Result.success(wfId)
+    }
+
+    val path = "users/$userId/workflows/$wfId"
+    return try {
+      val uid = requireUserId(userId)
+      val ref = firestore.collection("users").document(uid).collection("workflows").document(wfId)
+      val desc = description.trim().take(500)
+
+      firestore.runTransaction { tx ->
+          val snap = tx.get(ref)
+          if (!snap.exists()) {
+            tx.set(
+              ref,
+              mapOf(
+                "workflowId" to wfId,
+                "workspaceId" to workspaceId,
+                "name" to cleanName,
+                "description" to desc,
+                "status" to status.wireValue,
+                "version" to 1L,
+                "triggerType" to triggerType,
+                "nodeCount" to boundedNodes.size.toLong(),
+                "nodes" to nodeMaps,
+                "connections" to edgeMaps,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          } else {
+            val prevVersion = (snap.getLong("version") ?: currentVersion.toLong()).coerceAtLeast(1L)
+            tx.update(
+              ref,
+              mapOf(
+                "name" to cleanName,
+                "description" to desc,
+                "status" to status.wireValue,
+                "version" to (prevVersion + 1L),
+                "triggerType" to triggerType,
+                "nodeCount" to boundedNodes.size.toLong(),
+                "nodes" to nodeMaps,
+                "connections" to edgeMaps,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          null
+        }
+        .await()
+      Result.success(wfId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateWorkflowStatus(
+    userId: String,
+    workflowId: String,
+    status: WorkflowStatus,
+  ): Result<Unit> {
+    val firestore = db
+    if (firestore == null || auth == null) {
+      offlineWorkflows.value =
+        offlineWorkflows.value.map {
+          if (it.workflowId == workflowId) it.copy(status = status.wireValue) else it
+        }
+      return Result.success(Unit)
+    }
+    val path = "users/$userId/workflows/$workflowId"
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid).collection("workflows").document(workflowId)
+        .update(
+          mapOf(
+            "status" to status.wireValue,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteWorkflow(userId: String, workflowId: String): Result<Unit> {
+    val firestore = db
+    if (firestore == null || auth == null) {
+      offlineWorkflows.value = offlineWorkflows.value.filterNot { it.workflowId == workflowId }
+      return Result.success(Unit)
+    }
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid).collection("workflows").document(workflowId).delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "users/$userId/workflows/$workflowId")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun connectIntegration(
+    userId: String,
+    workspaceId: String,
+    integrationId: String,
+    integrationName: String,
+    authType: String,
+    accountLabel: String,
+    scopes: List<String>,
+    rawSecret: String,
+  ): Result<Unit> {
+    val cleanLabel = accountLabel.trim().take(120)
+    if (cleanLabel.isEmpty()) return Result.failure(IllegalArgumentException("Account label is required."))
+    val connId = "conn_${integrationId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}_${workspaceId.take(16)}"
+    val hasSecret = rawSecret.trim().isNotEmpty()
+    if (hasSecret) {
+      vault.storeSecret(connId, rawSecret)
+    }
+    val masked = AndroidKeystoreVault.maskSecret(rawSecret)
+    val cleanScopes = scopes.take(20).map { it.take(64) }
+
+    val firestore = db
+    if (firestore == null || auth == null) {
+      val item =
+        ConnectedAccount(
+          connectionId = connId,
+          workspaceId = workspaceId,
+          integrationId = integrationId,
+          integrationName = integrationName,
+          authType = authType,
+          accountLabel = cleanLabel,
+          status = "connected",
+          scopes = cleanScopes,
+          maskedSecretHint = masked,
+          hasLocalSecret = hasSecret,
+          lastCheckedAt = Timestamp.now(),
+        )
+      offlineConnections.value = listOf(item) + offlineConnections.value.filterNot { it.connectionId == connId }
+      return Result.success(Unit)
+    }
+
+    val path = "users/$userId/connections/$connId"
+    return try {
+      val uid = requireUserId(userId)
+      val ref = firestore.collection("users").document(uid).collection("connections").document(connId)
+      firestore.runTransaction { tx ->
+          val snap = tx.get(ref)
+          if (!snap.exists()) {
+            tx.set(
+              ref,
+              mapOf(
+                "connectionId" to connId,
+                "workspaceId" to workspaceId,
+                "integrationId" to integrationId.take(80),
+                "integrationName" to integrationName.take(120),
+                "authType" to authType.take(40),
+                "accountLabel" to cleanLabel,
+                "status" to "connected",
+                "scopes" to cleanScopes,
+                "maskedSecretHint" to masked,
+                "hasLocalSecret" to hasSecret,
+                "lastCheckedAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          } else {
+            tx.update(
+              ref,
+              mapOf(
+                "authType" to authType.take(40),
+                "accountLabel" to cleanLabel,
+                "status" to "connected",
+                "scopes" to cleanScopes,
+                "maskedSecretHint" to masked,
+                "hasLocalSecret" to hasSecret,
+                "lastCheckedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          null
+        }
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun disconnectIntegration(userId: String, connectionId: String): Result<Unit> {
+    vault.deleteSecret(connectionId)
+    val firestore = db
+    if (firestore == null || auth == null) {
+      offlineConnections.value = offlineConnections.value.filterNot { it.connectionId == connectionId }
+      return Result.success(Unit)
+    }
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid).collection("connections").document(connectionId).delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "users/$userId/connections/$connectionId")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun saveAndSyncMcpServer(
+    userId: String,
+    workspaceId: String,
+    existingServerId: String?,
+    name: String,
+    endpointUrl: String,
+    transport: String,
+    authMode: String,
+    requiresApproval: Boolean,
+    rawToken: String,
+  ): Result<McpDiscoveryResult> {
+    val cleanName = name.trim().take(120)
+    val cleanUrl = endpointUrl.trim().take(500)
+    if (cleanName.isEmpty() || cleanUrl.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Server name and HTTPS endpoint are required."))
+    }
+    val serverId = existingServerId?.takeIf { it.isNotBlank() } ?: "mcp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+    if (rawToken.trim().isNotEmpty()) {
+      vault.storeSecret(serverId, rawToken)
+    }
+
+    val discovery = httpClient.discoverMcpCapabilities(cleanUrl, authMode, serverId)
+    val status = if (discovery.ok) McpServerStatus.CONNECTED.wireValue else McpServerStatus.ERROR.wireValue
+    val toolMaps = discovery.tools.take(50).map { it.toFirestoreMap() }
+
+    val firestore = db
+    if (firestore == null || auth == null) {
+      val item =
+        McpServerConnection(
+          serverId = serverId,
+          workspaceId = workspaceId,
+          name = cleanName,
+          endpointUrl = cleanUrl,
+          transport = transport,
+          authMode = authMode,
+          requiresApproval = requiresApproval,
+          status = status,
+          discoveredTools = toolMaps,
+          resourcesCount = discovery.resourcesCount,
+          promptsCount = discovery.promptsCount,
+          lastError = discovery.errorMessage,
+          lastSyncedAt = Timestamp.now(),
+        )
+      offlineMcpServers.value = listOf(item) + offlineMcpServers.value.filterNot { it.serverId == serverId }
+      return Result.success(discovery)
+    }
+
+    val path = "users/$userId/mcpServers/$serverId"
+    return try {
+      val uid = requireUserId(userId)
+      val ref = firestore.collection("users").document(uid).collection("mcpServers").document(serverId)
+      firestore.runTransaction { tx ->
+          val snap = tx.get(ref)
+          if (!snap.exists()) {
+            tx.set(
+              ref,
+              mapOf(
+                  "serverId" to serverId,
+                  "workspaceId" to workspaceId,
+                  "name" to cleanName,
+                  "endpointUrl" to cleanUrl,
+                  "transport" to transport,
+                  "authMode" to authMode,
+                  "requiresApproval" to requiresApproval,
+                  "status" to status,
+                  "discoveredTools" to toolMaps,
+                  "resourcesCount" to discovery.resourcesCount.toLong(),
+                  "promptsCount" to discovery.promptsCount.toLong(),
+                  "lastError" to discovery.errorMessage?.take(300),
+                  "lastSyncedAt" to FieldValue.serverTimestamp(),
+                  "createdAt" to FieldValue.serverTimestamp(),
+                  "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                .filterValues { it != null },
+            )
+          } else {
+            tx.update(
+              ref,
+              mapOf(
+                "name" to cleanName,
+                "endpointUrl" to cleanUrl,
+                "transport" to transport,
+                "authMode" to authMode,
+                "requiresApproval" to requiresApproval,
+                "status" to status,
+                "discoveredTools" to toolMaps,
+                "resourcesCount" to discovery.resourcesCount.toLong(),
+                "promptsCount" to discovery.promptsCount.toLong(),
+                "lastError" to discovery.errorMessage?.take(300),
+                "lastSyncedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          null
+        }
+        .await()
+      Result.success(discovery)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteMcpServer(userId: String, serverId: String): Result<Unit> {
+    vault.deleteSecret(serverId)
+    val firestore = db
+    if (firestore == null || auth == null) {
+      offlineMcpServers.value = offlineMcpServers.value.filterNot { it.serverId == serverId }
+      return Result.success(Unit)
+    }
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid).collection("mcpServers").document(serverId).delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "users/$userId/mcpServers/$serverId")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun testCustomHttpRequest(
+    url: String,
+    method: String,
+    headersRaw: String,
+    bodyPayload: String,
+    authType: String,
+    secretValue: String,
+  ) = run {
+    val tempSecretId =
+      if (secretValue.isNotBlank()) "tmp_http_test".also { vault.storeSecret(it, secretValue) } else null
+    httpClient.executeHttpRequest(
+      url = url,
+      method = method,
+      headersRaw = headersRaw,
+      bodyPayload = bodyPayload,
+      authType = authType,
+      secretId = tempSecretId,
+    )
+  }
+
+  suspend fun saveCustomIntegration(
+    userId: String,
+    workspaceId: String,
+    name: String,
+    description: String,
+    connectorType: String,
+    baseUrl: String,
+    httpMethod: String,
+    authType: String,
+    headersSummary: String,
+    samplePayload: String,
+    published: Boolean,
+    secretToken: String,
+  ): Result<String> {
+    val cleanName = name.trim().take(120)
+    if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("Connector name is required."))
+    val customId = "custom_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+    if (secretToken.isNotBlank()) {
+      vault.storeSecret(customId, secretToken)
+    }
+
+    val firestore = db
+    if (firestore == null || auth == null) {
+      val item =
+        CustomIntegration(
+          customId = customId,
+          workspaceId = workspaceId,
+          name = cleanName,
+          description = description.trim().take(500),
+          connectorType = connectorType,
+          baseUrl = baseUrl.trim().take(500),
+          httpMethod = httpMethod,
+          authType = authType,
+          headersSummary = headersSummary.take(1000),
+          samplePayload = samplePayload.take(4000),
+          published = published,
+          version = 1,
+        )
+      offlineCustomIntegrations.value = listOf(item) + offlineCustomIntegrations.value
+      return Result.success(customId)
+    }
+
+    val path = "users/$userId/customIntegrations/$customId"
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid).collection("customIntegrations").document(customId)
+        .set(
+          mapOf(
+            "customId" to customId,
+            "workspaceId" to workspaceId,
+            "name" to cleanName,
+            "description" to description.trim().take(500),
+            "connectorType" to connectorType,
+            "baseUrl" to baseUrl.trim().take(500),
+            "httpMethod" to httpMethod,
+            "authType" to authType,
+            "headersSummary" to headersSummary.take(1000),
+            "samplePayload" to samplePayload.take(4000),
+            "published" to published,
+            "version" to 1L,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(customId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteCustomIntegration(userId: String, customId: String): Result<Unit> {
+    vault.deleteSecret(customId)
+    val firestore = db
+    if (firestore == null || auth == null) {
+      offlineCustomIntegrations.value = offlineCustomIntegrations.value.filterNot { it.customId == customId }
+      return Result.success(Unit)
+    }
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid).collection("customIntegrations").document(customId).delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "users/$userId/customIntegrations/$customId")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun saveAiAgent(
+    userId: String,
+    workspaceId: String,
+    name: String,
+    provider: AiProviderType,
+    modelId: String,
+    systemPrompt: String,
+    allowedTools: List<String>,
+    requireApproval: Boolean,
+    temperature: Double,
+  ): Result<String> {
+    val cleanName = name.trim().take(120)
+    if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("Agent name is required."))
+    val agentId = "agent_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+    val cleanTools = allowedTools.take(20).map { it.take(64) }
+    val cleanTemp = temperature.coerceIn(0.0, 2.0)
+
+    val firestore = db
+    if (firestore == null || auth == null) {
+      val agent =
+        AiAgentConfig(
+          agentId = agentId,
+          workspaceId = workspaceId,
+          name = cleanName,
+          provider = provider.wireValue,
+          modelId = modelId.take(100),
+          systemPrompt = systemPrompt.take(4000),
+          allowedTools = cleanTools,
+          requireApproval = requireApproval,
+          temperature = cleanTemp,
+        )
+      offlineAgents.value = listOf(agent) + offlineAgents.value
+      return Result.success(agentId)
+    }
+
+    val path = "users/$userId/aiAgents/$agentId"
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid).collection("aiAgents").document(agentId)
+        .set(
+          mapOf(
+            "agentId" to agentId,
+            "workspaceId" to workspaceId,
+            "name" to cleanName,
+            "provider" to provider.wireValue,
+            "modelId" to modelId.take(100),
+            "systemPrompt" to systemPrompt.take(4000),
+            "allowedTools" to cleanTools,
+            "requireApproval" to requireApproval,
+            "temperature" to cleanTemp,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(agentId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun runAiAgentAndLog(
+    userId: String,
+    workspaceId: String,
+    agent: AiAgentConfig,
+    userPrompt: String,
+  ): Result<String> {
+    val provider = AiProviderType.fromWire(agent.provider)
+    val startedMs = System.currentTimeMillis()
+    val execId = "exec_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+
+    val aiResult =
+      if (provider.runsOnDeviceClient) {
+        aiExecutor.runPrompt(
+          modelId = agent.modelId,
+          systemPrompt = agent.systemPrompt,
+          userInput = userPrompt,
+          temperature = agent.temperature,
+        )
+      } else {
+        Result.failure(
+          IllegalStateException(
+            "${provider.label} runs via your LWflow backend worker. Use Google Gemini for direct in-app Firebase AI Logic execution."
+          )
+        )
+      }
+
+    val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+    val succeeded = aiResult.isSuccess
+    val stepResult =
+      ExecutionNodeResult(
+        nodeId = agent.agentId,
+        nodeLabel = agent.name,
+        nodeType = WorkflowNodeType.AI_AGENT.wireValue,
+        status = if (succeeded) ExecutionStatus.SUCCEEDED.wireValue else ExecutionStatus.FAILED.wireValue,
+        durationMs = elapsed,
+        outputPreview = aiResult.getOrNull()?.take(380) ?: "",
+        errorMessage = aiResult.exceptionOrNull()?.localizedMessage,
+      )
+
+    recordExecution(
+      userId = userId,
+      executionId = execId,
+      workspaceId = workspaceId,
+      workflowId = agent.agentId,
+      workflowName = "Agent: ${agent.name}",
+      triggerType = "manual_agent",
+      status = if (succeeded) ExecutionStatus.SUCCEEDED else ExecutionStatus.FAILED,
+      mode = ExecutionMode.AGENT_RUN,
+      durationMs = elapsed,
+      errorSummary = aiResult.exceptionOrNull()?.localizedMessage,
+      nodeResults = listOf(stepResult),
+    )
+    return aiResult
+  }
+
+  suspend fun runWorkflowTestPreview(
+    userId: String,
+    workflow: WorkflowDocument,
+    nodes: List<WorkflowNode>,
+    connections: List<WorkflowConnection>,
+  ): Result<WorkflowExecution> {
+    val ordered = WorkflowEngine.topologicalOrder(nodes, connections)
+    val execId = "exec_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+    val startedAt = System.currentTimeMillis()
+    val stepResults = mutableListOf<ExecutionNodeResult>()
+    val contextValues = mutableMapOf("workflowName" to workflow.name, "workflowId" to workflow.workflowId)
+    var failureSummary: String? = null
+
+    for (node in ordered.take(50)) {
+      val stepStart = System.currentTimeMillis()
+      val outcome: ExecutionNodeResult =
+        when (node.type) {
+          WorkflowNodeType.ACTION_HTTP -> {
+            val url = WorkflowEngine.resolveExpressions(node.endpointOrExpression, contextValues)
+            if (url.isBlank()) {
+              ExecutionNodeResult(
+                nodeId = node.id,
+                nodeLabel = node.label,
+                nodeType = node.type.wireValue,
+                status = ExecutionStatus.SUCCEEDED.wireValue,
+                durationMs = 12L,
+                outputPreview = "Preview skipped live HTTP call (no URL configured).",
+              )
+            } else {
+              val resp =
+                httpClient.executeHttpRequest(
+                  url = url,
+                  method = "GET",
+                  headersRaw = "Accept: application/json",
+                  bodyPayload = node.payloadTemplate,
+                )
+              ExecutionNodeResult(
+                nodeId = node.id,
+                nodeLabel = node.label,
+                nodeType = node.type.wireValue,
+                status = if (resp.succeeded) ExecutionStatus.SUCCEEDED.wireValue else ExecutionStatus.FAILED.wireValue,
+                durationMs = resp.durationMs,
+                outputPreview = "HTTP ${resp.statusCode}: ${resp.responseBody.take(240)}",
+                errorMessage = resp.errorMessage,
+              )
+            }
+          }
+          WorkflowNodeType.AI_MODEL,
+          WorkflowNodeType.AI_AGENT -> {
+            val prompt =
+              WorkflowEngine.resolveExpressions(
+                node.configSummary.ifBlank { node.endpointOrExpression }.ifBlank { "Summarize workflow input." },
+                contextValues,
+              )
+            val res = aiExecutor.runPrompt("gemini-3.8-flash", "You are an LWflow workflow step.", prompt, 0.3)
+            val elapsed = System.currentTimeMillis() - stepStart
+            ExecutionNodeResult(
+              nodeId = node.id,
+              nodeLabel = node.label,
+              nodeType = node.type.wireValue,
+              status = if (res.isSuccess) ExecutionStatus.SUCCEEDED.wireValue else ExecutionStatus.FAILED.wireValue,
+              durationMs = elapsed,
+              outputPreview = res.getOrNull()?.take(240) ?: "",
+              errorMessage = res.exceptionOrNull()?.localizedMessage,
+            )
+          }
+          else -> {
+            ExecutionNodeResult(
+              nodeId = node.id,
+              nodeLabel = node.label,
+              nodeType = node.type.wireValue,
+              status = ExecutionStatus.SUCCEEDED.wireValue,
+              durationMs = 8L,
+              outputPreview = "Test Preview validated ${node.type.label}: ${node.configSummary.ifBlank { "ready" }}",
+            )
+          }
+        }
+      stepResults += outcome
+      contextValues[node.id] = outcome.outputPreview
+      if (outcome.status == ExecutionStatus.FAILED.wireValue) {
+        failureSummary = outcome.errorMessage ?: "Step '${node.label}' failed."
+        break
+      }
+    }
+
+    val totalDuration = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+    val finalStatus = if (failureSummary == null) ExecutionStatus.SUCCEEDED else ExecutionStatus.FAILED
+    val saved =
+      recordExecution(
+        userId = userId,
+        executionId = execId,
+        workspaceId = workflow.workspaceId,
+        workflowId = workflow.workflowId,
+        workflowName = workflow.name,
+        triggerType = workflow.triggerType,
+        status = finalStatus,
+        mode = ExecutionMode.TEST_PREVIEW,
+        durationMs = totalDuration,
+        errorSummary = failureSummary,
+        nodeResults = stepResults,
+      )
+
+    if (failureSummary != null) {
+      localDao.upsertNotification(
+        NotificationAlertEntity(
+          id = "notif_$execId",
+          userId = userId,
+          title = "Execution failed: ${workflow.name}",
+          message = failureSummary.take(220),
+          severity = "error",
+          targetRoute = "execution/$execId",
+          createdAtEpochMs = System.currentTimeMillis(),
+          unread = true,
+        )
+      )
+    }
+
+    return saved
+  }
+
+  private suspend fun recordExecution(
+    userId: String,
+    executionId: String,
+    workspaceId: String,
+    workflowId: String,
+    workflowName: String,
+    triggerType: String,
+    status: ExecutionStatus,
+    mode: ExecutionMode,
+    durationMs: Long,
+    errorSummary: String?,
+    nodeResults: List<ExecutionNodeResult>,
+  ): Result<WorkflowExecution> {
+    val resultMaps = nodeResults.take(50).map { it.toFirestoreMap() }
+    val now = Timestamp.now()
+    val model =
+      WorkflowExecution(
+        executionId = executionId,
+        workspaceId = workspaceId,
+        workflowId = workflowId,
+        workflowName = workflowName.take(120),
+        triggerType = triggerType.take(40),
+        status = status.wireValue,
+        mode = mode.wireValue,
+        durationMs = durationMs.coerceIn(0L, 86_400_000L),
+        errorSummary = errorSummary?.take(500),
+        nodeResults = resultMaps,
+        startedAt = now,
+        finishedAt = now,
+        createdAt = now,
+      )
+
+    val firestore = db
+    if (firestore == null || auth == null) {
+      offlineExecutions.value = listOf(model) + offlineExecutions.value
+      return Result.success(model)
+    }
+
+    val path = "users/$userId/executions/$executionId"
+    return try {
+      val uid = requireUserId(userId)
+      val payload =
+        mapOf(
+            "executionId" to executionId,
+            "workspaceId" to workspaceId,
+            "workflowId" to workflowId.take(128),
+            "workflowName" to workflowName.take(120),
+            "triggerType" to triggerType.take(40),
+            "status" to status.wireValue,
+            "mode" to mode.wireValue,
+            "durationMs" to durationMs.coerceIn(0L, 86_400_000L),
+            "errorSummary" to errorSummary?.take(500),
+            "nodeResults" to resultMaps,
+            "startedAt" to FieldValue.serverTimestamp(),
+            "finishedAt" to FieldValue.serverTimestamp(),
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+          .filterValues { it != null }
+      firestore.collection("users").document(uid).collection("executions").document(executionId)
+        .set(payload)
+        .await()
+      Result.success(model)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteAllWorkspaceCloudData(userId: String): Result<Unit> {
+    vault.clearAllSecrets()
+    localDao.clearCachedWorkflows(userId)
+    localDao.clearNotificationsForUser(userId)
+    val firestore = db
+    if (firestore == null || auth == null) {
+      offlineWorkflows.value = emptyList()
+      offlineConnections.value = emptyList()
+      offlineMcpServers.value = emptyList()
+      offlineCustomIntegrations.value = emptyList()
+      offlineAgents.value = emptyList()
+      offlineExecutions.value = emptyList()
+      return Result.success(Unit)
+    }
+    return try {
+      val uid = requireUserId(userId)
+      val userDoc = firestore.collection("users").document(uid)
+      val subcollections =
+        listOf("workflows", "connections", "mcpServers", "customIntegrations", "aiAgents", "executions", "workspaces")
+      for (sub in subcollections) {
+        val docs = userDoc.collection(sub).get().await().documents
+        docs.chunked(400).forEach { chunk ->
+          val batch = firestore.batch()
+          chunk.forEach { batch.delete(it.reference) }
+          batch.commit().await()
+        }
+      }
+      userDoc.delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "users/$userId")
+      Result.failure(e)
+    }
+  }
+
+  private fun handleStreamError(
+    error: Throwable,
+    op: OperationType,
+    path: String,
+    expectedUid: String,
+  ): Nothing {
+    val firestoreError =
+      generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+    if (firestoreError == null && error is CancellationException) throw error
+    val exceptionToLog = firestoreError ?: (error as? Exception)
+    if (exceptionToLog != null && auth?.currentUser?.uid == expectedUid) {
+      handleFirestoreError(exceptionToLog, op, path)
+    }
+    throw error
+  }
+}

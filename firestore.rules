@@ -33,96 +33,241 @@ service cloud.firestore {
              data.displayName.size() >= 1 &&
              data.displayName.size() <= 80 &&
              data.role is string &&
-             data.role in ['learner', 'editor', 'admin'] &&
+             data.role in ['owner', 'admin'] &&
+             data.activeWorkspaceId is string &&
+             data.activeWorkspaceId.size() >= 1 &&
+             data.activeWorkspaceId.size() <= 64 &&
              (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
              (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
-             (!('lastOpenedSectionId' in data) || data.lastOpenedSectionId == null || (data.lastOpenedSectionId is string && data.lastOpenedSectionId.size() <= 32)) &&
-             (!('lastCompletedSectionId' in data) || data.lastCompletedSectionId == null || (data.lastCompletedSectionId is string && data.lastCompletedSectionId.size() <= 32)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
 
-    function isValidSectionProgress(data, sectionId) {
-      return data.sectionId is string &&
-             data.sectionId == sectionId &&
-             data.sectionId.size() <= 32 &&
-             data.milestoneId is string &&
-             data.milestoneId.size() >= 1 &&
-             data.milestoneId.size() <= 16 &&
-             data.categoryId is string &&
-             data.categoryId.size() >= 1 &&
-             data.categoryId.size() <= 16 &&
-             data.completed is bool &&
-             data.contentVersion is int &&
-             data.contentVersion >= 1 &&
-             data.contentVersion <= 1000 &&
-             (!('completedAt' in data) || data.completedAt == null || (data.completedAt is timestamp && data.completedAt <= request.time)) &&
-             data.lastVisitedAt is timestamp &&
-             data.lastVisitedAt <= request.time &&
+    function isValidWorkspace(data, workspaceId) {
+      return data.workspaceId is string &&
+             data.workspaceId == workspaceId &&
+             data.workspaceId.size() <= 64 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 80 &&
+             data.slug is string &&
+             data.slug.size() >= 1 &&
+             data.slug.size() <= 80 &&
+             data.role is string &&
+             data.role in ['owner', 'admin', 'editor', 'viewer'] &&
+             data.environmentLabel is string &&
+             data.environmentLabel in ['production', 'staging', 'sandbox'] &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
 
-    function isValidBookmark(data, sectionId) {
-      return data.sectionId is string &&
-             data.sectionId == sectionId &&
-             data.sectionId.size() <= 32 &&
-             data.milestoneId is string &&
-             data.milestoneId.size() >= 1 &&
-             data.milestoneId.size() <= 16 &&
-             data.categoryId is string &&
-             data.categoryId.size() >= 1 &&
-             data.categoryId.size() <= 16 &&
-             data.sectionTitle is string &&
-             data.sectionTitle.size() >= 1 &&
-             data.sectionTitle.size() <= 160 &&
+    function isValidWorkflow(data, workflowId) {
+      return data.workflowId is string &&
+             data.workflowId == workflowId &&
+             data.workflowId.size() <= 128 &&
+             data.workspaceId is string &&
+             data.workspaceId.size() >= 1 &&
+             data.workspaceId.size() <= 64 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 500)) &&
+             data.status is string &&
+             data.status in ['draft', 'active', 'inactive', 'archived'] &&
+             data.version is int &&
+             data.version >= 1 &&
+             data.version <= 10000 &&
+             data.triggerType is string &&
+             data.triggerType.size() >= 1 &&
+             data.triggerType.size() <= 40 &&
+             data.nodeCount is int &&
+             data.nodeCount >= 0 &&
+             data.nodeCount <= 50 &&
+             data.nodes is list &&
+             data.nodes.size() <= 50 &&
+             (data.nodes.size() == 0 || data.nodes[0] is map) &&
+             data.connections is list &&
+             data.connections.size() <= 100 &&
+             (data.connections.size() == 0 || data.connections[0] is map) &&
+             (!('lastExecutionStatus' in data) || data.lastExecutionStatus == null || (data.lastExecutionStatus is string && data.lastExecutionStatus in ['running', 'succeeded', 'failed', 'cancelled', 'waiting'])) &&
+             (!('lastRunAt' in data) || data.lastRunAt == null || (data.lastRunAt is timestamp && data.lastRunAt <= request.time)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidConnection(data, connectionId) {
+      return data.connectionId is string &&
+             data.connectionId == connectionId &&
+             data.connectionId.size() <= 128 &&
+             data.workspaceId is string &&
+             data.workspaceId.size() >= 1 &&
+             data.workspaceId.size() <= 64 &&
+             data.integrationId is string &&
+             data.integrationId.size() >= 1 &&
+             data.integrationId.size() <= 80 &&
+             data.integrationName is string &&
+             data.integrationName.size() >= 1 &&
+             data.integrationName.size() <= 120 &&
+             data.authType is string &&
+             data.authType.size() >= 1 &&
+             data.authType.size() <= 40 &&
+             data.accountLabel is string &&
+             data.accountLabel.size() >= 1 &&
+             data.accountLabel.size() <= 120 &&
+             data.status is string &&
+             data.status in ['connected', 'expiring', 'expired', 'disconnected'] &&
+             data.scopes is list &&
+             data.scopes.size() <= 20 &&
+             (data.scopes.size() == 0 || data.scopes[0] is string) &&
+             data.maskedSecretHint is string &&
+             data.maskedSecretHint.size() <= 32 &&
+             data.hasLocalSecret is bool &&
+             (!('lastCheckedAt' in data) || data.lastCheckedAt == null || (data.lastCheckedAt is timestamp && data.lastCheckedAt <= request.time)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidMcpServer(data, serverId) {
+      return data.serverId is string &&
+             data.serverId == serverId &&
+             data.serverId.size() <= 128 &&
+             data.workspaceId is string &&
+             data.workspaceId.size() >= 1 &&
+             data.workspaceId.size() <= 64 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.endpointUrl is string &&
+             data.endpointUrl.size() >= 1 &&
+             data.endpointUrl.size() <= 500 &&
+             data.transport is string &&
+             data.transport in ['streamable_http', 'sse'] &&
+             data.authMode is string &&
+             data.authMode in ['none', 'bearer', 'api_key', 'oauth'] &&
+             data.requiresApproval is bool &&
+             data.status is string &&
+             data.status in ['connected', 'error', 'untested'] &&
+             data.discoveredTools is list &&
+             data.discoveredTools.size() <= 50 &&
+             (data.discoveredTools.size() == 0 || data.discoveredTools[0] is map) &&
+             data.resourcesCount is int &&
+             data.resourcesCount >= 0 &&
+             data.resourcesCount <= 500 &&
+             data.promptsCount is int &&
+             data.promptsCount >= 0 &&
+             data.promptsCount <= 500 &&
+             (!('lastError' in data) || data.lastError == null || (data.lastError is string && data.lastError.size() <= 300)) &&
+             (!('lastSyncedAt' in data) || data.lastSyncedAt == null || (data.lastSyncedAt is timestamp && data.lastSyncedAt <= request.time)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidCustomIntegration(data, customId) {
+      return data.customId is string &&
+             data.customId == customId &&
+             data.customId.size() <= 128 &&
+             data.workspaceId is string &&
+             data.workspaceId.size() >= 1 &&
+             data.workspaceId.size() <= 64 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.description is string &&
+             data.description.size() <= 500 &&
+             data.connectorType is string &&
+             data.connectorType in ['rest_api', 'graphql', 'incoming_webhook', 'outgoing_webhook', 'custom_node'] &&
+             data.baseUrl is string &&
+             data.baseUrl.size() <= 500 &&
+             data.httpMethod is string &&
+             data.httpMethod in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] &&
+             data.authType is string &&
+             data.authType in ['none', 'bearer', 'api_key', 'basic'] &&
+             data.headersSummary is string &&
+             data.headersSummary.size() <= 1000 &&
+             data.samplePayload is string &&
+             data.samplePayload.size() <= 4000 &&
+             data.published is bool &&
+             data.version is int &&
+             data.version >= 1 &&
+             data.version <= 1000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidAiAgent(data, agentId) {
+      return data.agentId is string &&
+             data.agentId == agentId &&
+             data.agentId.size() <= 128 &&
+             data.workspaceId is string &&
+             data.workspaceId.size() >= 1 &&
+             data.workspaceId.size() <= 64 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.provider is string &&
+             data.provider in ['gemini', 'openai', 'anthropic', 'groq', 'ollama'] &&
+             data.modelId is string &&
+             data.modelId.size() >= 1 &&
+             data.modelId.size() <= 100 &&
+             data.systemPrompt is string &&
+             data.systemPrompt.size() <= 4000 &&
+             data.allowedTools is list &&
+             data.allowedTools.size() <= 20 &&
+             (data.allowedTools.size() == 0 || data.allowedTools[0] is string) &&
+             data.requireApproval is bool &&
+             (data.temperature is int || data.temperature is float) &&
+             data.temperature >= 0 &&
+             data.temperature <= 2 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidExecution(data, executionId) {
+      return data.executionId is string &&
+             data.executionId == executionId &&
+             data.executionId.size() <= 128 &&
+             data.workspaceId is string &&
+             data.workspaceId.size() >= 1 &&
+             data.workspaceId.size() <= 64 &&
+             data.workflowId is string &&
+             data.workflowId.size() >= 1 &&
+             data.workflowId.size() <= 128 &&
+             data.workflowName is string &&
+             data.workflowName.size() >= 1 &&
+             data.workflowName.size() <= 120 &&
+             data.triggerType is string &&
+             data.triggerType.size() >= 1 &&
+             data.triggerType.size() <= 40 &&
+             data.status is string &&
+             data.status in ['running', 'succeeded', 'failed', 'cancelled', 'waiting'] &&
+             data.mode is string &&
+             data.mode in ['live', 'test_preview', 'agent_run'] &&
+             data.durationMs is int &&
+             data.durationMs >= 0 &&
+             data.durationMs <= 86400000 &&
+             (!('errorSummary' in data) || data.errorSummary == null || (data.errorSummary is string && data.errorSummary.size() <= 500)) &&
+             data.nodeResults is list &&
+             data.nodeResults.size() <= 50 &&
+             (data.nodeResults.size() == 0 || data.nodeResults[0] is map) &&
+             data.startedAt is timestamp &&
+             data.startedAt <= request.time &&
+             (!('finishedAt' in data) || data.finishedAt == null || (data.finishedAt is timestamp && data.finishedAt <= request.time)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time;
-    }
-
-    function isValidNote(data) {
-      return data.sectionId is string &&
-             data.sectionId.size() >= 1 &&
-             data.sectionId.size() <= 32 &&
-             data.milestoneId is string &&
-             data.milestoneId.size() >= 1 &&
-             data.milestoneId.size() <= 16 &&
-             data.sectionTitle is string &&
-             data.sectionTitle.size() >= 1 &&
-             data.sectionTitle.size() <= 160 &&
-             data.content is string &&
-             data.content.size() >= 1 &&
-             data.content.size() <= 4000 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
-    }
-
-    function isValidQuizAttempt(data) {
-      return data.sectionId is string &&
-             data.sectionId.size() >= 1 &&
-             data.sectionId.size() <= 32 &&
-             data.milestoneId is string &&
-             data.milestoneId.size() >= 1 &&
-             data.milestoneId.size() <= 16 &&
-             data.score is int &&
-             data.score >= 0 &&
-             data.score <= 50 &&
-             data.totalQuestions is int &&
-             data.totalQuestions >= 1 &&
-             data.totalQuestions <= 50 &&
-             data.score <= data.totalQuestions &&
-             data.passed is bool &&
-             data.selectedAnswers is list &&
-             data.selectedAnswers.size() <= 50 &&
-             (data.selectedAnswers.size() == 0 || data.selectedAnswers[0] is string) &&
-             data.submittedAt is timestamp &&
-             data.submittedAt <= request.time;
     }
 
     match /users/{userId} {
@@ -130,9 +275,9 @@ service cloud.firestore {
       allow list: if isOwner(userId);
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
-                       incoming().role == 'learner' &&
-                       incoming().keys().hasAll(['userId', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'role', 'lastOpenedSectionId', 'lastCompletedSectionId', 'createdAt', 'updatedAt']) &&
+                       incoming().role == 'owner' &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'role', 'activeWorkspaceId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'role', 'activeWorkspaceId', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming(), userId);
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -140,66 +285,138 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().role == existing().role &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'lastOpenedSectionId', 'lastCompletedSectionId', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'activeWorkspaceId', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      match /sectionProgress/{sectionId} {
-        allow get: if isOwner(userId) && isValidId(sectionId);
+      match /workspaces/{workspaceId} {
+        allow get: if isOwner(userId) && isValidId(workspaceId);
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) &&
-                         isValidId(sectionId) &&
-                         incoming().keys().hasAll(['sectionId', 'milestoneId', 'categoryId', 'completed', 'contentVersion', 'lastVisitedAt', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['sectionId', 'milestoneId', 'categoryId', 'completed', 'contentVersion', 'completedAt', 'lastVisitedAt', 'createdAt', 'updatedAt']) &&
-                         isValidSectionProgress(incoming(), sectionId);
+                         isValidId(workspaceId) &&
+                         incoming().role == 'owner' &&
+                         incoming().keys().hasAll(['workspaceId', 'name', 'slug', 'role', 'environmentLabel', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['workspaceId', 'name', 'slug', 'role', 'environmentLabel', 'createdAt', 'updatedAt']) &&
+                         isValidWorkspace(incoming(), workspaceId);
         allow update: if isOwner(userId) &&
-                         isValidId(sectionId) &&
-                         isValidSectionProgress(incoming(), sectionId) &&
-                         incoming().sectionId == existing().sectionId &&
-                         incoming().milestoneId == existing().milestoneId &&
-                         incoming().categoryId == existing().categoryId &&
+                         isValidId(workspaceId) &&
+                         isValidWorkspace(incoming(), workspaceId) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().role == existing().role &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'contentVersion', 'completedAt', 'lastVisitedAt', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(sectionId);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'environmentLabel', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(workspaceId);
       }
 
-      match /bookmarks/{sectionId} {
-        allow get: if isOwner(userId) && isValidId(sectionId);
+      match /workflows/{workflowId} {
+        allow get: if isOwner(userId) && isValidId(workflowId);
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) &&
-                         isValidId(sectionId) &&
-                         incoming().keys().hasAll(['sectionId', 'milestoneId', 'categoryId', 'sectionTitle', 'createdAt']) &&
-                         incoming().keys().hasOnly(['sectionId', 'milestoneId', 'categoryId', 'sectionTitle', 'createdAt']) &&
-                         isValidBookmark(incoming(), sectionId);
-        allow delete: if isOwner(userId) && isValidId(sectionId);
-      }
-
-      match /notes/{noteId} {
-        allow get: if isOwner(userId) && isValidId(noteId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
-                         isValidId(noteId) &&
-                         incoming().keys().hasAll(['sectionId', 'milestoneId', 'sectionTitle', 'content', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['sectionId', 'milestoneId', 'sectionTitle', 'content', 'createdAt', 'updatedAt']) &&
-                         isValidNote(incoming());
+                         isValidId(workflowId) &&
+                         incoming().keys().hasAll(['workflowId', 'workspaceId', 'name', 'status', 'version', 'triggerType', 'nodeCount', 'nodes', 'connections', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['workflowId', 'workspaceId', 'name', 'description', 'status', 'version', 'triggerType', 'nodeCount', 'nodes', 'connections', 'lastExecutionStatus', 'lastRunAt', 'createdAt', 'updatedAt']) &&
+                         isValidWorkflow(incoming(), workflowId);
         allow update: if isOwner(userId) &&
-                         isValidId(noteId) &&
-                         isValidNote(incoming()) &&
-                         incoming().sectionId == existing().sectionId &&
-                         incoming().milestoneId == existing().milestoneId &&
+                         isValidId(workflowId) &&
+                         isValidWorkflow(incoming(), workflowId) &&
+                         incoming().workflowId == existing().workflowId &&
+                         incoming().workspaceId == existing().workspaceId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['sectionTitle', 'content', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(noteId);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'status', 'version', 'triggerType', 'nodeCount', 'nodes', 'connections', 'lastExecutionStatus', 'lastRunAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(workflowId);
       }
 
-      match /quizAttempts/{attemptId} {
-        allow get: if isOwner(userId) && isValidId(attemptId);
+      match /connections/{connectionId} {
+        allow get: if isOwner(userId) && isValidId(connectionId);
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) &&
-                         isValidId(attemptId) &&
-                         incoming().keys().hasAll(['sectionId', 'milestoneId', 'score', 'totalQuestions', 'passed', 'selectedAnswers', 'submittedAt']) &&
-                         incoming().keys().hasOnly(['sectionId', 'milestoneId', 'score', 'totalQuestions', 'passed', 'selectedAnswers', 'submittedAt']) &&
-                         isValidQuizAttempt(incoming());
-        allow delete: if isOwner(userId) && isValidId(attemptId);
+                         isValidId(connectionId) &&
+                         incoming().keys().hasAll(['connectionId', 'workspaceId', 'integrationId', 'integrationName', 'authType', 'accountLabel', 'status', 'scopes', 'maskedSecretHint', 'hasLocalSecret', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['connectionId', 'workspaceId', 'integrationId', 'integrationName', 'authType', 'accountLabel', 'status', 'scopes', 'maskedSecretHint', 'hasLocalSecret', 'lastCheckedAt', 'createdAt', 'updatedAt']) &&
+                         isValidConnection(incoming(), connectionId);
+        allow update: if isOwner(userId) &&
+                         isValidId(connectionId) &&
+                         isValidConnection(incoming(), connectionId) &&
+                         incoming().connectionId == existing().connectionId &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().integrationId == existing().integrationId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['integrationName', 'authType', 'accountLabel', 'status', 'scopes', 'maskedSecretHint', 'hasLocalSecret', 'lastCheckedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(connectionId);
+      }
+
+      match /mcpServers/{serverId} {
+        allow get: if isOwner(userId) && isValidId(serverId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(serverId) &&
+                         incoming().keys().hasAll(['serverId', 'workspaceId', 'name', 'endpointUrl', 'transport', 'authMode', 'requiresApproval', 'status', 'discoveredTools', 'resourcesCount', 'promptsCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['serverId', 'workspaceId', 'name', 'endpointUrl', 'transport', 'authMode', 'requiresApproval', 'status', 'discoveredTools', 'resourcesCount', 'promptsCount', 'lastError', 'lastSyncedAt', 'createdAt', 'updatedAt']) &&
+                         isValidMcpServer(incoming(), serverId);
+        allow update: if isOwner(userId) &&
+                         isValidId(serverId) &&
+                         isValidMcpServer(incoming(), serverId) &&
+                         incoming().serverId == existing().serverId &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'endpointUrl', 'transport', 'authMode', 'requiresApproval', 'status', 'discoveredTools', 'resourcesCount', 'promptsCount', 'lastError', 'lastSyncedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(serverId);
+      }
+
+      match /customIntegrations/{customId} {
+        allow get: if isOwner(userId) && isValidId(customId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(customId) &&
+                         incoming().keys().hasAll(['customId', 'workspaceId', 'name', 'description', 'connectorType', 'baseUrl', 'httpMethod', 'authType', 'headersSummary', 'samplePayload', 'published', 'version', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['customId', 'workspaceId', 'name', 'description', 'connectorType', 'baseUrl', 'httpMethod', 'authType', 'headersSummary', 'samplePayload', 'published', 'version', 'createdAt', 'updatedAt']) &&
+                         isValidCustomIntegration(incoming(), customId);
+        allow update: if isOwner(userId) &&
+                         isValidId(customId) &&
+                         isValidCustomIntegration(incoming(), customId) &&
+                         incoming().customId == existing().customId &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'connectorType', 'baseUrl', 'httpMethod', 'authType', 'headersSummary', 'samplePayload', 'published', 'version', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(customId);
+      }
+
+      match /aiAgents/{agentId} {
+        allow get: if isOwner(userId) && isValidId(agentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(agentId) &&
+                         incoming().keys().hasAll(['agentId', 'workspaceId', 'name', 'provider', 'modelId', 'systemPrompt', 'allowedTools', 'requireApproval', 'temperature', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['agentId', 'workspaceId', 'name', 'provider', 'modelId', 'systemPrompt', 'allowedTools', 'requireApproval', 'temperature', 'createdAt', 'updatedAt']) &&
+                         isValidAiAgent(incoming(), agentId);
+        allow update: if isOwner(userId) &&
+                         isValidId(agentId) &&
+                         isValidAiAgent(incoming(), agentId) &&
+                         incoming().agentId == existing().agentId &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'provider', 'modelId', 'systemPrompt', 'allowedTools', 'requireApproval', 'temperature', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(agentId);
+      }
+
+      match /executions/{executionId} {
+        allow get: if isOwner(userId) && isValidId(executionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(executionId) &&
+                         incoming().keys().hasAll(['executionId', 'workspaceId', 'workflowId', 'workflowName', 'triggerType', 'status', 'mode', 'durationMs', 'nodeResults', 'startedAt', 'createdAt']) &&
+                         incoming().keys().hasOnly(['executionId', 'workspaceId', 'workflowId', 'workflowName', 'triggerType', 'status', 'mode', 'durationMs', 'errorSummary', 'nodeResults', 'startedAt', 'finishedAt', 'createdAt']) &&
+                         isValidExecution(incoming(), executionId);
+        allow update: if isOwner(userId) &&
+                         isValidId(executionId) &&
+                         existing().status in ['running', 'waiting'] &&
+                         isValidExecution(incoming(), executionId) &&
+                         incoming().executionId == existing().executionId &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().workflowId == existing().workflowId &&
+                         incoming().startedAt == existing().startedAt &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationMs', 'errorSummary', 'nodeResults', 'finishedAt']);
+        allow delete: if isOwner(userId) && isValidId(executionId);
       }
     }
   }

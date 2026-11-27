@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,8 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -89,9 +89,9 @@ fun AuthScreen(
     Brush.verticalGradient(
       colors =
         listOf(
-          MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+          MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
           MaterialTheme.colorScheme.background,
-          MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.24f),
+          MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.25f),
         )
     )
 
@@ -122,59 +122,66 @@ fun AuthScreen(
             color = MaterialTheme.colorScheme.onBackground,
           )
           Text(
-            text = "Learn · Build · Automate",
+            text = "Connect apps. Build workflows. Automate work.",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
           )
         }
       }
 
-      Spacer(Modifier.height(28.dp))
+      Spacer(Modifier.height(26.dp))
 
       Text(
-        text = "Master workflow automation from first trigger to AI agents.",
-        style = MaterialTheme.typography.displaySmall,
+        text = "Mobile workflow orchestration, MCP servers, and AI agents.",
+        style = MaterialTheme.typography.headlineLarge,
+        fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.onBackground,
       )
       Spacer(Modifier.height(10.dp))
       Text(
         text =
-          "Follow a structured 10-category, 50-milestone, 500-section curriculum with guided JSON examples, knowledge checks, and synced cloud progress.",
+          "Design trigger-to-action pipelines, connect SaaS & social apps, test HTTPS webhooks, discover remote MCP tools, and run Gemini agents in your cloud workspace.",
         style = MaterialTheme.typography.bodyLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
 
-      Spacer(Modifier.height(24.dp))
+      Spacer(Modifier.height(22.dp))
 
       HighlightRow(
         icon = Icons.Default.AccountTree,
-        title = "500 Structured Sections",
-        subtitle = "10 progressive categories from fundamentals to production projects.",
+        title = "Visual Workflow Builder",
+        subtitle = "Triggers, branching logic, HTTP actions, and DAG validation on mobile & tablet.",
       )
       Spacer(Modifier.height(12.dp))
       HighlightRow(
-        icon = Icons.Default.Quiz,
-        title = "Hands-On Practice & Quizzes",
-        subtitle = "Step-by-step walkthroughs, copyable payloads, and knowledge checks.",
+        icon = Icons.Default.Hub,
+        title = "MCP Hub & Custom APIs",
+        subtitle = "Connect Streamable HTTP / SSE MCP servers, discover tools, and test live webhooks.",
       )
       Spacer(Modifier.height(12.dp))
       HighlightRow(
-        icon = Icons.Default.CloudSync,
-        title = "Synced Across Devices",
-        subtitle = "Your completed sections, bookmarks, and private notes stay in sync.",
+        icon = Icons.Default.AutoAwesome,
+        title = "Gemini AI Agents & Guardrails",
+        subtitle = "Run Firebase AI Logic agents with tool allowlists and approval policies.",
+      )
+      Spacer(Modifier.height(12.dp))
+      HighlightRow(
+        icon = Icons.Default.Shield,
+        title = "Android Keystore Secrets Vault",
+        subtitle = "API keys and tokens stay AES-256-GCM encrypted locally; only masked hints sync.",
       )
 
-      Spacer(Modifier.height(28.dp))
+      Spacer(Modifier.height(26.dp))
 
       if (!isFirebaseConfigured) {
         ErrorStateCard(
           message =
-            "Cloud sign-in is unavailable because Firebase (google-services.json) is missing or uses placeholder values. You can still browse all 500 sections offline."
+            "Cloud sign-in is unavailable because Firebase config (google-services.json) is missing or uses placeholder values. You can launch Local Sandbox mode to build workflows and test live HTTPS/MCP endpoints."
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
       } else if (errorMessage != null) {
         ErrorStateCard(message = errorMessage!!)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
       }
 
       Card(
@@ -184,7 +191,7 @@ fun AuthScreen(
       ) {
         Column(modifier = Modifier.padding(20.dp)) {
           Text(
-            text = if (isFirebaseConfigured) "Sign in to start learning" else "Offline curriculum mode",
+            text = if (isFirebaseConfigured) "Sign in to your LWflow Workspace" else "Local Sandbox Mode",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
           )
@@ -192,9 +199,9 @@ fun AuthScreen(
           Text(
             text =
               if (isFirebaseConfigured)
-                "Use your Google account to save progress, bookmarks, notes, and quiz scores."
+                "Authenticate with Google to sync workflows, connections, MCP servers, and execution logs."
               else
-                "Explore all 10 categories, 50 milestones, 500 sections, and local progress without cloud sync.",
+                "Build workflows, test HTTPS requests, and connect remote MCP servers locally without Firebase cloud sync.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -239,7 +246,7 @@ fun AuthScreen(
               onClick = onContinueOffline,
               modifier = Modifier.fillMaxWidth().height(52.dp).testTag("continue_offline_button"),
             ) {
-              Text("Explore Curriculum Offline")
+              Text("Open Local Sandbox Workspace")
             }
             Spacer(Modifier.height(10.dp))
             OutlinedButton(

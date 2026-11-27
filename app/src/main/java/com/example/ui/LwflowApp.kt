@@ -9,14 +9,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Workspaces
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Workspaces
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -51,26 +53,29 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.data.curriculum.CurriculumRepository
 import com.example.data.local.ConnectivityObserver
 import com.example.data.local.LwflowDatabase
 import com.example.data.local.UserPreferencesDataStore
-import com.example.data.remote.LearningRepository
+import com.example.data.remote.AutomationRepository
 import com.example.data.remote.authStateFlow
 import com.example.data.remote.safeCredentialManager
 import com.example.data.remote.safeFirebaseAuth
 import com.example.data.remote.signOut
 import com.example.domain.model.ThemePreference
+import com.example.domain.model.UiState
+import com.example.domain.model.WorkflowStatus
+import com.example.ui.screens.AiAgentsScreen
 import com.example.ui.screens.AuthScreen
-import com.example.ui.screens.CategoryDetailScreen
-import com.example.ui.screens.CategoryExplorerScreen
+import com.example.ui.screens.CredentialsVaultScreen
+import com.example.ui.screens.CustomIntegrationsScreen
+import com.example.ui.screens.ExecutionDetailScreen
+import com.example.ui.screens.ExecutionsScreen
 import com.example.ui.screens.HomeDashboardScreen
-import com.example.ui.screens.MilestoneDetailScreen
-import com.example.ui.screens.ProfileSettingsScreen
-import com.example.ui.screens.QuizScreen
-import com.example.ui.screens.SavedScreen
-import com.example.ui.screens.SearchScreen
-import com.example.ui.screens.SectionLessonScreen
+import com.example.ui.screens.IntegrationsHubScreen
+import com.example.ui.screens.McpHubScreen
+import com.example.ui.screens.WorkflowEditorScreen
+import com.example.ui.screens.WorkflowsScreen
+import com.example.ui.screens.WorkspaceProfileScreen
 import com.example.ui.theme.LWflowTheme
 import com.example.ui.viewmodel.LwflowViewModel
 import com.google.firebase.auth.FirebaseAuth
@@ -79,34 +84,34 @@ import kotlinx.coroutines.flow.flowOf
 
 private object LwflowRoutes {
   const val HOME = "home"
-  const val LEARN = "learn"
-  const val SEARCH = "search"
-  const val SAVED = "saved"
-  const val PROFILE = "profile"
-  const val CATEGORY_DETAIL = "category/{categoryId}"
-  const val MILESTONE_DETAIL = "milestone/{milestoneId}"
-  const val SECTION_LESSON = "section/{sectionId}"
-  const val QUIZ = "quiz/{sectionId}"
+  const val WORKFLOWS = "workflows"
+  const val INTEGRATIONS = "integrations"
+  const val EXECUTIONS = "executions"
+  const val WORKSPACE = "workspace"
+  const val WORKFLOW_EDITOR = "workflow_editor"
+  const val MCP_HUB = "mcp_hub"
+  const val CUSTOM_INTEGRATIONS = "custom_integrations"
+  const val AI_AGENTS = "ai_agents"
+  const val CREDENTIALS = "credentials"
+  const val EXECUTION_DETAIL = "execution/{executionId}"
 
-  fun categoryDetail(categoryId: String) = "category/$categoryId"
-  fun milestoneDetail(milestoneId: String) = "milestone/$milestoneId"
-  fun sectionLesson(sectionId: String) = "section/$sectionId"
-  fun quiz(sectionId: String) = "quiz/$sectionId"
+  fun executionDetail(executionId: String) = "execution/$executionId"
 }
 
-private data class TopTab(
+private data class PrimaryTab(
   val route: String,
   val label: String,
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
 )
 
-private val topTabs =
+private val primaryTabs =
   listOf(
-    TopTab(LwflowRoutes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    TopTab(LwflowRoutes.LEARN, "Learn", Icons.Filled.MenuBook, Icons.Outlined.MenuBook),
-    TopTab(LwflowRoutes.SEARCH, "Search", Icons.Filled.Search, Icons.Outlined.Search),
-    TopTab(LwflowRoutes.SAVED, "Saved", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
+    PrimaryTab(LwflowRoutes.HOME, "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+    PrimaryTab(LwflowRoutes.WORKFLOWS, "Workflows", Icons.Filled.AccountTree, Icons.Outlined.AccountTree),
+    PrimaryTab(LwflowRoutes.INTEGRATIONS, "Apps", Icons.Filled.Extension, Icons.Outlined.Extension),
+    PrimaryTab(LwflowRoutes.EXECUTIONS, "Runs", Icons.Filled.History, Icons.Outlined.History),
+    PrimaryTab(LwflowRoutes.WORKSPACE, "Workspace", Icons.Filled.Workspaces, Icons.Outlined.Workspaces),
   )
 
 @Composable
@@ -126,29 +131,29 @@ fun LwflowAppRoot() {
   val currentUser by
     remember(auth) { auth?.authStateFlow() ?: flowOf(null) }
       .collectAsStateWithLifecycle(initialValue = auth?.currentUser)
-  var offlineMode by remember { mutableStateOf(false) }
+  var offlineSandbox by remember { mutableStateOf(false) }
 
   LWflowTheme(darkTheme = isDark) {
     val user = currentUser
     when {
       user != null -> {
         key(user.uid) {
-          AuthenticatedLwflowShell(user = user, auth = auth, onExitOffline = {})
+          AuthenticatedAutomationShell(user = user, auth = auth, onExitSandbox = {})
         }
       }
-      auth == null && offlineMode -> {
-        key("local_offline") {
-          AuthenticatedLwflowShell(
+      auth == null && offlineSandbox -> {
+        key("local_sandbox") {
+          AuthenticatedAutomationShell(
             user = null,
             auth = null,
-            onExitOffline = { offlineMode = false },
+            onExitSandbox = { offlineSandbox = false },
           )
         }
       }
       else -> {
         AuthScreen(
           isFirebaseConfigured = auth != null,
-          onContinueOffline = { offlineMode = true },
+          onContinueOffline = { offlineSandbox = true },
           onAuthSuccess = {},
         )
       }
@@ -157,15 +162,15 @@ fun LwflowAppRoot() {
 }
 
 @Composable
-private fun AuthenticatedLwflowShell(
+private fun AuthenticatedAutomationShell(
   user: FirebaseUser?,
   auth: FirebaseAuth?,
-  onExitOffline: () -> Unit,
+  onExitSandbox: () -> Unit,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val credentialManager = remember(context) { safeCredentialManager(context) }
-  val effectiveUid = user?.uid ?: "local_offline"
+  val effectiveUid = user?.uid ?: "local_sandbox"
 
   val viewModel: LwflowViewModel =
     viewModel(
@@ -174,11 +179,9 @@ private fun AuthenticatedLwflowShell(
         viewModelFactory {
           initializer {
             val app = checkNotNull(this[APPLICATION_KEY]) as Application
-            val db = LwflowDatabase.getInstance(app)
-            val dao = db.localDao()
+            val dao = LwflowDatabase.getInstance(app).localDao()
             LwflowViewModel(
-              curriculum = CurriculumRepository(),
-              learningRepository = LearningRepository(app, dao),
+              repository = AutomationRepository(app, dao),
               localDao = dao,
               preferences = UserPreferencesDataStore(app),
               connectivityObserver = ConnectivityObserver(app),
@@ -189,11 +192,14 @@ private fun AuthenticatedLwflowShell(
         },
     )
 
-  val learningState by viewModel.learningState.collectAsStateWithLifecycle()
-  val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-  val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
-  val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+  val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
+  val editorState by viewModel.editorState.collectAsStateWithLifecycle()
+  val httpTestState by viewModel.httpTestState.collectAsStateWithLifecycle()
+  val isSyncingMcp by viewModel.isSyncingMcp.collectAsStateWithLifecycle()
+  val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
   val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
+  val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
+  val failureAlertsEnabled by viewModel.failureAlertsEnabled.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
@@ -207,7 +213,7 @@ private fun AuthenticatedLwflowShell(
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = backStackEntry?.destination?.route
-  val showPrimaryChrome = currentRoute in topTabs.map { it.route }
+  val showPrimaryChrome = currentRoute in primaryTabs.map { it.route }
 
   fun navigateTab(route: String) {
     navController.navigate(route) {
@@ -226,7 +232,7 @@ private fun AuthenticatedLwflowShell(
       bottomBar = {
         if (showPrimaryChrome && !useRail) {
           NavigationBar(windowInsets = WindowInsets.navigationBars) {
-            topTabs.forEach { tab ->
+            primaryTabs.forEach { tab ->
               val selected = currentRoute == tab.route
               NavigationBarItem(
                 selected = selected,
@@ -248,7 +254,7 @@ private fun AuthenticatedLwflowShell(
       Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
         if (showPrimaryChrome && useRail) {
           NavigationRail {
-            topTabs.forEach { tab ->
+            primaryTabs.forEach { tab ->
               val selected = currentRoute == tab.route
               NavigationRailItem(
                 selected = selected,
@@ -273,162 +279,183 @@ private fun AuthenticatedLwflowShell(
           ) {
             composable(LwflowRoutes.HOME) {
               HomeDashboardScreen(
-                learningState = learningState,
-                curriculum = viewModel.curriculum,
-                fallbackDisplayName = user?.displayName ?: "Learner",
-                onOpenSection = { sectionId ->
-                  navController.navigate(LwflowRoutes.sectionLesson(sectionId))
+                dashboardState = dashboardState,
+                fallbackDisplayName = user?.displayName ?: "Operator",
+                onNewWorkflow = { wsId ->
+                  viewModel.openNewWorkflowEditor(wsId)
+                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
                 },
-                onOpenCategory = { categoryId ->
-                  navController.navigate(LwflowRoutes.categoryDetail(categoryId))
+                onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                onOpenIntegrations = { navigateTab(LwflowRoutes.INTEGRATIONS) },
+                onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) },
+                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) },
+                onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) },
+                onOpenExecutionDetail = { execId ->
+                  navController.navigate(LwflowRoutes.executionDetail(execId))
                 },
-                onOpenAllCategories = { navigateTab(LwflowRoutes.LEARN) },
-                onOpenSearch = { navigateTab(LwflowRoutes.SEARCH) },
-                onOpenProfile = { navController.navigate(LwflowRoutes.PROFILE) },
-                onRetrySync = { viewModel.retryPendingSync() },
+                onSwitchWorkspace = viewModel::switchWorkspace,
+                onMarkNotificationsRead = viewModel::markAllNotificationsRead,
               )
             }
 
-            composable(LwflowRoutes.LEARN) {
-              CategoryExplorerScreen(
-                learningState = learningState,
-                curriculum = viewModel.curriculum,
-                onOpenCategory = { categoryId ->
-                  navController.navigate(LwflowRoutes.categoryDetail(categoryId))
+            composable(LwflowRoutes.WORKFLOWS) {
+              WorkflowsScreen(
+                dashboardState = dashboardState,
+                onCreateBlankWorkflow = { wsId ->
+                  viewModel.openNewWorkflowEditor(wsId)
+                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
+                },
+                onCreateFromStarter = { wsId, title, desc, nodes, edges ->
+                  viewModel.createStarterWorkflow(wsId, title, desc, nodes, edges) { doc ->
+                    viewModel.openExistingWorkflowEditor(doc)
+                    navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
+                  }
+                },
+                onOpenWorkflow = { wf ->
+                  viewModel.openExistingWorkflowEditor(wf)
+                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
+                },
+                onToggleStatus = viewModel::toggleWorkflowStatus,
+                onDuplicate = viewModel::duplicateWorkflow,
+                onArchive = viewModel::archiveWorkflow,
+                onDelete = viewModel::deleteWorkflow,
+              )
+            }
+
+            composable(LwflowRoutes.INTEGRATIONS) {
+              IntegrationsHubScreen(
+                dashboardState = dashboardState,
+                onConnectIntegration = viewModel::connectIntegration,
+                onDisconnectIntegration = viewModel::disconnectIntegration,
+                onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) },
+                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) },
+                onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) },
+                onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) },
+              )
+            }
+
+            composable(LwflowRoutes.EXECUTIONS) {
+              ExecutionsScreen(
+                dashboardState = dashboardState,
+                onOpenExecutionDetail = { execId ->
+                  navController.navigate(LwflowRoutes.executionDetail(execId))
                 },
               )
             }
 
-            composable(LwflowRoutes.SEARCH) {
-              SearchScreen(
-                query = searchQuery,
-                results = searchResults,
-                recentSearches = recentSearches,
-                onQueryChange = viewModel::updateSearchQuery,
-                onSaveSearch = viewModel::saveSearchHistory,
-                onClearRecent = viewModel::clearSearchHistory,
-                onOpenCategory = { categoryId ->
-                  navController.navigate(LwflowRoutes.categoryDetail(categoryId))
-                },
-                onOpenMilestone = { milestoneId ->
-                  navController.navigate(LwflowRoutes.milestoneDetail(milestoneId))
-                },
-                onOpenSection = { sectionId ->
-                  navController.navigate(LwflowRoutes.sectionLesson(sectionId))
-                },
-              )
-            }
-
-            composable(LwflowRoutes.SAVED) {
-              SavedScreen(
-                learningState = learningState,
-                curriculum = viewModel.curriculum,
-                onOpenSection = { sectionId ->
-                  navController.navigate(LwflowRoutes.sectionLesson(sectionId))
-                },
-                onRemoveBookmark = { sectionId -> viewModel.toggleBookmark(sectionId, true) },
-                onUpdateNote = viewModel::updateNote,
-                onDeleteNote = viewModel::deleteNote,
-              )
-            }
-
-            composable(LwflowRoutes.PROFILE) {
-              ProfileSettingsScreen(
-                learningState = learningState,
+            composable(LwflowRoutes.WORKSPACE) {
+              WorkspaceProfileScreen(
+                dashboardState = dashboardState,
                 themePreference = themePreference,
-                fallbackName = user?.displayName ?: "Offline Learner",
-                fallbackEmail = user?.email ?: "Local offline mode (Firebase not configured)",
-                onBack = { navController.popBackStack() },
+                notificationsEnabled = notificationsEnabled,
+                failureAlertsEnabled = failureAlertsEnabled,
+                fallbackName = user?.displayName ?: "Local Sandbox Operator",
+                fallbackEmail = user?.email ?: "Local sandbox mode",
                 onSetThemePreference = viewModel::setThemePreference,
-                onRetrySync = viewModel::retryPendingSync,
+                onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
+                onSetFailureAlertsEnabled = viewModel::setFailureAlertsEnabled,
+                onSwitchWorkspace = viewModel::switchWorkspace,
+                onCreateWorkspace = viewModel::createWorkspace,
+                onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) },
                 onSignOut = {
                   if (user != null) {
                     signOut(credentialManager, scope, auth = auth)
                   } else {
-                    onExitOffline()
+                    onExitSandbox()
                   }
                 },
-                onDeleteCloudData = viewModel::deleteAllLearningData,
+                onDeleteCloudData = viewModel::deleteAllWorkspaceData,
               )
             }
 
-            composable(
-              route = LwflowRoutes.CATEGORY_DETAIL,
-              arguments = listOf(navArgument("categoryId") { type = NavType.StringType }),
-            ) { entry ->
-              val categoryId = entry.arguments?.getString("categoryId").orEmpty()
-              CategoryDetailScreen(
-                categoryId = categoryId,
-                learningState = learningState,
-                curriculum = viewModel.curriculum,
+            composable(LwflowRoutes.WORKFLOW_EDITOR) {
+              WorkflowEditorScreen(
+                editorState = editorState,
                 onBack = { navController.popBackStack() },
-                onOpenMilestone = { milestoneId ->
-                  navController.navigate(LwflowRoutes.milestoneDetail(milestoneId))
+                onUpdateMetadata = viewModel::updateEditorMetadata,
+                onSelectNode = viewModel::selectEditorNode,
+                onAddNode = { type -> viewModel.addEditorNode(type = type, label = type.label) },
+                onUpdateNode = viewModel::updateEditorNode,
+                onDeleteNode = viewModel::deleteEditorNode,
+                onAddConnection = viewModel::addEditorConnection,
+                onRemoveConnection = viewModel::removeEditorConnection,
+                onUndo = viewModel::undoEditor,
+                onRedo = viewModel::redoEditor,
+                onValidate = { viewModel.validateCurrentWorkflow() },
+                onSaveDraft = { viewModel.saveCurrentWorkflow(WorkflowStatus.DRAFT) },
+                onToggleActivate = {
+                  val next =
+                    if (editorState.status == WorkflowStatus.ACTIVE) WorkflowStatus.INACTIVE
+                    else WorkflowStatus.ACTIVE
+                  viewModel.saveCurrentWorkflow(next)
                 },
-                onOpenSection = { sectionId ->
-                  navController.navigate(LwflowRoutes.sectionLesson(sectionId))
-                },
-              )
-            }
-
-            composable(
-              route = LwflowRoutes.MILESTONE_DETAIL,
-              arguments = listOf(navArgument("milestoneId") { type = NavType.StringType }),
-            ) { entry ->
-              val milestoneId = entry.arguments?.getString("milestoneId").orEmpty()
-              MilestoneDetailScreen(
-                milestoneId = milestoneId,
-                learningState = learningState,
-                curriculum = viewModel.curriculum,
-                onBack = { navController.popBackStack() },
-                onOpenMilestone = { nextId ->
-                  navController.navigate(LwflowRoutes.milestoneDetail(nextId)) {
-                    popUpTo(LwflowRoutes.MILESTONE_DETAIL) { inclusive = true }
+                onRunTestPreview = {
+                  viewModel.runCurrentWorkflowTestPreview { execId ->
+                    navController.navigate(LwflowRoutes.executionDetail(execId))
                   }
                 },
-                onOpenSection = { sectionId ->
-                  navController.navigate(LwflowRoutes.sectionLesson(sectionId))
+              )
+            }
+
+            composable(LwflowRoutes.MCP_HUB) {
+              McpHubScreen(
+                dashboardState = dashboardState,
+                isSyncingMcp = isSyncingMcp,
+                onBack = { navController.popBackStack() },
+                onSaveAndSyncMcp = { wsId, existingId, name, url, transport, authMode, reqApproval, token ->
+                  viewModel.saveAndSyncMcpServer(wsId, existingId, name, url, transport, authMode, reqApproval, token)
                 },
-                onToggleBookmark = viewModel::toggleBookmark,
+                onDeleteMcpServer = viewModel::deleteMcpServer,
+              )
+            }
+
+            composable(LwflowRoutes.CUSTOM_INTEGRATIONS) {
+              CustomIntegrationsScreen(
+                dashboardState = dashboardState,
+                httpTestState = httpTestState,
+                onBack = { navController.popBackStack() },
+                onRunHttpTest = viewModel::executeCustomHttpTest,
+                onSaveCustomIntegration = viewModel::saveCustomIntegration,
+                onDeleteCustomIntegration = viewModel::deleteCustomIntegration,
+                onCopied = { viewModel.showMessage("Copied to clipboard") },
+              )
+            }
+
+            composable(LwflowRoutes.AI_AGENTS) {
+              AiAgentsScreen(
+                dashboardState = dashboardState,
+                aiTestState = aiTestState,
+                onBack = { navController.popBackStack() },
+                onSaveAgent = viewModel::saveAiAgent,
+                onRunAgentTest = viewModel::runAiAgentTest,
+              )
+            }
+
+            composable(LwflowRoutes.CREDENTIALS) {
+              CredentialsVaultScreen(
+                dashboardState = dashboardState,
+                onBack = { navController.popBackStack() },
+                onDisconnect = viewModel::disconnectIntegration,
               )
             }
 
             composable(
-              route = LwflowRoutes.SECTION_LESSON,
-              arguments = listOf(navArgument("sectionId") { type = NavType.StringType }),
+              route = LwflowRoutes.EXECUTION_DETAIL,
+              arguments = listOf(navArgument("executionId") { type = NavType.StringType }),
             ) { entry ->
-              val sectionId = entry.arguments?.getString("sectionId").orEmpty()
-              SectionLessonScreen(
-                sectionId = sectionId,
-                learningState = learningState,
-                curriculum = viewModel.curriculum,
+              val executionId = entry.arguments?.getString("executionId").orEmpty()
+              ExecutionDetailScreen(
+                executionId = executionId,
+                dashboardState = dashboardState,
                 onBack = { navController.popBackStack() },
-                onSectionVisited = viewModel::recordSectionVisited,
-                onNavigateSection = { targetId ->
-                  navController.navigate(LwflowRoutes.sectionLesson(targetId)) {
-                    popUpTo(LwflowRoutes.SECTION_LESSON) { inclusive = true }
+                onOpenWorkflowById = { wfId ->
+                  val wf = (dashboardState as? UiState.Success)?.data?.workflows?.firstOrNull { it.workflowId == wfId }
+                  if (wf != null) {
+                    viewModel.openExistingWorkflowEditor(wf)
+                    navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
                   }
                 },
-                onOpenQuiz = { targetId -> navController.navigate(LwflowRoutes.quiz(targetId)) },
-                onSetCompleted = viewModel::setSectionCompleted,
-                onToggleBookmark = viewModel::toggleBookmark,
-                onAddNote = viewModel::addNote,
-                onUpdateNote = viewModel::updateNote,
-                onDeleteNote = viewModel::deleteNote,
-                onCodeCopied = { viewModel.showMessage("Code copied to clipboard") },
-              )
-            }
-
-            composable(
-              route = LwflowRoutes.QUIZ,
-              arguments = listOf(navArgument("sectionId") { type = NavType.StringType }),
-            ) { entry ->
-              val sectionId = entry.arguments?.getString("sectionId").orEmpty()
-              QuizScreen(
-                sectionId = sectionId,
-                curriculum = viewModel.curriculum,
-                onBack = { navController.popBackStack() },
-                onSubmitQuiz = viewModel::submitQuiz,
+                onCopied = { viewModel.showMessage("Copied execution log") },
               )
             }
           }

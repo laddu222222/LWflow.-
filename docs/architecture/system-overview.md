@@ -1,16 +1,12 @@
-# LWflow System Overview
+# LWflow System Architecture
 
-## Architecture
-LWflow follows an MVVM + Repository architecture in Kotlin and Jetpack Compose:
+## Layer Overview
 
-- **UI Layer (`com.example.ui`)**:
-  - `LwflowAppRoot` gates authenticated routes behind `FirebaseAuth.authStateFlow()` and keys authenticated state by `user.uid`.
-  - Adaptive navigation switches between `NavigationBar` (`< 840.dp`) and `NavigationRail` (`>= 840.dp`) via `BoxWithConstraints`.
-- **State Layer (`com.example.ui.viewmodel.LwflowViewModel`)**:
-  - Combines Firestore real-time `snapshots()` streams (`UserProfile`, `SectionProgress`, `Bookmark`, `UserNote`, `QuizAttempt`), Room pending sync count, and `ConnectivityObserver`.
-  - Derives milestone, category, and 500-section mastery summaries deterministically through `ProgressCalculator`.
-- **Data Layer (`com.example.data`)**:
-  - `CurriculumRepository`: Provides the 10-category, 50-milestone, 500-section catalog, lesson content blocks, quizzes, adjacent navigation, and full-text search.
-  - `LearningRepository`: Reads/writes to the provisioned enterprise Firestore database (`R.string.firestore_database_id`) using transactions, `FieldValue.serverTimestamp()`, and `ServerTimestampBehavior.ESTIMATE`.
-  - `LwflowDatabase` (Room): Queues section completion updates when offline and persists recent searches.
-  - `UserPreferencesDataStore`: Persists theme preference (`SYSTEM`, `LIGHT`, `DARK`).
+- **Presentation (`ui/`)**: Jetpack Compose + Material 3 screens (`HomeDashboardScreen`, `WorkflowsScreen`, `WorkflowEditorScreen`, `IntegrationsHubScreen`, `McpHubScreen`, `CustomIntegrationsScreen`, `AiAgentsScreen`, `ExecutionsScreen`, `ExecutionDetailScreen`, `WorkspaceProfileScreen`, `AuthScreen`) driven by `LwflowViewModel` (`StateFlow<UiState<WorkspaceDashboardSnapshot>>`).
+- **Domain (`domain/`)**: Immutable models (`AutomationModels.kt`, `IntegrationCatalogModels.kt`) and pure Kotlin `WorkflowEngine` (DAG validation, cycle detection, topological ordering, `{{ $json.* }}` expression substitution, dashboard KPI computation).
+- **Data & Security (`data/`)**:
+  - `AutomationRepository`: Real-time Firestore snapshot listeners, transactions, offline sandbox fallback, and workflow/AI execution logging.
+  - `AutomationHttpClient`: `OkHttp` client enforcing HTTPS (plus explicit local dev hosts) for custom webhook tests and MCP JSON-RPC 2.0 capability discovery.
+  - `AiAgentExecutor`: `Firebase.ai` client with `withTimeout(60_000L)` and `AppCheck` protection.
+  - `AndroidKeystoreVault`: Hardware-backed AES-256-GCM encryption for API keys/tokens and log secret redaction.
+  - `LwflowDatabase` (Room v2) & `UserPreferencesDataStore`: Offline workflow cache, recent search history, workspace alert feed, and theme/notification preferences.

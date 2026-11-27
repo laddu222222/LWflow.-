@@ -1,18 +1,19 @@
-# LWflow
+# LWflow — Android Work Automation Platform
 
-**Learn · Build · Automate**
+> **Connect apps. Build workflows. Automate work.**
 
-LWflow is an independent workflow-automation learning platform built with **Kotlin**, **Jetpack Compose**, **Material Design 3**, **Room**, **DataStore**, and **Firebase (Firestore + Google Sign-In via Credential Manager)**.
+LWflow is an Android-first work automation platform built with **Kotlin**, **Jetpack Compose**, **Material Design 3**, **Firebase Firestore**, **Firebase Auth (Google Sign-In via Credential Manager)**, **Firebase AI Logic (Gemini)**, **Room**, **DataStore**, **OkHttp**, and **Android Keystore (AES-256-GCM)**.
 
-## Features Implemented
-- **Complete 500-Section Roadmap**: 10 Categories (`C01`–`C10`), 50 Milestones (`M01`–`M50`), and 500 ordered Sections (`C01-M01-S01`–`C10-M50-S10`).
-- **Structured Lessons**: Learning objectives, introduction, explanation, key concepts, step-by-step walkthroughs, practical examples, copyable JSON code blocks, expected output, common mistakes, troubleshooting tips, practice tasks, and summaries.
-- **Knowledge Checks**: Single-choice, true/false, and multi-select quizzes with post-submit answer explanations and saved attempt history.
-- **Cloud Progress Sync & Auth**: Google Sign-In via Jetpack Credential Manager (`GetSignInWithGoogleOption`) and user-scoped Firestore synchronization for section progress, bookmarks, private notes, quiz attempts, and Continue Learning state.
-- **Offline Queue & Theme**: Local Room queue for offline completion retries, Connectivity monitoring, and Light / Dark / System theme persistence via DataStore.
-- **Adaptive Layouts**: Bottom `NavigationBar` on compact screens and `NavigationRail` on expanded screens.
+## Core Capabilities
 
-## Build & Verification
-- Compile debug APK: `gradle :app:compileDebugKotlin`
-- Run unit tests: `gradle :app:testDebugUnitTest`
-- Run Firestore rules tests (with emulator on port 8085): `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js`
+1. **Workspace Control Center**: Multi-workspace switcher (`production` / `staging` / `sandbox`), live KPI cards (`Active / Total Workflows`, `Runs Today`, `Succeeded`, `Failed`), recent failures triage, and workspace alert notifications.
+2. **Visual & Structured Workflow Builder**: Touch-first mobile DAG editor with Structured and interactive Pan-and-Zoom Canvas modes, Triggers (Manual, Webhook, Schedule/Cron, App Event, Polling), Logic/Data routing (IF, Switch, Merge, Loop, Wait, Filter, Transform), Actions (HTTP Request, App Action, Sandboxed Code, Sub-Workflow, Error Handler), Intelligence (AI Model, AI Agent, MCP Tool), Undo/Redo, validation (`WorkflowEngine`), and live Test Preview execution (`mode = "test_preview"`).
+3. **30-Category Integration Catalog & Credentials Vault**: Categorized connectors including Social Media, Communication, Productivity, DevOps, CRM, Payments, Databases, Cloud, and AI, with explicit API availability tiers (`Direct HTTPS / Key`, `OAuth + Backend`, `Policy / Approval Gated`). Raw API tokens are encrypted locally in `AndroidKeystoreVault` (`AES/GCM/NoPadding`), while only masked hints (`••••xxxx`) sync to Firestore.
+4. **MCP Server Hub**: Connect remote **Streamable HTTP** and **SSE** Model Context Protocol servers over JSON-RPC 2.0 (`initialize`, `tools/list`, `resources/list`, `prompts/list`), inspect discovered tools, and configure human-approval policies.
+5. **Custom API & Webhook Builder**: Build REST/GraphQL/Webhook connectors, attach Bearer or API-key auth, execute real HTTPS requests via `OkHttp`, inspect redacted headers/JSON responses, and publish connectors to the workspace.
+6. **AI Agents & Models**: Configure Gemini (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-argon`) and external provider profiles, attach MCP tools, and run live Gemini prompts through **Firebase AI Logic** (`Firebase.ai` + App Check).
+7. **Execution Logs & Diagnostics**: Filter runs by status (`Succeeded`, `Failed`, `Running`, `Waiting`, `Cancelled`), distinguish `Live Run`, `Test Preview`, and `AI Agent Run` modes, and inspect redacted step-by-step traces.
+
+## Resilient Startup
+
+`AuthManager.kt` and `AppCheckConfig.kt` safely guard `FirebaseApp`, `FirebaseAuth`, `FirebaseFirestore`, and `CredentialManager` initialization. If `app/google-services.json` is missing or contains placeholders (such as in external CI builds), the app launches cleanly and offers **Local Sandbox Mode** for offline workflow design, live HTTPS testing, and remote MCP discovery.

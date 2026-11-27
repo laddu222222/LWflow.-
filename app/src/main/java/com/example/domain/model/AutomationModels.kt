@@ -1,0 +1,482 @@
+package com.example.domain.model
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+
+enum class ThemePreference {
+  SYSTEM,
+  LIGHT,
+  DARK,
+}
+
+enum class WorkflowStatus(val wireValue: String, val label: String) {
+  DRAFT("draft", "Draft"),
+  ACTIVE("active", "Active"),
+  INACTIVE("inactive", "Inactive"),
+  ARCHIVED("archived", "Archived");
+
+  companion object {
+    fun fromWire(raw: String?): WorkflowStatus =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: DRAFT
+  }
+}
+
+enum class WorkflowNodeType(val wireValue: String, val label: String, val isTrigger: Boolean = false) {
+  TRIGGER_MANUAL("trigger_manual", "Manual Trigger", isTrigger = true),
+  TRIGGER_WEBHOOK("trigger_webhook", "Webhook Trigger", isTrigger = true),
+  TRIGGER_SCHEDULE("trigger_schedule", "Schedule / Cron", isTrigger = true),
+  TRIGGER_APP_EVENT("trigger_app_event", "App Event Trigger", isTrigger = true),
+  TRIGGER_POLLING("trigger_polling", "Polling Trigger", isTrigger = true),
+  ACTION_HTTP("action_http", "HTTP Request"),
+  ACTION_APP("action_app", "App Action"),
+  LOGIC_IF("logic_if", "Condition / IF"),
+  LOGIC_SWITCH("logic_switch", "Switch Branch"),
+  LOGIC_MERGE("logic_merge", "Merge"),
+  LOGIC_LOOP("logic_loop", "Loop / Iterate"),
+  LOGIC_WAIT("logic_wait", "Wait / Delay"),
+  DATA_FILTER("data_filter", "Filter"),
+  DATA_TRANSFORM("data_transform", "Transform / Map"),
+  AI_MODEL("ai_model", "AI Model"),
+  AI_AGENT("ai_agent", "AI Agent"),
+  MCP_TOOL("mcp_tool", "MCP Tool"),
+  CUSTOM_CODE("custom_code", "Sandboxed Code"),
+  SUB_WORKFLOW("sub_workflow", "Sub-Workflow"),
+  ERROR_HANDLER("error_handler", "Error Handler");
+
+  companion object {
+    fun fromWire(raw: String?): WorkflowNodeType =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: ACTION_HTTP
+  }
+}
+
+enum class ConnectionStatus(val wireValue: String, val label: String) {
+  CONNECTED("connected", "Connected"),
+  EXPIRING("expiring", "Expiring Soon"),
+  EXPIRED("expired", "Expired"),
+  DISCONNECTED("disconnected", "Disconnected");
+
+  companion object {
+    fun fromWire(raw: String?): ConnectionStatus =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: DISCONNECTED
+  }
+}
+
+enum class McpTransport(val wireValue: String, val label: String) {
+  STREAMABLE_HTTP("streamable_http", "Streamable HTTP"),
+  SSE("sse", "Remote SSE");
+
+  companion object {
+    fun fromWire(raw: String?): McpTransport =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: STREAMABLE_HTTP
+  }
+}
+
+enum class McpAuthMode(val wireValue: String, val label: String) {
+  NONE("none", "None"),
+  BEARER("bearer", "Bearer Token"),
+  API_KEY("api_key", "API Key Header"),
+  OAUTH("oauth", "OAuth 2.0");
+
+  companion object {
+    fun fromWire(raw: String?): McpAuthMode =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: BEARER
+  }
+}
+
+enum class McpServerStatus(val wireValue: String, val label: String) {
+  CONNECTED("connected", "Connected"),
+  ERROR("error", "Error"),
+  UNTESTED("untested", "Untested");
+
+  companion object {
+    fun fromWire(raw: String?): McpServerStatus =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: UNTESTED
+  }
+}
+
+enum class CustomConnectorType(val wireValue: String, val label: String) {
+  REST_API("rest_api", "REST API"),
+  GRAPHQL("graphql", "GraphQL"),
+  INCOMING_WEBHOOK("incoming_webhook", "Incoming Webhook"),
+  OUTGOING_WEBHOOK("outgoing_webhook", "Outgoing Webhook"),
+  CUSTOM_NODE("custom_node", "Custom Node Manifest");
+
+  companion object {
+    fun fromWire(raw: String?): CustomConnectorType =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: REST_API
+  }
+}
+
+enum class HttpMethodType(val wireValue: String) {
+  GET("GET"),
+  POST("POST"),
+  PUT("PUT"),
+  PATCH("PATCH"),
+  DELETE("DELETE");
+
+  companion object {
+    fun fromWire(raw: String?): HttpMethodType =
+      entries.firstOrNull { it.wireValue == raw?.uppercase() } ?: GET
+  }
+}
+
+enum class AiProviderType(val wireValue: String, val label: String, val defaultModel: String, val runsOnDeviceClient: Boolean) {
+  GEMINI("gemini", "Google Gemini (Firebase AI Logic)", "gemini-3.8-flash", true),
+  OPENAI("openai", "OpenAI (Backend / Custom Endpoint)", "gpt-4.1-mini", false),
+  ANTHROPIC("anthropic", "Anthropic Claude (Backend)", "claude-sonnet-4", false),
+  GROQ("groq", "Groq Inference (Backend)", "llama-3.3-70b", false),
+  OLLAMA("ollama", "Ollama Self-Hosted", "llama3.2", false);
+
+  companion object {
+    fun fromWire(raw: String?): AiProviderType =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: GEMINI
+  }
+}
+
+enum class ExecutionStatus(val wireValue: String, val label: String) {
+  RUNNING("running", "Running"),
+  SUCCEEDED("succeeded", "Succeeded"),
+  FAILED("failed", "Failed"),
+  CANCELLED("cancelled", "Cancelled"),
+  WAITING("waiting", "Waiting");
+
+  companion object {
+    fun fromWire(raw: String?): ExecutionStatus =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: SUCCEEDED
+  }
+}
+
+enum class ExecutionMode(val wireValue: String, val label: String) {
+  LIVE("live", "Live Run"),
+  TEST_PREVIEW("test_preview", "Test Preview"),
+  AGENT_RUN("agent_run", "AI Agent Run");
+
+  companion object {
+    fun fromWire(raw: String?): ExecutionMode =
+      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: TEST_PREVIEW
+  }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val displayName: String = "",
+  val email: String? = null,
+  val photoUrl: String? = null,
+  val role: String = "owner",
+  val activeWorkspaceId: String = "ws_default",
+  val createdAt: Timestamp? = null,
+  val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Workspace(
+  @DocumentId val id: String = "",
+  val workspaceId: String = "",
+  val name: String = "Default Workspace",
+  val slug: String = "default-workspace",
+  val role: String = "owner",
+  val environmentLabel: String = "production",
+  val createdAt: Timestamp? = null,
+  val updatedAt: Timestamp? = null,
+)
+
+data class WorkflowNode(
+  val id: String,
+  val type: WorkflowNodeType,
+  val label: String,
+  val integrationId: String = "",
+  val configSummary: String = "",
+  val endpointOrExpression: String = "",
+  val payloadTemplate: String = "{}",
+  val posX: Float = 80f,
+  val posY: Float = 80f,
+  val validationError: String? = null,
+) {
+  fun toFirestoreMap(): Map<String, Any> =
+    mapOf(
+      "id" to id,
+      "type" to type.wireValue,
+      "label" to label.take(80),
+      "integrationId" to integrationId.take(64),
+      "configSummary" to configSummary.take(200),
+      "endpointOrExpression" to endpointOrExpression.take(300),
+      "payloadTemplate" to payloadTemplate.take(1000),
+      "posX" to posX.toDouble(),
+      "posY" to posY.toDouble(),
+    )
+
+  companion object {
+    fun fromFirestoreMap(raw: Map<*, *>): WorkflowNode =
+      WorkflowNode(
+        id = (raw["id"] as? String).orEmpty().ifBlank { "node_${System.nanoTime()}" },
+        type = WorkflowNodeType.fromWire(raw["type"] as? String),
+        label = (raw["label"] as? String).orEmpty().ifBlank { "Untitled Node" },
+        integrationId = (raw["integrationId"] as? String).orEmpty(),
+        configSummary = (raw["configSummary"] as? String).orEmpty(),
+        endpointOrExpression = (raw["endpointOrExpression"] as? String).orEmpty(),
+        payloadTemplate = (raw["payloadTemplate"] as? String).orEmpty().ifBlank { "{}" },
+        posX = (raw["posX"] as? Number)?.toFloat() ?: 80f,
+        posY = (raw["posY"] as? Number)?.toFloat() ?: 80f,
+      )
+  }
+}
+
+data class WorkflowConnection(
+  val id: String,
+  val sourceId: String,
+  val targetId: String,
+  val branchLabel: String = "main",
+) {
+  fun toFirestoreMap(): Map<String, Any> =
+    mapOf(
+      "id" to id,
+      "sourceId" to sourceId,
+      "targetId" to targetId,
+      "branchLabel" to branchLabel.take(32),
+    )
+
+  companion object {
+    fun fromFirestoreMap(raw: Map<*, *>): WorkflowConnection =
+      WorkflowConnection(
+        id = (raw["id"] as? String).orEmpty().ifBlank { "edge_${System.nanoTime()}" },
+        sourceId = (raw["sourceId"] as? String).orEmpty(),
+        targetId = (raw["targetId"] as? String).orEmpty(),
+        branchLabel = (raw["branchLabel"] as? String).orEmpty().ifBlank { "main" },
+      )
+  }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WorkflowDocument(
+  @DocumentId val id: String = "",
+  val workflowId: String = "",
+  val workspaceId: String = "ws_default",
+  val name: String = "",
+  val description: String? = null,
+  val status: String = WorkflowStatus.DRAFT.wireValue,
+  val version: Int = 1,
+  val triggerType: String = WorkflowNodeType.TRIGGER_MANUAL.wireValue,
+  val nodeCount: Int = 0,
+  val nodes: List<Map<String, Any>> = emptyList(),
+  val connections: List<Map<String, Any>> = emptyList(),
+  val lastExecutionStatus: String? = null,
+  val lastRunAt: Timestamp? = null,
+  val createdAt: Timestamp? = null,
+  val updatedAt: Timestamp? = null,
+) {
+  fun parsedStatus(): WorkflowStatus = WorkflowStatus.fromWire(status)
+  fun parsedNodes(): List<WorkflowNode> = nodes.map { WorkflowNode.fromFirestoreMap(it) }
+  fun parsedConnections(): List<WorkflowConnection> = connections.map { WorkflowConnection.fromFirestoreMap(it) }
+}
+
+data class WorkflowValidationIssue(
+  val nodeId: String?,
+  val message: String,
+  val isBlocking: Boolean = true,
+)
+
+data class WorkflowValidationResult(
+  val issues: List<WorkflowValidationIssue>,
+) {
+  val passed: Boolean get() = issues.none { it.isBlocking }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ConnectedAccount(
+  @DocumentId val id: String = "",
+  val connectionId: String = "",
+  val workspaceId: String = "ws_default",
+  val integrationId: String = "",
+  val integrationName: String = "",
+  val authType: String = "bearer",
+  val accountLabel: String = "",
+  val status: String = ConnectionStatus.CONNECTED.wireValue,
+  val scopes: List<String> = emptyList(),
+  val maskedSecretHint: String = "",
+  val hasLocalSecret: Boolean = false,
+  val lastCheckedAt: Timestamp? = null,
+  val createdAt: Timestamp? = null,
+  val updatedAt: Timestamp? = null,
+) {
+  fun parsedStatus(): ConnectionStatus = ConnectionStatus.fromWire(status)
+}
+
+data class McpToolSummary(
+  val name: String,
+  val description: String,
+  val inputSchemaSummary: String = "{}",
+) {
+  fun toFirestoreMap(): Map<String, Any> =
+    mapOf(
+      "name" to name.take(100),
+      "description" to description.take(240),
+      "inputSchemaSummary" to inputSchemaSummary.take(400),
+    )
+
+  companion object {
+    fun fromFirestoreMap(raw: Map<*, *>): McpToolSummary =
+      McpToolSummary(
+        name = (raw["name"] as? String).orEmpty(),
+        description = (raw["description"] as? String).orEmpty(),
+        inputSchemaSummary = (raw["inputSchemaSummary"] as? String).orEmpty().ifBlank { "{}" },
+      )
+  }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class McpServerConnection(
+  @DocumentId val id: String = "",
+  val serverId: String = "",
+  val workspaceId: String = "ws_default",
+  val name: String = "",
+  val endpointUrl: String = "",
+  val transport: String = McpTransport.STREAMABLE_HTTP.wireValue,
+  val authMode: String = McpAuthMode.BEARER.wireValue,
+  val requiresApproval: Boolean = true,
+  val status: String = McpServerStatus.UNTESTED.wireValue,
+  val discoveredTools: List<Map<String, Any>> = emptyList(),
+  val resourcesCount: Int = 0,
+  val promptsCount: Int = 0,
+  val lastError: String? = null,
+  val lastSyncedAt: Timestamp? = null,
+  val createdAt: Timestamp? = null,
+  val updatedAt: Timestamp? = null,
+) {
+  fun parsedStatus(): McpServerStatus = McpServerStatus.fromWire(status)
+  fun parsedTools(): List<McpToolSummary> = discoveredTools.map { McpToolSummary.fromFirestoreMap(it) }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CustomIntegration(
+  @DocumentId val id: String = "",
+  val customId: String = "",
+  val workspaceId: String = "ws_default",
+  val name: String = "",
+  val description: String = "",
+  val connectorType: String = CustomConnectorType.REST_API.wireValue,
+  val baseUrl: String = "",
+  val httpMethod: String = HttpMethodType.GET.wireValue,
+  val authType: String = "none",
+  val headersSummary: String = "Accept: application/json",
+  val samplePayload: String = "{}",
+  val published: Boolean = false,
+  val version: Int = 1,
+  val createdAt: Timestamp? = null,
+  val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AiAgentConfig(
+  @DocumentId val id: String = "",
+  val agentId: String = "",
+  val workspaceId: String = "ws_default",
+  val name: String = "",
+  val provider: String = AiProviderType.GEMINI.wireValue,
+  val modelId: String = "gemini-3.8-flash",
+  val systemPrompt: String = "",
+  val allowedTools: List<String> = emptyList(),
+  val requireApproval: Boolean = true,
+  val temperature: Double = 0.3,
+  val createdAt: Timestamp? = null,
+  val updatedAt: Timestamp? = null,
+)
+
+data class ExecutionNodeResult(
+  val nodeId: String,
+  val nodeLabel: String,
+  val nodeType: String,
+  val status: String,
+  val durationMs: Long,
+  val outputPreview: String,
+  val errorMessage: String? = null,
+) {
+  fun toFirestoreMap(): Map<String, Any> =
+    mapOf(
+      "nodeId" to nodeId.take(64),
+      "nodeLabel" to nodeLabel.take(80),
+      "nodeType" to nodeType.take(40),
+      "status" to status.take(24),
+      "durationMs" to durationMs,
+      "outputPreview" to outputPreview.take(400),
+      "errorMessage" to errorMessage?.take(240),
+    ).filterValues { it != null } as Map<String, Any>
+
+  companion object {
+    fun fromFirestoreMap(raw: Map<*, *>): ExecutionNodeResult =
+      ExecutionNodeResult(
+        nodeId = (raw["nodeId"] as? String).orEmpty(),
+        nodeLabel = (raw["nodeLabel"] as? String).orEmpty(),
+        nodeType = (raw["nodeType"] as? String).orEmpty(),
+        status = (raw["status"] as? String).orEmpty().ifBlank { "succeeded" },
+        durationMs = (raw["durationMs"] as? Number)?.toLong() ?: 0L,
+        outputPreview = (raw["outputPreview"] as? String).orEmpty(),
+        errorMessage = raw["errorMessage"] as? String,
+      )
+  }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WorkflowExecution(
+  @DocumentId val id: String = "",
+  val executionId: String = "",
+  val workspaceId: String = "ws_default",
+  val workflowId: String = "",
+  val workflowName: String = "",
+  val triggerType: String = "manual",
+  val status: String = ExecutionStatus.SUCCEEDED.wireValue,
+  val mode: String = ExecutionMode.TEST_PREVIEW.wireValue,
+  val durationMs: Long = 0L,
+  val errorSummary: String? = null,
+  val nodeResults: List<Map<String, Any>> = emptyList(),
+  val startedAt: Timestamp? = null,
+  val finishedAt: Timestamp? = null,
+  val createdAt: Timestamp? = null,
+) {
+  fun parsedStatus(): ExecutionStatus = ExecutionStatus.fromWire(status)
+  fun parsedMode(): ExecutionMode = ExecutionMode.fromWire(mode)
+  fun parsedNodeResults(): List<ExecutionNodeResult> =
+    nodeResults.map { ExecutionNodeResult.fromFirestoreMap(it) }
+}
+
+data class HttpExecutionPreview(
+  val url: String,
+  val method: String,
+  val statusCode: Int,
+  val durationMs: Long,
+  val responseHeaders: String,
+  val responseBody: String,
+  val succeeded: Boolean,
+  val errorMessage: String? = null,
+)
+
+data class WorkspaceNotification(
+  val id: String,
+  val title: String,
+  val message: String,
+  val severity: String,
+  val targetRoute: String?,
+  val createdAtEpochMs: Long,
+  val unread: Boolean,
+)
+
+data class DashboardMetrics(
+  val totalWorkflows: Int = 0,
+  val activeWorkflows: Int = 0,
+  val executionsToday: Int = 0,
+  val succeededExecutions: Int = 0,
+  val failedExecutions: Int = 0,
+  val connectedApps: Int = 0,
+  val mcpServersCount: Int = 0,
+)
