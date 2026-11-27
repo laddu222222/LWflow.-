@@ -1,0 +1,114 @@
+name: Build Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect project type
+        id: detect
+        run: |
+          if [ -f package.json ]; then
+            echo "mode=capacitor" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=native" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      # --- Capacitor Web App Flow (when package.json exists) ---
+      - name: Set up Node.js
+        if: steps.detect.outputs.mode == 'capacitor'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies and build web app
+        if: steps.detect.outputs.mode == 'capacitor'
+        run: |
+          npm install
+          npm run build
+
+      - name: Detect web build output directory
+        id: webdir
+        if: steps.detect.outputs.mode == 'capacitor'
+        run: |
+          if [ -d dist ]; then
+            echo "dir=dist" >> "$GITHUB_OUTPUT"
+          elif [ -d build ]; then
+            echo "dir=build" >> "$GITHUB_OUTPUT"
+          else
+            echo "Error: Neither 'dist' nor 'build' directory was produced."
+            exit 1
+          fi
+
+      - name: Initialize Capacitor and sync Android
+        if: steps.detect.outputs.mode == 'capacitor'
+        run: |
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
+            npx cap init LWflow com.lwflow.app --web-dir="${{ steps.webdir.outputs.dir }}"
+          fi
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Build Capacitor Debug APK
+        if: steps.detect.outputs.mode == 'capacitor'
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Capacitor Debug APK
+        if: steps.detect.outputs.mode == 'capacitor'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      # --- Native Android Gradle Flow (for this Kotlin/Compose project) ---
+      - name: Set up Gradle
+        if: steps.detect.outputs.mode == 'native'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Prepare debug keystore
+        if: steps.detect.outputs.mode == 'native'
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+
+      - name: Build Native Debug APK
+        if: steps.detect.outputs.mode == 'native'
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload Native Debug APK
+        if: steps.detect.outputs.mode == 'native'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
