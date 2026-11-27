@@ -1,0 +1,102 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Learner account profile and continue-learning pointers scoped to the authenticated Firebase UID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "displayName": { "type": "string", "description": "Learner display name." },
+        "email": { "type": "string", "description": "Optional Google account email." },
+        "photoUrl": { "type": "string", "description": "Optional profile avatar URL." },
+        "role": { "type": "string", "enum": ["learner", "editor", "admin"], "description": "Account role; clients initialize only as learner." },
+        "lastOpenedSectionId": { "type": "string", "description": "Last visited section ID (e.g. C01-M01-S01)." },
+        "lastCompletedSectionId": { "type": "string", "description": "Most recently completed section ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of profile creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": ["userId", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "SectionProgress": {
+      "title": "SectionProgress",
+      "description": "Per-section completion and visit state deduplicated by sectionId.",
+      "type": "object",
+      "properties": {
+        "sectionId": { "type": "string", "description": "Stable section ID matching document ID (e.g. C01-M01-S01)." },
+        "milestoneId": { "type": "string", "description": "Parent milestone ID (e.g. M01)." },
+        "categoryId": { "type": "string", "description": "Parent category ID (e.g. C01)." },
+        "completed": { "type": "boolean", "description": "Whether the learner marked this section complete." },
+        "contentVersion": { "type": "integer", "description": "Lesson content version at completion/visit time." },
+        "completedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when marked complete." },
+        "lastVisitedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last opened." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of first visit." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last progress update." }
+      },
+      "required": ["sectionId", "milestoneId", "categoryId", "completed", "contentVersion", "lastVisitedAt", "createdAt", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "User-saved bookmark for quick access to a curriculum section.",
+      "type": "object",
+      "properties": {
+        "sectionId": { "type": "string", "description": "Stable section ID matching document ID." },
+        "milestoneId": { "type": "string", "description": "Parent milestone ID." },
+        "categoryId": { "type": "string", "description": "Parent category ID." },
+        "sectionTitle": { "type": "string", "description": "Display title of the bookmarked section." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when bookmarked." }
+      },
+      "required": ["sectionId", "milestoneId", "categoryId", "sectionTitle", "createdAt"]
+    },
+    "UserNote": {
+      "title": "UserNote",
+      "description": "Private learner study note attached to a specific curriculum section.",
+      "type": "object",
+      "properties": {
+        "sectionId": { "type": "string", "description": "Target section ID." },
+        "milestoneId": { "type": "string", "description": "Parent milestone ID." },
+        "sectionTitle": { "type": "string", "description": "Section title snapshot for display in Saved Notes." },
+        "content": { "type": "string", "description": "Private markdown/plain-text note body." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of note creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last note edit." }
+      },
+      "required": ["sectionId", "milestoneId", "sectionTitle", "content", "createdAt", "updatedAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Recorded knowledge-check quiz submission and score for a section.",
+      "type": "object",
+      "properties": {
+        "sectionId": { "type": "string", "description": "Target section ID." },
+        "milestoneId": { "type": "string", "description": "Parent milestone ID." },
+        "score": { "type": "integer", "description": "Number of correct answers." },
+        "totalQuestions": { "type": "integer", "description": "Total number of questions in the quiz." },
+        "passed": { "type": "boolean", "description": "Whether the pass threshold was met." },
+        "selectedAnswers": { "type": "array", "description": "Serialized learner answer selections." },
+        "submittedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of submission." }
+      },
+      "required": ["sectionId", "milestoneId", "score", "totalQuestions", "passed", "selectedAnswers", "submittedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Learner account profile and continue-learning summary."
+    },
+    "/users/{userId}/sectionProgress/{sectionId}": {
+      "schema": { "$ref": "#/entities/SectionProgress" },
+      "description": "User-scoped section progress records keyed by stable sectionId."
+    },
+    "/users/{userId}/bookmarks/{sectionId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "User-scoped saved section bookmarks keyed by sectionId."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/UserNote" },
+      "description": "User-scoped private notes on curriculum sections."
+    },
+    "/users/{userId}/quizAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "User-scoped knowledge-check quiz attempt history."
+    }
+  }
+}

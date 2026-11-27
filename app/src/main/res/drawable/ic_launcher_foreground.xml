@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Interconnected workflow automation nodes & flow path inside 66dp safe zone -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,40 L54,40 C60,40 60,54 54,54 L54,54 C48,54 48,68 54,68 L74,68"
+        android:strokeColor="#99FFFFFF"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Trigger node (top-left) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,32 A8,8 0 1,0 34,48 A8,8 0 1,0 34,32 Z" />
+    <!-- Middle logic hub node -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,46 A8,8 0 1,0 54,62 A8,8 0 1,0 54,46 Z" />
+    <!-- Output action node (bottom-right) -->
+    <path
+        android:fillColor="#2DD4BF"
+        android:pathData="M74,60 A8,8 0 1,0 74,76 A8,8 0 1,0 74,60 Z" />
+    <!-- Secondary branch node (top-right) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,54 L70,40"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M72,33 A6.5,6.5 0 1,0 72,46 A6.5,6.5 0 1,0 72,33 Z" />
+</vector>

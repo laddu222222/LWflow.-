@@ -1,0 +1,6 @@
+{
+  "name": "LWflow",
+  "description": "Interactive workflow automation learning platform with 10 categories, 50 milestones, and 500 structured lessons.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,206 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 80 &&
+             data.role is string &&
+             data.role in ['learner', 'editor', 'admin'] &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('lastOpenedSectionId' in data) || data.lastOpenedSectionId == null || (data.lastOpenedSectionId is string && data.lastOpenedSectionId.size() <= 32)) &&
+             (!('lastCompletedSectionId' in data) || data.lastCompletedSectionId == null || (data.lastCompletedSectionId is string && data.lastCompletedSectionId.size() <= 32)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidSectionProgress(data, sectionId) {
+      return data.sectionId is string &&
+             data.sectionId == sectionId &&
+             data.sectionId.size() <= 32 &&
+             data.milestoneId is string &&
+             data.milestoneId.size() >= 1 &&
+             data.milestoneId.size() <= 16 &&
+             data.categoryId is string &&
+             data.categoryId.size() >= 1 &&
+             data.categoryId.size() <= 16 &&
+             data.completed is bool &&
+             data.contentVersion is int &&
+             data.contentVersion >= 1 &&
+             data.contentVersion <= 1000 &&
+             (!('completedAt' in data) || data.completedAt == null || (data.completedAt is timestamp && data.completedAt <= request.time)) &&
+             data.lastVisitedAt is timestamp &&
+             data.lastVisitedAt <= request.time &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidBookmark(data, sectionId) {
+      return data.sectionId is string &&
+             data.sectionId == sectionId &&
+             data.sectionId.size() <= 32 &&
+             data.milestoneId is string &&
+             data.milestoneId.size() >= 1 &&
+             data.milestoneId.size() <= 16 &&
+             data.categoryId is string &&
+             data.categoryId.size() >= 1 &&
+             data.categoryId.size() <= 16 &&
+             data.sectionTitle is string &&
+             data.sectionTitle.size() >= 1 &&
+             data.sectionTitle.size() <= 160 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    function isValidNote(data) {
+      return data.sectionId is string &&
+             data.sectionId.size() >= 1 &&
+             data.sectionId.size() <= 32 &&
+             data.milestoneId is string &&
+             data.milestoneId.size() >= 1 &&
+             data.milestoneId.size() <= 16 &&
+             data.sectionTitle is string &&
+             data.sectionTitle.size() >= 1 &&
+             data.sectionTitle.size() <= 160 &&
+             data.content is string &&
+             data.content.size() >= 1 &&
+             data.content.size() <= 4000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidQuizAttempt(data) {
+      return data.sectionId is string &&
+             data.sectionId.size() >= 1 &&
+             data.sectionId.size() <= 32 &&
+             data.milestoneId is string &&
+             data.milestoneId.size() >= 1 &&
+             data.milestoneId.size() <= 16 &&
+             data.score is int &&
+             data.score >= 0 &&
+             data.score <= 50 &&
+             data.totalQuestions is int &&
+             data.totalQuestions >= 1 &&
+             data.totalQuestions <= 50 &&
+             data.score <= data.totalQuestions &&
+             data.passed is bool &&
+             data.selectedAnswers is list &&
+             data.selectedAnswers.size() <= 50 &&
+             (data.selectedAnswers.size() == 0 || data.selectedAnswers[0] is string) &&
+             data.submittedAt is timestamp &&
+             data.submittedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().role == 'learner' &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'role', 'lastOpenedSectionId', 'lastCompletedSectionId', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().role == existing().role &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'lastOpenedSectionId', 'lastCompletedSectionId', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /sectionProgress/{sectionId} {
+        allow get: if isOwner(userId) && isValidId(sectionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(sectionId) &&
+                         incoming().keys().hasAll(['sectionId', 'milestoneId', 'categoryId', 'completed', 'contentVersion', 'lastVisitedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['sectionId', 'milestoneId', 'categoryId', 'completed', 'contentVersion', 'completedAt', 'lastVisitedAt', 'createdAt', 'updatedAt']) &&
+                         isValidSectionProgress(incoming(), sectionId);
+        allow update: if isOwner(userId) &&
+                         isValidId(sectionId) &&
+                         isValidSectionProgress(incoming(), sectionId) &&
+                         incoming().sectionId == existing().sectionId &&
+                         incoming().milestoneId == existing().milestoneId &&
+                         incoming().categoryId == existing().categoryId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'contentVersion', 'completedAt', 'lastVisitedAt', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(sectionId);
+      }
+
+      match /bookmarks/{sectionId} {
+        allow get: if isOwner(userId) && isValidId(sectionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(sectionId) &&
+                         incoming().keys().hasAll(['sectionId', 'milestoneId', 'categoryId', 'sectionTitle', 'createdAt']) &&
+                         incoming().keys().hasOnly(['sectionId', 'milestoneId', 'categoryId', 'sectionTitle', 'createdAt']) &&
+                         isValidBookmark(incoming(), sectionId);
+        allow delete: if isOwner(userId) && isValidId(sectionId);
+      }
+
+      match /notes/{noteId} {
+        allow get: if isOwner(userId) && isValidId(noteId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(noteId) &&
+                         incoming().keys().hasAll(['sectionId', 'milestoneId', 'sectionTitle', 'content', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['sectionId', 'milestoneId', 'sectionTitle', 'content', 'createdAt', 'updatedAt']) &&
+                         isValidNote(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(noteId) &&
+                         isValidNote(incoming()) &&
+                         incoming().sectionId == existing().sectionId &&
+                         incoming().milestoneId == existing().milestoneId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['sectionTitle', 'content', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(noteId);
+      }
+
+      match /quizAttempts/{attemptId} {
+        allow get: if isOwner(userId) && isValidId(attemptId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(attemptId) &&
+                         incoming().keys().hasAll(['sectionId', 'milestoneId', 'score', 'totalQuestions', 'passed', 'selectedAnswers', 'submittedAt']) &&
+                         incoming().keys().hasOnly(['sectionId', 'milestoneId', 'score', 'totalQuestions', 'passed', 'selectedAnswers', 'submittedAt']) &&
+                         isValidQuizAttempt(incoming());
+        allow delete: if isOwner(userId) && isValidId(attemptId);
+      }
+    }
+  }
+}
