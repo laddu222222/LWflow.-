@@ -31,9 +31,6 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       # --- Capacitor Web App Flow (when package.json exists) ---
       - name: Set up Node.js
         if: steps.detect.outputs.mode == 'capacitor'
