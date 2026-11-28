@@ -23,9 +23,11 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Webhook
 import androidx.compose.material3.AlertDialog
@@ -87,6 +89,8 @@ fun HomeDashboardScreen(
   onOpenExecutionDetail: (String) -> Unit,
   onSwitchWorkspace: (String) -> Unit,
   onMarkNotificationsRead: () -> Unit,
+  onOpenExecutions: () -> Unit = {},
+  onOpenWorkspaceSettings: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var showWorkspacePicker by remember { mutableStateOf(false) }
@@ -128,6 +132,12 @@ fun HomeDashboardScreen(
             Icon(Icons.Default.SwapHoriz, contentDescription = "Switch workspace")
           }
           IconButton(
+            onClick = onOpenExecutions,
+            modifier = Modifier.testTag("home_executions_button"),
+          ) {
+            Icon(Icons.Default.History, contentDescription = "Execution logs")
+          }
+          IconButton(
             onClick = {
               showNotificationsSheet = true
               onMarkNotificationsRead()
@@ -143,6 +153,12 @@ fun HomeDashboardScreen(
             ) {
               Icon(Icons.Default.Notifications, contentDescription = "Workspace alerts")
             }
+          }
+          IconButton(
+            onClick = onOpenWorkspaceSettings,
+            modifier = Modifier.testTag("home_workspace_settings_button"),
+          ) {
+            Icon(Icons.Default.Settings, contentDescription = "Workspace and account settings")
           }
         }
       },

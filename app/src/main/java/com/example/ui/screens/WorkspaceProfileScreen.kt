@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AddBusiness
 import androidx.compose.material.icons.filled.DeleteForever
@@ -31,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -73,14 +76,27 @@ fun WorkspaceProfileScreen(
   onOpenCredentialsVault: () -> Unit,
   onSignOut: () -> Unit,
   onDeleteCloudData: (onComplete: (Boolean) -> Unit) -> Unit,
+  onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
+  if (onBack != null) {
+    BackHandler(onBack = onBack)
+  }
   var showCreateWsDialog by remember { mutableStateOf(false) }
   var showDeleteDataDialog by remember { mutableStateOf(false) }
   var isDeleting by remember { mutableStateOf(false) }
 
   Column(modifier = modifier.fillMaxSize()) {
-    TopAppBar(title = { Text("Workspace & Settings", fontWeight = FontWeight.Bold) })
+    TopAppBar(
+      title = { Text("Workspace & Settings", fontWeight = FontWeight.Bold) },
+      navigationIcon = {
+        if (onBack != null) {
+          IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          }
+        }
+      },
+    )
 
     when (dashboardState) {
       is UiState.Loading -> {

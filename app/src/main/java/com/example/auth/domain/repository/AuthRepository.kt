@@ -1,0 +1,23 @@
+package com.example.auth.domain.repository
+
+import android.app.Activity
+import com.example.auth.domain.model.AuthSession
+import com.example.auth.domain.model.AuthUiState
+import kotlinx.coroutines.flow.StateFlow
+
+interface AuthRepository {
+  val authState: StateFlow<AuthUiState>
+  val isFirebaseConfigured: Boolean
+
+  suspend fun checkExistingSession(): AuthUiState
+
+  suspend fun signInWithGoogle(activity: Activity?): AuthUiState
+
+  suspend fun refreshSessionIfNeeded(): Result<AuthSession>
+
+  suspend fun signOut(): AuthUiState
+
+  suspend fun enterLocalSandbox(): AuthUiState
+
+  suspend fun handleSessionExpired(reason: String = "Your session expired. Please sign in again.")
+}

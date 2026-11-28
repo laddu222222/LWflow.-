@@ -73,7 +73,7 @@ private val geminiModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "
 fun AiAgentsScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   aiTestState: AiTestUiState,
-  onBack: () -> Unit,
+  onBack: (() -> Unit)? = null,
   onSaveAgent: (
     workspaceId: String,
     name: String,
@@ -88,7 +88,9 @@ fun AiAgentsScreen(
   onRunAgentTest: (workspaceId: String, agent: AiAgentConfig, promptInput: String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  BackHandler(onBack = onBack)
+  if (onBack != null) {
+    BackHandler(onBack = onBack)
+  }
 
   var name by remember { mutableStateOf("") }
   var provider by remember { mutableStateOf(AiProviderType.GEMINI) }
@@ -104,8 +106,10 @@ fun AiAgentsScreen(
       TopAppBar(
         title = { Text("AI Agents & Models", fontWeight = FontWeight.Bold) },
         navigationIcon = {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          if (onBack != null) {
+            IconButton(onClick = onBack) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
           }
         },
       )
@@ -317,13 +321,26 @@ fun AiAgentsScreen(
 fun ExecutionsScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   onOpenExecutionDetail: (String) -> Unit,
+  onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
+  if (onBack != null) {
+    BackHandler(onBack = onBack)
+  }
   var searchQuery by remember { mutableStateOf("") }
   var selectedStatus by remember { mutableStateOf<ExecutionStatus?>(null) }
 
   Column(modifier = modifier.fillMaxSize()) {
-    TopAppBar(title = { Text("Execution Logs", fontWeight = FontWeight.Bold) })
+    TopAppBar(
+      title = { Text("Execution Logs", fontWeight = FontWeight.Bold) },
+      navigationIcon = {
+        if (onBack != null) {
+          IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          }
+        }
+      },
+    )
 
     when (dashboardState) {
       is UiState.Loading -> {

@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">LWflow</string>
+    <string name="auth_tagline">Connect apps. Build workflows. Automate work.</string>
+    <string name="auth_welcome_heading">Mobile workflow orchestration, MCP servers, and AI agents.</string>
+    <string name="auth_welcome_description">Build visual trigger-to-action pipelines, connect SaaS apps and MCP tools, automate Chrome browser relays, and run guarded AI agents in your cloud workspace.</string>
+    <string name="auth_status_initializing">Initializing LWflow…</string>
+    <string name="auth_status_checking_session">Checking authenticated session…</string>
+    <string name="auth_sign_in_with_google">Sign in with Google</string>
+    <string name="auth_terms_of_service">Terms of Service</string>
+    <string name="auth_privacy_policy">Privacy Policy</string>
 </resources>

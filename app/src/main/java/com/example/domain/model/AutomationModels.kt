@@ -402,15 +402,15 @@ data class ExecutionNodeResult(
   val errorMessage: String? = null,
 ) {
   fun toFirestoreMap(): Map<String, Any> =
-    mapOf(
-      "nodeId" to nodeId.take(64),
-      "nodeLabel" to nodeLabel.take(80),
-      "nodeType" to nodeType.take(40),
-      "status" to status.take(24),
-      "durationMs" to durationMs,
-      "outputPreview" to outputPreview.take(400),
-      "errorMessage" to errorMessage?.take(240),
-    ).filterValues { it != null } as Map<String, Any>
+    buildMap {
+      put("nodeId", nodeId.take(64))
+      put("nodeLabel", nodeLabel.take(80))
+      put("nodeType", nodeType.take(40))
+      put("status", status.take(24))
+      put("durationMs", durationMs)
+      put("outputPreview", outputPreview.take(400))
+      errorMessage?.take(240)?.let { put("errorMessage", it) }
+    }
 
   companion object {
     fun fromFirestoreMap(raw: Map<*, *>): ExecutionNodeResult =

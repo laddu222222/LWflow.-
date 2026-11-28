@@ -1,6 +1,5 @@
 package com.example.ui
 
-import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -10,15 +9,15 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Workspaces
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Workspaces
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -29,19 +28,20 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -53,19 +53,21 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.auth.domain.model.AuthSession
+import com.example.auth.domain.model.AuthUiState
+import com.example.auth.navigation.AuthNavigation
+import com.example.auth.presentation.AuthContainer
+import com.example.auth.presentation.AuthViewModel
 import com.example.data.local.ConnectivityObserver
 import com.example.data.local.LwflowDatabase
 import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.AutomationRepository
-import com.example.data.remote.authStateFlow
-import com.example.data.remote.safeCredentialManager
 import com.example.data.remote.safeFirebaseAuth
-import com.example.data.remote.signOut
 import com.example.domain.model.ThemePreference
 import com.example.domain.model.UiState
 import com.example.domain.model.WorkflowStatus
 import com.example.ui.screens.AiAgentsScreen
-import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.ChromeAutomationScreen
 import com.example.ui.screens.CredentialsVaultScreen
 import com.example.ui.screens.CustomIntegrationsScreen
 import com.example.ui.screens.ExecutionDetailScreen
@@ -78,40 +80,41 @@ import com.example.ui.screens.WorkflowsScreen
 import com.example.ui.screens.WorkspaceProfileScreen
 import com.example.ui.theme.LWflowTheme
 import com.example.ui.viewmodel.LwflowViewModel
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
-import kotlinx.coroutines.flow.flowOf
 
-private object LwflowRoutes {
+object LwflowRoutes {
   const val HOME = "home"
   const val WORKFLOWS = "workflows"
+  const val AI_AGENTS = "ai_agents"
+  const val CHROME = "chrome"
   const val INTEGRATIONS = "integrations"
   const val EXECUTIONS = "executions"
   const val WORKSPACE = "workspace"
   const val WORKFLOW_EDITOR = "workflow_editor"
   const val MCP_HUB = "mcp_hub"
   const val CUSTOM_INTEGRATIONS = "custom_integrations"
-  const val AI_AGENTS = "ai_agents"
   const val CREDENTIALS = "credentials"
   const val EXECUTION_DETAIL = "execution/{executionId}"
 
   fun executionDetail(executionId: String) = "execution/$executionId"
 }
 
-private data class PrimaryTab(
+data class PrimaryTab(
   val route: String,
   val label: String,
+  val contentDescription: String,
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
 )
 
-private val primaryTabs =
+// Five main authenticated LWflow destinations in exact order:
+// 1. Home, 2. Workflows, 3. AI, 4. Chrome, 5. App Integration Hub
+val primaryTabs =
   listOf(
-    PrimaryTab(LwflowRoutes.HOME, "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
-    PrimaryTab(LwflowRoutes.WORKFLOWS, "Workflows", Icons.Filled.AccountTree, Icons.Outlined.AccountTree),
-    PrimaryTab(LwflowRoutes.INTEGRATIONS, "Apps", Icons.Filled.Extension, Icons.Outlined.Extension),
-    PrimaryTab(LwflowRoutes.EXECUTIONS, "Runs", Icons.Filled.History, Icons.Outlined.History),
-    PrimaryTab(LwflowRoutes.WORKSPACE, "Workspace", Icons.Filled.Workspaces, Icons.Outlined.Workspaces),
+    PrimaryTab(LwflowRoutes.HOME, "Home", "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+    PrimaryTab(LwflowRoutes.WORKFLOWS, "Workflows", "Workflows", Icons.Filled.AccountTree, Icons.Outlined.AccountTree),
+    PrimaryTab(LwflowRoutes.AI_AGENTS, "AI", "AI", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
+    PrimaryTab(LwflowRoutes.CHROME, "Chrome", "Chrome", Icons.Filled.Language, Icons.Outlined.Language),
+    PrimaryTab(LwflowRoutes.INTEGRATIONS, "Apps", "App Integration Hub", Icons.Filled.Extension, Icons.Outlined.Extension),
   )
 
 @Composable
@@ -127,50 +130,52 @@ fun LwflowAppRoot() {
       ThemePreference.DARK -> true
     }
 
-  val auth = remember(context) { safeFirebaseAuth(context) }
-  val currentUser by
-    remember(auth) { auth?.authStateFlow() ?: flowOf(null) }
-      .collectAsStateWithLifecycle(initialValue = auth?.currentUser)
-  var offlineSandbox by remember { mutableStateOf(false) }
+  val authViewModel: AuthViewModel = viewModel(factory = AuthContainer.viewModelFactory())
+  val authState by authViewModel.authState.collectAsStateWithLifecycle()
 
-  LWflowTheme(darkTheme = isDark) {
-    val user = currentUser
-    when {
-      user != null -> {
-        key(user.uid) {
-          AuthenticatedAutomationShell(user = user, auth = auth, onExitSandbox = {})
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, authState) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        val current = authViewModel.authState.value
+        if (current is AuthUiState.Authenticated && !current.session.isLocalSandbox) {
+          authViewModel.refreshSessionIfNeeded()
         }
-      }
-      auth == null && offlineSandbox -> {
-        key("local_sandbox") {
-          AuthenticatedAutomationShell(
-            user = null,
-            auth = null,
-            onExitSandbox = { offlineSandbox = false },
-          )
-        }
-      }
-      else -> {
-        AuthScreen(
-          isFirebaseConfigured = auth != null,
-          onContinueOffline = { offlineSandbox = true },
-          onAuthSuccess = {},
-        )
       }
     }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  LWflowTheme(darkTheme = isDark) {
+    AuthNavigation(
+      authState = authState,
+      isFirebaseConfigured = authViewModel.isFirebaseConfigured,
+      onGoogleSignIn = authViewModel::signInWithGoogle,
+      onRetryAuth = authViewModel::retryAuthentication,
+      onContinueSandbox = authViewModel::enterLocalSandbox,
+      authenticatedContent = { session ->
+        key(session.user.uid) {
+          AuthenticatedAutomationShell(
+            session = session,
+            onSignOut = authViewModel::signOut,
+          )
+        }
+      },
+    )
   }
 }
 
 @Composable
 private fun AuthenticatedAutomationShell(
-  user: FirebaseUser?,
-  auth: FirebaseAuth?,
-  onExitSandbox: () -> Unit,
+  session: AuthSession,
+  onSignOut: () -> Unit,
 ) {
   val context = LocalContext.current
-  val scope = rememberCoroutineScope()
-  val credentialManager = remember(context) { safeCredentialManager(context) }
-  val effectiveUid = user?.uid ?: "local_sandbox"
+  val firebaseUser = remember(context, session.user.uid) {
+    if (session.isLocalSandbox) null else safeFirebaseAuth(context)?.currentUser
+  }
+  val effectiveUid = session.user.uid
 
   val viewModel: LwflowViewModel =
     viewModel(
@@ -178,7 +183,7 @@ private fun AuthenticatedAutomationShell(
       factory =
         viewModelFactory {
           initializer {
-            val app = checkNotNull(this[APPLICATION_KEY]) as Application
+            val app = checkNotNull(this[APPLICATION_KEY])
             val dao = LwflowDatabase.getInstance(app).localDao()
             LwflowViewModel(
               repository = AutomationRepository(app, dao),
@@ -186,7 +191,7 @@ private fun AuthenticatedAutomationShell(
               preferences = UserPreferencesDataStore(app),
               connectivityObserver = ConnectivityObserver(app),
               currentUserId = effectiveUid,
-              currentUser = user,
+              currentUser = firebaseUser,
             )
           }
         },
@@ -240,10 +245,10 @@ private fun AuthenticatedAutomationShell(
                 icon = {
                   Icon(
                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                    contentDescription = tab.label,
+                    contentDescription = tab.contentDescription,
                   )
                 },
-                label = { Text(tab.label) },
+                label = { Text(tab.label, maxLines = 1) },
                 modifier = Modifier.testTag("nav_tab_${tab.route}"),
               )
             }
@@ -262,10 +267,10 @@ private fun AuthenticatedAutomationShell(
                 icon = {
                   Icon(
                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                    contentDescription = tab.label,
+                    contentDescription = tab.contentDescription,
                   )
                 },
-                label = { Text(tab.label) },
+                label = { Text(tab.label, maxLines = 1) },
                 modifier = Modifier.testTag("rail_tab_${tab.route}"),
               )
             }
@@ -280,7 +285,7 @@ private fun AuthenticatedAutomationShell(
             composable(LwflowRoutes.HOME) {
               HomeDashboardScreen(
                 dashboardState = dashboardState,
-                fallbackDisplayName = user?.displayName ?: "Operator",
+                fallbackDisplayName = session.user.displayName,
                 onNewWorkflow = { wsId ->
                   viewModel.openNewWorkflowEditor(wsId)
                   navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
@@ -289,12 +294,14 @@ private fun AuthenticatedAutomationShell(
                 onOpenIntegrations = { navigateTab(LwflowRoutes.INTEGRATIONS) },
                 onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) },
                 onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) },
-                onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) },
+                onOpenAiAgents = { navigateTab(LwflowRoutes.AI_AGENTS) },
                 onOpenExecutionDetail = { execId ->
                   navController.navigate(LwflowRoutes.executionDetail(execId))
                 },
                 onSwitchWorkspace = viewModel::switchWorkspace,
                 onMarkNotificationsRead = viewModel::markAllNotificationsRead,
+                onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) },
+                onOpenWorkspaceSettings = { navController.navigate(LwflowRoutes.WORKSPACE) },
               )
             }
 
@@ -322,6 +329,26 @@ private fun AuthenticatedAutomationShell(
               )
             }
 
+            composable(LwflowRoutes.AI_AGENTS) {
+              AiAgentsScreen(
+                dashboardState = dashboardState,
+                aiTestState = aiTestState,
+                onBack = null,
+                onSaveAgent = viewModel::saveAiAgent,
+                onRunAgentTest = viewModel::runAiAgentTest,
+              )
+            }
+
+            composable(LwflowRoutes.CHROME) {
+              ChromeAutomationScreen(
+                dashboardState = dashboardState,
+                httpTestState = httpTestState,
+                onRunHttpTest = viewModel::executeCustomHttpTest,
+                onSaveRelayConnector = viewModel::saveCustomIntegration,
+                onCopied = { viewModel.showMessage("Copied Chrome relay payload") },
+              )
+            }
+
             composable(LwflowRoutes.INTEGRATIONS) {
               IntegrationsHubScreen(
                 dashboardState = dashboardState,
@@ -329,7 +356,7 @@ private fun AuthenticatedAutomationShell(
                 onDisconnectIntegration = viewModel::disconnectIntegration,
                 onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) },
                 onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) },
-                onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) },
+                onOpenAiAgents = { navigateTab(LwflowRoutes.AI_AGENTS) },
                 onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) },
               )
             }
@@ -340,6 +367,7 @@ private fun AuthenticatedAutomationShell(
                 onOpenExecutionDetail = { execId ->
                   navController.navigate(LwflowRoutes.executionDetail(execId))
                 },
+                onBack = { navController.popBackStack() },
               )
             }
 
@@ -349,22 +377,17 @@ private fun AuthenticatedAutomationShell(
                 themePreference = themePreference,
                 notificationsEnabled = notificationsEnabled,
                 failureAlertsEnabled = failureAlertsEnabled,
-                fallbackName = user?.displayName ?: "Local Sandbox Operator",
-                fallbackEmail = user?.email ?: "Local sandbox mode",
+                fallbackName = session.user.displayName,
+                fallbackEmail = session.user.email ?: "Signed in with Google",
                 onSetThemePreference = viewModel::setThemePreference,
                 onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
                 onSetFailureAlertsEnabled = viewModel::setFailureAlertsEnabled,
                 onSwitchWorkspace = viewModel::switchWorkspace,
                 onCreateWorkspace = viewModel::createWorkspace,
                 onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) },
-                onSignOut = {
-                  if (user != null) {
-                    signOut(credentialManager, scope, auth = auth)
-                  } else {
-                    onExitSandbox()
-                  }
-                },
+                onSignOut = onSignOut,
                 onDeleteCloudData = viewModel::deleteAllWorkspaceData,
+                onBack = { navController.popBackStack() },
               )
             }
 
@@ -418,16 +441,6 @@ private fun AuthenticatedAutomationShell(
                 onSaveCustomIntegration = viewModel::saveCustomIntegration,
                 onDeleteCustomIntegration = viewModel::deleteCustomIntegration,
                 onCopied = { viewModel.showMessage("Copied to clipboard") },
-              )
-            }
-
-            composable(LwflowRoutes.AI_AGENTS) {
-              AiAgentsScreen(
-                dashboardState = dashboardState,
-                aiTestState = aiTestState,
-                onBack = { navController.popBackStack() },
-                onSaveAgent = viewModel::saveAiAgent,
-                onRunAgentTest = viewModel::runAiAgentTest,
               )
             }
 

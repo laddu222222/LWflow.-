@@ -98,7 +98,7 @@ fun IntegrationsHubScreen(
 
   Column(modifier = modifier.fillMaxSize()) {
     TopAppBar(
-      title = { Text("Integrations & Platform Hub", fontWeight = FontWeight.Bold) },
+      title = { Text("App Integration Hub", fontWeight = FontWeight.Bold) },
       actions = {
         IconButton(onClick = onOpenCredentialsVault, modifier = Modifier.testTag("open_vault_button")) {
           Icon(Icons.Default.Key, contentDescription = "Credentials Vault")

@@ -16,10 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Loop
-import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SettingsEthernet
@@ -228,9 +228,9 @@ fun WorkflowNodeType.icon(): ImageVector =
     WorkflowNodeType.TRIGGER_POLLING -> Icons.Default.Sync
     WorkflowNodeType.ACTION_HTTP -> Icons.Default.Http
     WorkflowNodeType.ACTION_APP -> Icons.Default.SettingsEthernet
-    WorkflowNodeType.LOGIC_IF -> Icons.Default.CallSplit
+    WorkflowNodeType.LOGIC_IF -> Icons.AutoMirrored.Filled.CallSplit
     WorkflowNodeType.LOGIC_SWITCH -> Icons.Default.AccountTree
-    WorkflowNodeType.LOGIC_MERGE -> Icons.Default.MergeType
+    WorkflowNodeType.LOGIC_MERGE -> Icons.AutoMirrored.Filled.MergeType
     WorkflowNodeType.LOGIC_LOOP -> Icons.Default.Loop
     WorkflowNodeType.LOGIC_WAIT -> Icons.Default.HourglassTop
     WorkflowNodeType.DATA_FILTER -> Icons.Default.FilterAlt

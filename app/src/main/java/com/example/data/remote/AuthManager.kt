@@ -47,7 +47,7 @@ private fun isPlaceholderFirebaseOptions(options: FirebaseOptions): Boolean {
     lowerAppId.contains("placeholder")
 }
 
-private fun isPlaceholderClientId(clientId: String): Boolean {
+internal fun isPlaceholderClientId(clientId: String): Boolean {
   val trimmed = clientId.trim()
   if (trimmed.isEmpty()) return true
   val lower = trimmed.lowercase()
@@ -91,7 +91,7 @@ fun safeFirebaseAuth(context: Context): FirebaseAuth? {
 }
 
 @SuppressLint("DiscouragedApi")
-private fun getOptionalStringResource(context: Context, name: String): String? {
+internal fun getOptionalStringResource(context: Context, name: String): String? {
   return try {
     val appContext = context.applicationContext
     val resId = appContext.resources.getIdentifier(name, "string", appContext.packageName)
