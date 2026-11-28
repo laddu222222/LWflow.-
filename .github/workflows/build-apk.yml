@@ -104,7 +104,10 @@ jobs:
 
       - name: Build Native Debug APK
         if: steps.detect.outputs.mode == 'native'
-        run: gradle assembleDebug --no-daemon
+        run: |
+          gradle signingReport --no-daemon
+          gradle assembleDebug --no-daemon
+    
 
       - name: Upload Native Debug APK
         if: steps.detect.outputs.mode == 'native'
