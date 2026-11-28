@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -28,17 +29,21 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.LWflowNavigationDrawer
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -236,40 +241,57 @@ private fun AuthenticatedAutomationShell(
     }
   }
 
-  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    val useRail = maxWidth >= 840.dp
+  val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+  val scope = rememberCoroutineScope()
 
-    Scaffold(
-      snackbarHost = {
-        val editorBarPad = if (currentRoute == LwflowRoutes.WORKFLOW_EDITOR) 76.dp else 0.dp
-        val hostModifier =
-          if (showPrimaryChrome) Modifier
-          else Modifier.navigationBarsPadding().padding(bottom = editorBarPad)
-        SnackbarHost(snackbarHostState, modifier = hostModifier)
-      },
-      contentWindowInsets = if (showPrimaryChrome) WindowInsets.navigationBars else WindowInsets(0, 0, 0, 0),
-      bottomBar = {
-        if (showPrimaryChrome && !useRail) {
-          NavigationBar(windowInsets = WindowInsets.navigationBars) {
-            primaryTabs.forEach { tab ->
-              val selected = currentRoute == tab.route
-              NavigationBarItem(
-                selected = selected,
-                onClick = { navigateTab(tab.route) },
-                icon = {
-                  Icon(
-                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                    contentDescription = tab.contentDescription,
-                  )
-                },
-                label = { Text(tab.label, maxLines = 1) },
-                modifier = Modifier.testTag("nav_tab_${tab.route}"),
-              )
+  LWflowNavigationDrawer(
+    drawerState = drawerState,
+    currentRoute = currentRoute,
+    session = session,
+    onNavigate = { route ->
+      scope.launch { drawerState.close() }
+      if (route in primaryTabs.map { it.route }) {
+        navigateTab(route)
+      } else {
+        navController.navigate(route) { launchSingleTop = true }
+      }
+    },
+    onSignOut = onSignOut,
+  ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+      val useRail = maxWidth >= 840.dp
+
+      Scaffold(
+        snackbarHost = {
+          val editorBarPad = if (currentRoute == LwflowRoutes.WORKFLOW_EDITOR) 76.dp else 0.dp
+          val hostModifier =
+            if (showPrimaryChrome) Modifier
+            else Modifier.navigationBarsPadding().padding(bottom = editorBarPad)
+          SnackbarHost(snackbarHostState, modifier = hostModifier)
+        },
+        contentWindowInsets = if (showPrimaryChrome) WindowInsets.navigationBars else WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+          if (showPrimaryChrome && !useRail) {
+            NavigationBar(windowInsets = WindowInsets.navigationBars) {
+              primaryTabs.forEach { tab ->
+                val selected = currentRoute == tab.route
+                NavigationBarItem(
+                  selected = selected,
+                  onClick = { navigateTab(tab.route) },
+                  icon = {
+                    Icon(
+                      imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                      contentDescription = tab.contentDescription,
+                    )
+                  },
+                  label = { Text(tab.label, maxLines = 1) },
+                  modifier = Modifier.testTag("nav_tab_${tab.route}"),
+                )
+              }
             }
           }
-        }
-      },
-    ) { innerPadding ->
+        },
+      ) { innerPadding ->
       Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
         if (showPrimaryChrome && useRail) {
           NavigationRail {
@@ -503,4 +525,5 @@ private fun AuthenticatedAutomationShell(
       }
     }
   }
+}
 }
