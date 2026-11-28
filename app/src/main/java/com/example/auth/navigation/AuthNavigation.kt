@@ -1,6 +1,8 @@
 package com.example.auth.navigation
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import com.example.auth.domain.model.AuthSession
@@ -8,6 +10,13 @@ import com.example.auth.domain.model.AuthUiState
 import com.example.auth.presentation.AccountSetupScreen
 import com.example.auth.presentation.SplashScreen
 import com.example.ui.screens.AuthScreen
+
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
 
 enum class AuthRoute {
   SPLASH,
@@ -40,7 +49,7 @@ fun AuthNavigation(
   authenticatedContent: @Composable (AuthSession) -> Unit,
 ) {
   val context = LocalContext.current
-  val activity = context as? Activity
+  val activity = context.findActivity()
 
   when (resolveAuthRoute(authState)) {
     AuthRoute.SPLASH -> {
