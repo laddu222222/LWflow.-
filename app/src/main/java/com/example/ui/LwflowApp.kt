@@ -60,6 +60,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.auth.domain.model.AuthSession
+import com.example.auth.domain.model.AuthUser
 import com.example.auth.domain.model.AuthUiState
 import com.example.auth.navigation.AuthNavigation
 import com.example.auth.presentation.AuthContainer
@@ -153,23 +154,26 @@ fun LwflowAppRoot() {
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  LWflowTheme(darkTheme = isDark) {
-    AuthNavigation(
-      authState = authState,
-      isFirebaseConfigured = authViewModel.isFirebaseConfigured,
-      firebaseConfigError = authViewModel.firebaseConfigError,
-      onGoogleSignIn = authViewModel::signInWithGoogle,
-      onRetryAuth = authViewModel::retryAuthentication,
-      onContinueSandbox = authViewModel::enterLocalSandbox,
-      authenticatedContent = { session ->
-        key(session.user.uid) {
-          AuthenticatedAutomationShell(
-            session = session,
-            onSignOut = authViewModel::signOut,
-          )
-        }
-      },
+  val defaultSession = remember {
+    AuthSession(
+      user = AuthUser(
+        uid = "user_default_operator",
+        displayName = "LWflow Operator",
+        email = "operator@lwflow.local",
+        photoUrl = null,
+      ),
+      activeWorkspaceId = "ws_default",
+      isLocalSandbox = true,
     )
+  }
+
+  LWflowTheme(darkTheme = isDark) {
+    key(defaultSession.user.uid) {
+      AuthenticatedAutomationShell(
+        session = defaultSession,
+        onSignOut = {},
+      )
+    }
   }
 }
 
