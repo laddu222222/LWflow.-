@@ -9,7 +9,6 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -114,25 +113,11 @@ internal fun resolveWebClientId(context: Context): String? =
 @SuppressLint("DiscouragedApi")
 internal fun getOptionalStringResource(context: Context, name: String): String? {
   val appContext = context.applicationContext
-  val directResId =
-    when (name) {
-      "default_web_client_id" -> R.string.default_web_client_id
-      "firestore_database_id" -> R.string.firestore_database_id
-      "recaptcha_site_key" -> R.string.recaptcha_site_key
-      "google_app_id" -> R.string.google_app_id
-      "google_api_key" -> R.string.google_api_key
-      "project_id" -> R.string.project_id
-      "gcm_defaultSenderId" -> R.string.gcm_defaultSenderId
-      "google_storage_bucket" -> R.string.google_storage_bucket
-      else -> 0
-    }
-  if (directResId != 0) {
-    val directValue =
-      runCatching { appContext.getString(directResId).trim().takeIf { it.isNotEmpty() } }.getOrNull()
-    if (directValue != null) return directValue
-  }
   return try {
-    val resId = appContext.resources.getIdentifier(name, "string", appContext.packageName)
+    val pkgResId = appContext.resources.getIdentifier(name, "string", appContext.packageName)
+    val resId =
+      if (pkgResId != 0) pkgResId
+      else appContext.resources.getIdentifier(name, "string", "com.example")
     if (resId == 0) null else appContext.getString(resId).trim().takeIf { it.isNotEmpty() }
   } catch (_: Exception) {
     null
@@ -144,7 +129,11 @@ fun diagnoseFirebaseSetup(context: Context): String? {
   if (!initializeFirebaseSafely(appContext)) {
     val appId = getOptionalStringResource(appContext, "google_app_id")
     val projectId = getOptionalStringResource(appContext, "project_id")
-    return "FirebaseApp init failed (projectId=${projectId ?: "missing"}, appIdPresent=${appId != null})."
+    return if (appId == null || projectId == null) {
+      "This APK was built without google-services.json. Generate the APK from AI Studio or add the GOOGLE_SERVICES_JSON secret to GitHub Actions."
+    } else {
+      "FirebaseApp init failed for project $projectId."
+    }
   }
   val authOk =
     try {
@@ -156,7 +145,7 @@ fun diagnoseFirebaseSetup(context: Context): String? {
   if (!authOk) return "FirebaseAuth unavailable."
   val clientId = resolveWebClientId(appContext)
   if (clientId == null) {
-    return "OAuth Web Client ID resource (default_web_client_id) was not found."
+    return "OAuth Web Client ID (default_web_client_id) is missing because google-services.json was not included in this build."
   }
   if (isPlaceholderClientId(clientId)) {
     return "OAuth Web Client ID is still a placeholder value."
