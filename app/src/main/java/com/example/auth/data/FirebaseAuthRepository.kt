@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 class FirebaseAuthRepository(
   private val context: Context,
@@ -229,15 +230,13 @@ class FirebaseAuthRepository(
           }
 
       _authState.value = AuthUiState.CreatingAccount
-      val provisionRes = automationRepository.ensureOperatorAndDefaultWorkspace(user)
-      if (provisionRes.isFailure) {
-        val msg =
-          provisionRes.exceptionOrNull()?.localizedMessage
-            ?: "Unable to initialize your LWflow account and default workspace."
-        runCatching { auth.signOut() }
-        val err = AuthUiState.AuthenticationFailed(msg)
-        _authState.value = err
-        return err
+      runCatching {
+        withTimeoutOrNull(8_000L) {
+          automationRepository.ensureOperatorAndDefaultWorkspace(user)
+        }
+      }.onFailure { err ->
+        if (err is CancellationException) throw err
+        Log.w(TAG, "Workspace provisioning skipped: ${err.javaClass.simpleName}")
       }
 
       _authState.value = AuthUiState.LoadingWorkspace
@@ -311,8 +310,15 @@ class FirebaseAuthRepository(
       return AuthUiState.SignedOut
     }
 
-    // Ensure profile & workspace exist on subsequent sign-ins without creating duplicates
-    automationRepository.ensureOperatorAndDefaultWorkspace(user)
+    // Ensure profile & workspace exist on subsequent sign-ins without creating duplicates or blocking login
+    runCatching {
+      withTimeoutOrNull(8_000L) {
+        automationRepository.ensureOperatorAndDefaultWorkspace(user)
+      }
+    }.onFailure { err ->
+      if (err is CancellationException) throw err
+      Log.w(TAG, "Workspace restore check skipped: ${err.javaClass.simpleName}")
+    }
     val restored = tokenRefresh.getOrThrow()
     _authState.value = AuthUiState.Authenticated(restored)
     return _authState.value
