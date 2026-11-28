@@ -152,6 +152,7 @@ fun LwflowAppRoot() {
     AuthNavigation(
       authState = authState,
       isFirebaseConfigured = authViewModel.isFirebaseConfigured,
+      firebaseConfigError = authViewModel.firebaseConfigError,
       onGoogleSignIn = authViewModel::signInWithGoogle,
       onRetryAuth = authViewModel::retryAuthentication,
       onContinueSandbox = authViewModel::enterLocalSandbox,

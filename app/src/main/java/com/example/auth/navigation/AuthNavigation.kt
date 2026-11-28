@@ -43,6 +43,7 @@ fun resolveAuthRoute(authState: AuthUiState): AuthRoute =
 fun AuthNavigation(
   authState: AuthUiState,
   isFirebaseConfigured: Boolean,
+  firebaseConfigError: String? = null,
   onGoogleSignIn: (Activity?) -> Unit,
   onRetryAuth: (Activity?) -> Unit,
   onContinueSandbox: () -> Unit,
@@ -65,6 +66,7 @@ fun AuthNavigation(
       AuthScreen(
         authState = authState,
         isFirebaseConfigured = isFirebaseConfigured,
+        firebaseConfigError = firebaseConfigError,
         onGoogleSignInClick = { onGoogleSignIn(activity) },
         onRetryClick = { onRetryAuth(activity) },
         onContinueSandboxClick = onContinueSandbox,

@@ -28,6 +28,7 @@ class AuthViewModel(
 
   val authState: StateFlow<AuthUiState> = authUseCases.authState
   val isFirebaseConfigured: Boolean get() = authUseCases.isFirebaseConfigured
+  val firebaseConfigError: String? get() = authUseCases.firebaseConfigError
 
   private var activeAuthJob: Job? = null
 

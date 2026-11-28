@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -64,6 +65,9 @@ fun initializeFirebaseSafely(context: Context): Boolean {
         FirebaseApp.getInstance()
       } else {
         FirebaseApp.initializeApp(appContext)
+          ?: buildFirebaseOptionsFromResources(appContext)?.let { options ->
+            FirebaseApp.initializeApp(appContext, options)
+          }
       }
     if (app == null) {
       Log.w(TAG, "FirebaseApp.initializeApp returned null (missing google-services.json)")
@@ -80,6 +84,20 @@ fun initializeFirebaseSafely(context: Context): Boolean {
   }
 }
 
+private fun buildFirebaseOptionsFromResources(context: Context): FirebaseOptions? {
+  val appId = getOptionalStringResource(context, "google_app_id") ?: return null
+  val apiKey = getOptionalStringResource(context, "google_api_key") ?: return null
+  val projectId = getOptionalStringResource(context, "project_id") ?: return null
+  val builder =
+    FirebaseOptions.Builder()
+      .setApplicationId(appId)
+      .setApiKey(apiKey)
+      .setProjectId(projectId)
+  getOptionalStringResource(context, "gcm_defaultSenderId")?.let { builder.setGcmSenderId(it) }
+  getOptionalStringResource(context, "google_storage_bucket")?.let { builder.setStorageBucket(it) }
+  return builder.build()
+}
+
 fun safeFirebaseAuth(context: Context): FirebaseAuth? {
   if (!initializeFirebaseSafely(context)) return null
   return try {
@@ -90,15 +108,60 @@ fun safeFirebaseAuth(context: Context): FirebaseAuth? {
   }
 }
 
+internal fun resolveWebClientId(context: Context): String? =
+  getOptionalStringResource(context, "default_web_client_id")
+
 @SuppressLint("DiscouragedApi")
 internal fun getOptionalStringResource(context: Context, name: String): String? {
+  val appContext = context.applicationContext
+  val directResId =
+    when (name) {
+      "default_web_client_id" -> R.string.default_web_client_id
+      "firestore_database_id" -> R.string.firestore_database_id
+      "recaptcha_site_key" -> R.string.recaptcha_site_key
+      "google_app_id" -> R.string.google_app_id
+      "google_api_key" -> R.string.google_api_key
+      "project_id" -> R.string.project_id
+      "gcm_defaultSenderId" -> R.string.gcm_defaultSenderId
+      "google_storage_bucket" -> R.string.google_storage_bucket
+      else -> 0
+    }
+  if (directResId != 0) {
+    val directValue =
+      runCatching { appContext.getString(directResId).trim().takeIf { it.isNotEmpty() } }.getOrNull()
+    if (directValue != null) return directValue
+  }
   return try {
-    val appContext = context.applicationContext
     val resId = appContext.resources.getIdentifier(name, "string", appContext.packageName)
     if (resId == 0) null else appContext.getString(resId).trim().takeIf { it.isNotEmpty() }
   } catch (_: Exception) {
     null
   }
+}
+
+fun diagnoseFirebaseSetup(context: Context): String? {
+  val appContext = context.applicationContext
+  if (!initializeFirebaseSafely(appContext)) {
+    val appId = getOptionalStringResource(appContext, "google_app_id")
+    val projectId = getOptionalStringResource(appContext, "project_id")
+    return "FirebaseApp init failed (projectId=${projectId ?: "missing"}, appIdPresent=${appId != null})."
+  }
+  val authOk =
+    try {
+      FirebaseAuth.getInstance()
+      true
+    } catch (e: Exception) {
+      return "FirebaseAuth unavailable: ${e.localizedMessage ?: e.javaClass.simpleName}"
+    }
+  if (!authOk) return "FirebaseAuth unavailable."
+  val clientId = resolveWebClientId(appContext)
+  if (clientId == null) {
+    return "OAuth Web Client ID resource (default_web_client_id) was not found."
+  }
+  if (isPlaceholderClientId(clientId)) {
+    return "OAuth Web Client ID is still a placeholder value."
+  }
+  return null
 }
 
 fun safeFirestore(context: Context): FirebaseFirestore? {

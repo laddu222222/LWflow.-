@@ -35,6 +35,7 @@ class AuthUseCases(
 ) {
   val authState: StateFlow<AuthUiState> get() = repository.authState
   val isFirebaseConfigured: Boolean get() = repository.isFirebaseConfigured
+  val firebaseConfigError: String? get() = repository.firebaseConfigError
   val checkSession = CheckSessionUseCase(repository)
   val signInWithGoogle = SignInWithGoogleUseCase(repository)
   val refreshSession = RefreshSessionUseCase(repository)

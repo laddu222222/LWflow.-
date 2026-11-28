@@ -74,6 +74,7 @@ private enum class LegalDocumentType {
 fun AuthScreen(
   authState: AuthUiState,
   isFirebaseConfigured: Boolean,
+  firebaseConfigError: String? = null,
   onGoogleSignInClick: () -> Unit,
   onRetryClick: () -> Unit,
   onContinueSandboxClick: () -> Unit,
@@ -252,7 +253,8 @@ fun AuthScreen(
               if (isFirebaseConfigured)
                 "Continue with your Google account to sync workflows, connections, MCP servers, and execution logs."
               else
-                "Google Sign-In requires a valid Firebase OAuth configuration. You can launch Local Sandbox mode to build and test workflows locally.",
+                firebaseConfigError?.takeIf { it.isNotBlank() }
+                  ?: "Google Sign-In requires a valid Firebase OAuth configuration. You can launch Local Sandbox mode to build and test workflows locally.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

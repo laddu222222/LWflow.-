@@ -12,8 +12,8 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialInterruptedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.auth.domain.model.GoogleCredentialResult
-import com.example.data.remote.getOptionalStringResource
 import com.example.data.remote.isPlaceholderClientId
+import com.example.data.remote.resolveWebClientId
 import com.example.data.remote.safeCredentialManager
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -33,14 +33,14 @@ class GoogleSignInManager(private val context: Context) {
   private val requestMutex = Mutex()
 
   fun hasValidOAuthClientConfig(): Boolean {
-    val clientId = getOptionalStringResource(appContext, "default_web_client_id") ?: return false
+    val clientId = resolveWebClientId(appContext) ?: return false
     return !isPlaceholderClientId(clientId)
   }
 
   suspend fun trySilentSignIn(): GoogleCredentialResult {
     val manager = credentialManager ?: return GoogleCredentialResult.Failure("Credential Manager unavailable.")
     val clientId =
-      getOptionalStringResource(appContext, "default_web_client_id")
+      resolveWebClientId(appContext)
         ?.takeUnless { isPlaceholderClientId(it) }
         ?: return GoogleCredentialResult.Failure("OAuth client ID missing or placeholder.")
 
@@ -76,7 +76,7 @@ class GoogleSignInManager(private val context: Context) {
       credentialManager
         ?: return GoogleCredentialResult.Failure("Google Credential Manager is unavailable on this device.")
     val clientId =
-      getOptionalStringResource(appContext, "default_web_client_id")
+      resolveWebClientId(appContext)
         ?.takeUnless { isPlaceholderClientId(it) }
         ?: return GoogleCredentialResult.Failure("Google OAuth client configuration is missing or placeholder.")
 

@@ -11,6 +11,7 @@ import com.example.auth.domain.repository.AuthRepository
 import com.example.data.local.ConnectivityObserver
 import com.example.data.remote.AutomationRepository
 import com.example.data.remote.authStateFlow
+import com.example.data.remote.diagnoseFirebaseSetup
 import com.example.data.remote.safeFirebaseAuth
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
@@ -45,13 +46,16 @@ class FirebaseAuthRepository(
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val authMutex = Mutex()
-  private val firebaseAuth: FirebaseAuth? by lazy { safeFirebaseAuth(context) }
+  private val firebaseAuth: FirebaseAuth? get() = safeFirebaseAuth(context)
 
   private val _authState = MutableStateFlow<AuthUiState>(AuthUiState.Initializing)
   override val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
 
   override val isFirebaseConfigured: Boolean
     get() = firebaseAuth != null && googleSignInManager.hasValidOAuthClientConfig()
+
+  override val firebaseConfigError: String?
+    get() = diagnoseFirebaseSetup(context)
 
   init {
     firebaseAuth?.let { auth ->

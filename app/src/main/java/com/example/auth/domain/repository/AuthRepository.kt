@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 interface AuthRepository {
   val authState: StateFlow<AuthUiState>
   val isFirebaseConfigured: Boolean
+  val firebaseConfigError: String? get() = null
 
   suspend fun checkExistingSession(): AuthUiState
 
