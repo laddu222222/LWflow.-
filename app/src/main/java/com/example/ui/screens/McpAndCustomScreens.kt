@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -67,11 +69,14 @@ import com.example.ui.components.StatusPill
 import com.example.ui.viewmodel.HttpTestUiState
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
+import com.example.data.remote.McpDiscoveryResult
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun McpHubScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   isSyncingMcp: Boolean,
+  syncingServerId: String? = null,
   onBack: () -> Unit,
   onSaveAndSyncMcp: (
     workspaceId: String,
@@ -82,6 +87,7 @@ fun McpHubScreen(
     authMode: String,
     requiresApproval: Boolean,
     rawToken: String,
+    onComplete: (McpDiscoveryResult?) -> Unit,
   ) -> Unit,
   onDeleteMcpServer: (String) -> Unit,
   modifier: Modifier = Modifier,
@@ -121,7 +127,7 @@ fun McpHubScreen(
       }
       is UiState.Success -> {
         val data = dashboardState.data
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -163,8 +169,8 @@ fun McpHubScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("mcp_url_input"),
                   )
-                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    McpTransport.entries.forEach { t ->
+                  LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(McpTransport.entries) { t ->
                       FilterChip(
                         selected = selectedTransport == t,
                         onClick = { selectedTransport = t },
@@ -172,8 +178,8 @@ fun McpHubScreen(
                       )
                     }
                   }
-                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    McpAuthMode.entries.forEach { auth ->
+                  LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(McpAuthMode.entries) { auth ->
                       FilterChip(
                         selected = selectedAuth == auth,
                         onClick = { selectedAuth = auth },
@@ -199,6 +205,11 @@ fun McpHubScreen(
                     Text("Require human approval before tool calls", style = MaterialTheme.typography.bodySmall)
                     Switch(checked = requiresApproval, onCheckedChange = { requiresApproval = it })
                   }
+                  val trimmedUrl = endpointUrl.trim()
+                  val hasEndpointHost =
+                    trimmedUrl.removePrefix("https://").removePrefix("http://").trim().isNotEmpty() &&
+                      (trimmedUrl.startsWith("https://", ignoreCase = true) || trimmedUrl.startsWith("http://", ignoreCase = true))
+                  val isRegisterSyncing = isSyncingMcp && syncingServerId == null
                   Button(
                     onClick = {
                       onSaveAndSyncMcp(
@@ -210,12 +221,18 @@ fun McpHubScreen(
                         selectedAuth.wireValue,
                         requiresApproval,
                         bearerToken,
-                      )
+                      ) { discovery ->
+                        if (discovery != null) {
+                          serverName = ""
+                          endpointUrl = "https://"
+                          bearerToken = ""
+                        }
+                      }
                     },
-                    enabled = !isSyncingMcp && serverName.isNotBlank() && endpointUrl.isNotBlank(),
+                    enabled = !isSyncingMcp && serverName.isNotBlank() && hasEndpointHost,
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("mcp_sync_button"),
                   ) {
-                    if (isSyncingMcp) {
+                    if (isRegisterSyncing) {
                       CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                       Spacer(Modifier.width(8.dp))
                       Text("Discovering Tools...")
@@ -241,7 +258,8 @@ fun McpHubScreen(
               items(data.mcpServers, key = { it.serverId }) { server ->
                 McpServerCard(
                   server = server,
-                  isSyncing = isSyncingMcp,
+                  isAnySyncing = isSyncingMcp,
+                  isSyncingThis = isSyncingMcp && syncingServerId == server.serverId,
                   onResync = {
                     onSaveAndSyncMcp(
                       server.workspaceId,
@@ -252,7 +270,7 @@ fun McpHubScreen(
                       server.authMode,
                       server.requiresApproval,
                       "",
-                    )
+                    ) {}
                   },
                   onDelete = { onDeleteMcpServer(server.serverId) },
                 )
@@ -268,7 +286,8 @@ fun McpHubScreen(
 @Composable
 private fun McpServerCard(
   server: McpServerConnection,
-  isSyncing: Boolean,
+  isAnySyncing: Boolean,
+  isSyncingThis: Boolean,
   onResync: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -310,10 +329,16 @@ private fun McpServerCard(
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
           onClick = onResync,
-          enabled = !isSyncing,
+          enabled = !isAnySyncing,
           modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
         ) {
-          Text("Re-Sync Tools")
+          if (isSyncingThis) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(6.dp))
+            Text("Syncing...")
+          } else {
+            Text("Re-Sync Tools")
+          }
         }
         IconButton(onClick = onDelete) {
           Icon(Icons.Default.DeleteOutline, contentDescription = "Delete MCP server")
@@ -328,6 +353,7 @@ private fun McpServerCard(
 fun CustomIntegrationsScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   httpTestState: HttpTestUiState,
+  isSavingConnector: Boolean = false,
   onBack: () -> Unit,
   onRunHttpTest: (url: String, method: String, headers: String, body: String, authType: String, secret: String) -> Unit,
   onSaveCustomIntegration: (
@@ -387,7 +413,7 @@ fun CustomIntegrationsScreen(
       }
       is UiState.Success -> {
         val data = dashboardState.data
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -414,8 +440,8 @@ fun CustomIntegrationsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                   )
-                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CustomConnectorType.entries.take(3).forEach { type ->
+                  LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(CustomConnectorType.entries) { type ->
                       FilterChip(
                         selected = connectorType == type,
                         onClick = { connectorType = type },
@@ -423,8 +449,8 @@ fun CustomIntegrationsScreen(
                       )
                     }
                   }
-                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HttpMethodType.entries.forEach { method ->
+                  LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(HttpMethodType.entries) { method ->
                       FilterChip(
                         selected = httpMethod == method,
                         onClick = { httpMethod = method },
@@ -455,8 +481,8 @@ fun CustomIntegrationsScreen(
                       modifier = Modifier.fillMaxWidth(),
                     )
                   }
-                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("none", "bearer", "api_key").forEach { mode ->
+                  LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("none", "bearer", "api_key")) { mode ->
                       FilterChip(
                         selected = authType == mode,
                         onClick = { authType = mode },
@@ -473,6 +499,14 @@ fun CustomIntegrationsScreen(
                       singleLine = true,
                       modifier = Modifier.fillMaxWidth(),
                     )
+                  }
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text("Publish to workspace palette", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = published, onCheckedChange = { published = it })
                   }
                   Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
@@ -507,14 +541,19 @@ fun CustomIntegrationsScreen(
                         ) {
                           name = ""
                           description = ""
+                          secretToken = ""
                         }
                       },
-                      enabled = name.isNotBlank() && baseUrl.isNotBlank(),
+                      enabled = !isSavingConnector && name.isNotBlank() && baseUrl.isNotBlank(),
                       modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("custom_api_save_button"),
                     ) {
-                      Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                      if (isSavingConnector) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                      } else {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                      }
                       Spacer(Modifier.width(4.dp))
-                      Text("Publish")
+                      Text(if (isSavingConnector) "Saving..." else if (published) "Publish" else "Save Draft")
                     }
                   }
                 }
@@ -552,6 +591,18 @@ fun CustomIntegrationsScreen(
             } else {
               items(data.customIntegrations, key = { it.customId }) { item ->
                 Card(
+                  onClick = {
+                    name = item.name
+                    description = item.description
+                    connectorType = CustomConnectorType.fromWire(item.connectorType)
+                    httpMethod = HttpMethodType.fromWire(item.httpMethod)
+                    baseUrl = item.baseUrl
+                    headersRaw = item.headersSummary
+                    bodyPayload = item.samplePayload
+                    authType = item.authType
+                    published = item.published
+                    secretToken = ""
+                  },
                   modifier = Modifier.fillMaxWidth(),
                   border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {

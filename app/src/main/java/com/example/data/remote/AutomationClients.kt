@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,11 +42,14 @@ class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
       .build()
 
   fun isAllowedEndpointUrl(url: String): Boolean {
-    val trimmed = url.trim().lowercase()
-    return trimmed.startsWith("https://") ||
-      trimmed.startsWith("http://localhost") ||
-      trimmed.startsWith("http://127.0.0.1") ||
-      trimmed.startsWith("http://10.0.2.2")
+    val clean = url.trim()
+    val parsed = clean.toHttpUrlOrNull() ?: return false
+    if (parsed.host.isBlank()) return false
+    val lower = clean.lowercase()
+    return lower.startsWith("https://") ||
+      lower.startsWith("http://localhost") ||
+      lower.startsWith("http://127.0.0.1") ||
+      lower.startsWith("http://10.0.2.2")
   }
 
   suspend fun executeHttpRequest(
@@ -88,7 +92,7 @@ class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
           }
         }
         when (authType.lowercase()) {
-          "bearer" -> if (!secretValue.isNullOrBlank()) builder.header("Authorization", "Bearer $secretValue")
+          "bearer", "oauth" -> if (!secretValue.isNullOrBlank()) builder.header("Authorization", "Bearer $secretValue")
           "api_key" -> if (!secretValue.isNullOrBlank()) builder.header("X-API-Key", secretValue)
         }
 
@@ -280,7 +284,7 @@ class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
         .header("Accept", "application/json, text/event-stream")
         .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
     when (authMode.lowercase()) {
-      "bearer" -> if (!secretValue.isNullOrBlank()) builder.header("Authorization", "Bearer $secretValue")
+      "bearer", "oauth" -> if (!secretValue.isNullOrBlank()) builder.header("Authorization", "Bearer $secretValue")
       "api_key" -> if (!secretValue.isNullOrBlank()) builder.header("X-API-Key", secretValue)
     }
     client.newCall(builder.build()).execute().use { resp ->

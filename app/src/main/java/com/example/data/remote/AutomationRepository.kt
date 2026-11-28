@@ -13,6 +13,7 @@ import com.example.domain.model.CustomIntegration
 import com.example.domain.model.ExecutionMode
 import com.example.domain.model.ExecutionNodeResult
 import com.example.domain.model.ExecutionStatus
+import com.example.domain.model.HttpExecutionPreview
 import com.example.domain.model.McpServerConnection
 import com.example.domain.model.McpServerStatus
 import com.example.domain.model.UserProfile
@@ -83,7 +84,13 @@ class AutomationRepository(
   private val offlineAgents = MutableStateFlow<List<AiAgentConfig>>(emptyList())
   private val offlineExecutions = MutableStateFlow<List<WorkflowExecution>>(emptyList())
 
-  val isCloudBacked: Boolean get() = db != null && auth != null
+  val isCloudBacked: Boolean get() = db != null && auth?.currentUser != null
+
+  private fun isCloudSessionActive(expectedUid: String? = null): Boolean {
+    val activeAuth = auth ?: return false
+    val uid = activeAuth.currentUser?.uid ?: return false
+    return expectedUid == null || (expectedUid.isNotBlank() && uid == expectedUid)
+  }
 
   private fun requireUserId(expectedUid: String? = null): String {
     val activeAuth =
@@ -99,21 +106,16 @@ class AutomationRepository(
 
   fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
     val firestore = db
-    val activeAuth = auth
-    if (firestore == null || activeAuth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       emit(
         UserProfile(
-          userId = userId,
-          displayName = "Offline Operator",
+          userId = userId.ifBlank { "local_sandbox" },
+          displayName = "Sandbox Operator",
           email = "Local sandbox mode",
           role = "owner",
           activeWorkspaceId = "ws_default",
         )
       )
-      return@flow
-    }
-    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
-      emit(null)
       return@flow
     }
     val path = "users/$userId"
@@ -131,13 +133,8 @@ class AutomationRepository(
 
   fun observeWorkspaces(userId: String): Flow<List<Workspace>> = flow {
     val firestore = db
-    val activeAuth = auth
-    if (firestore == null || activeAuth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       emitAll(offlineWorkspaces)
-      return@flow
-    }
-    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
-      emit(emptyList())
       return@flow
     }
     val path = "users/$userId/workspaces"
@@ -152,13 +149,8 @@ class AutomationRepository(
 
   fun observeWorkflows(userId: String): Flow<List<WorkflowDocument>> = flow {
     val firestore = db
-    val activeAuth = auth
-    if (firestore == null || activeAuth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       emitAll(offlineWorkflows)
-      return@flow
-    }
-    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
-      emit(emptyList())
       return@flow
     }
     val path = "users/$userId/workflows"
@@ -189,13 +181,8 @@ class AutomationRepository(
 
   fun observeConnections(userId: String): Flow<List<ConnectedAccount>> = flow {
     val firestore = db
-    val activeAuth = auth
-    if (firestore == null || activeAuth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       emitAll(offlineConnections)
-      return@flow
-    }
-    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
-      emit(emptyList())
       return@flow
     }
     val path = "users/$userId/connections"
@@ -210,13 +197,8 @@ class AutomationRepository(
 
   fun observeMcpServers(userId: String): Flow<List<McpServerConnection>> = flow {
     val firestore = db
-    val activeAuth = auth
-    if (firestore == null || activeAuth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       emitAll(offlineMcpServers)
-      return@flow
-    }
-    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
-      emit(emptyList())
       return@flow
     }
     val path = "users/$userId/mcpServers"
@@ -231,13 +213,8 @@ class AutomationRepository(
 
   fun observeCustomIntegrations(userId: String): Flow<List<CustomIntegration>> = flow {
     val firestore = db
-    val activeAuth = auth
-    if (firestore == null || activeAuth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       emitAll(offlineCustomIntegrations)
-      return@flow
-    }
-    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
-      emit(emptyList())
       return@flow
     }
     val path = "users/$userId/customIntegrations"
@@ -252,13 +229,8 @@ class AutomationRepository(
 
   fun observeAiAgents(userId: String): Flow<List<AiAgentConfig>> = flow {
     val firestore = db
-    val activeAuth = auth
-    if (firestore == null || activeAuth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       emitAll(offlineAgents)
-      return@flow
-    }
-    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
-      emit(emptyList())
       return@flow
     }
     val path = "users/$userId/aiAgents"
@@ -273,13 +245,8 @@ class AutomationRepository(
 
   fun observeExecutions(userId: String): Flow<List<WorkflowExecution>> = flow {
     val firestore = db
-    val activeAuth = auth
-    if (firestore == null || activeAuth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       emitAll(offlineExecutions)
-      return@flow
-    }
-    if (userId.isBlank() || activeAuth.currentUser?.uid != userId) {
-      emit(emptyList())
       return@flow
     }
     val path = "users/$userId/executions"
@@ -390,7 +357,7 @@ class AutomationRepository(
     val env = if (environmentLabel in listOf("production", "staging", "sandbox")) environmentLabel else "production"
 
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       offlineWorkspaces.value =
         offlineWorkspaces.value +
           Workspace(workspaceId = wsId, name = cleanName, slug = slug, role = "owner", environmentLabel = env)
@@ -433,7 +400,8 @@ class AutomationRepository(
   }
 
   suspend fun switchWorkspace(userId: String, workspaceId: String): Result<Unit> {
-    val firestore = db ?: return Result.success(Unit)
+    val firestore = db
+    if (firestore == null || !isCloudSessionActive(userId)) return Result.success(Unit)
     return try {
       val uid = requireUserId(userId)
       firestore.collection("users").document(uid)
@@ -474,7 +442,7 @@ class AutomationRepository(
     val edgeMaps = boundedEdges.map { it.toFirestoreMap() }
 
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       val now = Timestamp.now()
       val updatedDoc =
         WorkflowDocument(
@@ -557,7 +525,7 @@ class AutomationRepository(
     status: WorkflowStatus,
   ): Result<Unit> {
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       offlineWorkflows.value =
         offlineWorkflows.value.map {
           if (it.workflowId == workflowId) it.copy(status = status.wireValue) else it
@@ -586,7 +554,7 @@ class AutomationRepository(
 
   suspend fun deleteWorkflow(userId: String, workflowId: String): Result<Unit> {
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       offlineWorkflows.value = offlineWorkflows.value.filterNot { it.workflowId == workflowId }
       return Result.success(Unit)
     }
@@ -623,7 +591,7 @@ class AutomationRepository(
     val cleanScopes = scopes.take(20).map { it.take(64) }
 
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       val item =
         ConnectedAccount(
           connectionId = connId,
@@ -697,7 +665,7 @@ class AutomationRepository(
   suspend fun disconnectIntegration(userId: String, connectionId: String): Result<Unit> {
     vault.deleteSecret(connectionId)
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       offlineConnections.value = offlineConnections.value.filterNot { it.connectionId == connectionId }
       return Result.success(Unit)
     }
@@ -739,7 +707,7 @@ class AutomationRepository(
     val toolMaps = discovery.tools.take(50).map { it.toFirestoreMap() }
 
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       val item =
         McpServerConnection(
           serverId = serverId,
@@ -822,7 +790,7 @@ class AutomationRepository(
   suspend fun deleteMcpServer(userId: String, serverId: String): Result<Unit> {
     vault.deleteSecret(serverId)
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       offlineMcpServers.value = offlineMcpServers.value.filterNot { it.serverId == serverId }
       return Result.success(Unit)
     }
@@ -845,17 +813,23 @@ class AutomationRepository(
     bodyPayload: String,
     authType: String,
     secretValue: String,
-  ) = run {
+  ): HttpExecutionPreview {
     val tempSecretId =
       if (secretValue.isNotBlank()) "tmp_http_test".also { vault.storeSecret(it, secretValue) } else null
-    httpClient.executeHttpRequest(
-      url = url,
-      method = method,
-      headersRaw = headersRaw,
-      bodyPayload = bodyPayload,
-      authType = authType,
-      secretId = tempSecretId,
-    )
+    return try {
+      httpClient.executeHttpRequest(
+        url = url,
+        method = method,
+        headersRaw = headersRaw,
+        bodyPayload = bodyPayload,
+        authType = authType,
+        secretId = tempSecretId,
+      )
+    } finally {
+      if (tempSecretId != null) {
+        vault.deleteSecret(tempSecretId)
+      }
+    }
   }
 
   suspend fun saveCustomIntegration(
@@ -880,7 +854,7 @@ class AutomationRepository(
     }
 
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       val item =
         CustomIntegration(
           customId = customId,
@@ -935,7 +909,7 @@ class AutomationRepository(
   suspend fun deleteCustomIntegration(userId: String, customId: String): Result<Unit> {
     vault.deleteSecret(customId)
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       offlineCustomIntegrations.value = offlineCustomIntegrations.value.filterNot { it.customId == customId }
       return Result.success(Unit)
     }
@@ -969,7 +943,7 @@ class AutomationRepository(
     val cleanTemp = temperature.coerceIn(0.0, 2.0)
 
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       val agent =
         AiAgentConfig(
           agentId = agentId,
@@ -1015,6 +989,24 @@ class AutomationRepository(
     }
   }
 
+  suspend fun deleteAiAgent(userId: String, agentId: String): Result<Unit> {
+    val firestore = db
+    if (firestore == null || !isCloudSessionActive(userId)) {
+      offlineAgents.value = offlineAgents.value.filterNot { it.agentId == agentId }
+      return Result.success(Unit)
+    }
+    return try {
+      val uid = requireUserId(userId)
+      firestore.collection("users").document(uid).collection("aiAgents").document(agentId).delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "users/$userId/aiAgents/$agentId")
+      Result.failure(e)
+    }
+  }
+
   suspend fun runAiAgentAndLog(
     userId: String,
     workspaceId: String,
@@ -1024,12 +1016,24 @@ class AutomationRepository(
     val provider = AiProviderType.fromWire(agent.provider)
     val startedMs = System.currentTimeMillis()
     val execId = "exec_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+    val effectiveSystemPrompt =
+      buildString {
+        append(agent.systemPrompt.trim())
+        if (agent.allowedTools.isNotEmpty()) {
+          if (isNotEmpty()) append("\n\n")
+          append("Allowed MCP tools for this agent: ${agent.allowedTools.joinToString(", ")}.")
+        }
+        if (agent.requireApproval) {
+          if (isNotEmpty()) append("\n")
+          append("Guardrail: Human approval is required before executing any external tool side-effects. Propose tool calls and ask for confirmation instead of assuming execution.")
+        }
+      }
 
     val aiResult =
       if (provider.runsOnDeviceClient) {
         aiExecutor.runPrompt(
           modelId = agent.modelId,
-          systemPrompt = agent.systemPrompt,
+          systemPrompt = effectiveSystemPrompt,
           userInput = userPrompt,
           temperature = agent.temperature,
         )
@@ -1081,14 +1085,26 @@ class AutomationRepository(
     val startedAt = System.currentTimeMillis()
     val stepResults = mutableListOf<ExecutionNodeResult>()
     val contextValues = mutableMapOf("workflowName" to workflow.name, "workflowId" to workflow.workflowId)
+    val incomingEdgesByTarget = connections.groupBy { it.targetId }
+    val activeEdgeIds = mutableSetOf<String>()
     var failureSummary: String? = null
 
     for (node in ordered.take(50)) {
+      val incoming = incomingEdgesByTarget[node.id].orEmpty()
+      if (!node.type.isTrigger && incoming.isNotEmpty() && incoming.none { it.id in activeEdgeIds }) {
+        continue
+      }
       val stepStart = System.currentTimeMillis()
+      var selectedBranch: String? = null
       val outcome: ExecutionNodeResult =
         when (node.type) {
           WorkflowNodeType.ACTION_HTTP -> {
             val url = WorkflowEngine.resolveExpressions(node.endpointOrExpression, contextValues)
+            val resolvedBody = WorkflowEngine.resolveExpressions(node.payloadTemplate, contextValues)
+            val configuredMethod =
+              listOf("POST", "PUT", "PATCH", "DELETE", "GET")
+                .firstOrNull { node.configSummary.trim().uppercase().startsWith(it) }
+                ?: if (resolvedBody.trim().let { it.isNotEmpty() && it != "{}" }) "POST" else "GET"
             if (url.isBlank()) {
               ExecutionNodeResult(
                 nodeId = node.id,
@@ -1102,9 +1118,9 @@ class AutomationRepository(
               val resp =
                 httpClient.executeHttpRequest(
                   url = url,
-                  method = "GET",
+                  method = configuredMethod,
                   headersRaw = "Accept: application/json",
-                  bodyPayload = node.payloadTemplate,
+                  bodyPayload = resolvedBody,
                 )
               ExecutionNodeResult(
                 nodeId = node.id,
@@ -1112,7 +1128,7 @@ class AutomationRepository(
                 nodeType = node.type.wireValue,
                 status = if (resp.succeeded) ExecutionStatus.SUCCEEDED.wireValue else ExecutionStatus.FAILED.wireValue,
                 durationMs = resp.durationMs,
-                outputPreview = "HTTP ${resp.statusCode}: ${resp.responseBody.take(240)}",
+                outputPreview = "HTTP $configuredMethod ${resp.statusCode}: ${resp.responseBody.take(240)}",
                 errorMessage = resp.errorMessage,
               )
             }
@@ -1136,22 +1152,56 @@ class AutomationRepository(
               errorMessage = res.exceptionOrNull()?.localizedMessage,
             )
           }
+          WorkflowNodeType.LOGIC_IF,
+          WorkflowNodeType.DATA_FILTER -> {
+            val passed = WorkflowEngine.evaluateCondition(node.endpointOrExpression, contextValues)
+            selectedBranch = if (passed) "true" else "false"
+            ExecutionNodeResult(
+              nodeId = node.id,
+              nodeLabel = node.label,
+              nodeType = node.type.wireValue,
+              status = ExecutionStatus.SUCCEEDED.wireValue,
+              durationMs = 6L,
+              outputPreview = "Condition evaluated to $passed (${WorkflowEngine.resolveExpressions(node.endpointOrExpression, contextValues).ifBlank { "default true" }})",
+            )
+          }
           else -> {
+            val resolvedTemplate = WorkflowEngine.resolveExpressions(node.payloadTemplate, contextValues)
+            val resolvedConfig = WorkflowEngine.resolveExpressions(node.configSummary, contextValues)
             ExecutionNodeResult(
               nodeId = node.id,
               nodeLabel = node.label,
               nodeType = node.type.wireValue,
               status = ExecutionStatus.SUCCEEDED.wireValue,
               durationMs = 8L,
-              outputPreview = "Test Preview validated ${node.type.label}: ${node.configSummary.ifBlank { "ready" }}",
+              outputPreview =
+                if (resolvedTemplate.isNotBlank() && resolvedTemplate != "{}") resolvedTemplate.take(240)
+                else "Test Preview validated ${node.type.label}: ${resolvedConfig.ifBlank { "ready" }}",
             )
           }
         }
       stepResults += outcome
       contextValues[node.id] = outcome.outputPreview
+      val outgoing = connections.filter { it.sourceId == node.id }
       if (outcome.status == ExecutionStatus.FAILED.wireValue) {
-        failureSummary = outcome.errorMessage ?: "Step '${node.label}' failed."
-        break
+        val errorEdges = outgoing.filter { it.branchLabel.equals("error", ignoreCase = true) }
+        if (errorEdges.isNotEmpty()) {
+          errorEdges.forEach { activeEdgeIds += it.id }
+        } else {
+          failureSummary = outcome.errorMessage ?: "Step '${node.label}' failed."
+          break
+        }
+      } else {
+        outgoing.forEach { edge ->
+          val branch = edge.branchLabel.lowercase()
+          val matches =
+            when {
+              selectedBranch != null && (branch == "true" || branch == "false") -> branch == selectedBranch
+              branch == "error" -> false
+              else -> true
+            }
+          if (matches) activeEdgeIds += edge.id
+        }
       }
     }
 
@@ -1223,7 +1273,7 @@ class AutomationRepository(
       )
 
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
       offlineExecutions.value = listOf(model) + offlineExecutions.value
       return Result.success(model)
     }
@@ -1265,7 +1315,17 @@ class AutomationRepository(
     localDao.clearCachedWorkflows(userId)
     localDao.clearNotificationsForUser(userId)
     val firestore = db
-    if (firestore == null || auth == null) {
+    if (firestore == null || !isCloudSessionActive(userId)) {
+      offlineWorkspaces.value =
+        listOf(
+          Workspace(
+            workspaceId = "ws_default",
+            name = "Primary Workspace",
+            slug = "primary-workspace",
+            role = "owner",
+            environmentLabel = "sandbox",
+          )
+        )
       offlineWorkflows.value = emptyList()
       offlineConnections.value = emptyList()
       offlineMcpServers.value = emptyList()
@@ -1288,6 +1348,7 @@ class AutomationRepository(
         }
       }
       userDoc.delete().await()
+      auth?.currentUser?.takeIf { it.uid == uid }?.let { ensureOperatorAndDefaultWorkspace(it) }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

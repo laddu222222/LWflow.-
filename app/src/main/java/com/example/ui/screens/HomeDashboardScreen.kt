@@ -7,15 +7,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
@@ -138,10 +143,7 @@ fun HomeDashboardScreen(
             Icon(Icons.Default.History, contentDescription = "Execution logs")
           }
           IconButton(
-            onClick = {
-              showNotificationsSheet = true
-              onMarkNotificationsRead()
-            },
+            onClick = { showNotificationsSheet = true },
             modifier = Modifier.testTag("notifications_button"),
           ) {
             BadgedBox(
@@ -343,6 +345,7 @@ fun HomeDashboardScreen(
                         onClick = { onOpenExecutionDetail(failedRun.executionId) },
                         color = MaterialTheme.colorScheme.surface,
                         shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                       ) {
                         Row(
                           modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -363,9 +366,13 @@ fun HomeDashboardScreen(
                               overflow = TextOverflow.Ellipsis,
                             )
                           }
-                          TextButton(onClick = { onOpenExecutionDetail(failedRun.executionId) }) {
-                            Text("Inspect")
-                          }
+                          Spacer(Modifier.width(8.dp))
+                          Text(
+                            text = "Inspect",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                          )
                         }
                       }
                     }
@@ -414,16 +421,36 @@ fun HomeDashboardScreen(
         }
 
         if (showNotificationsSheet) {
-          ModalBottomSheet(onDismissRequest = { showNotificationsSheet = false }) {
+          ModalBottomSheet(
+            onDismissRequest = {
+              if (unreadCount > 0) onMarkNotificationsRead()
+              showNotificationsSheet = false
+            }
+          ) {
             Column(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+              modifier =
+                Modifier.fillMaxWidth()
+                  .verticalScroll(rememberScrollState())
+                  .navigationBarsPadding()
+                  .padding(horizontal = 20.dp, vertical = 12.dp),
               verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              Text(
-                text = "Workspace Alerts",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Workspace Alerts",
+                  style = MaterialTheme.typography.titleLarge,
+                  fontWeight = FontWeight.Bold,
+                )
+                if (unreadCount > 0) {
+                  TextButton(onClick = onMarkNotificationsRead) {
+                    Text("Mark all read")
+                  }
+                }
+              }
               if (data.notifications.isEmpty()) {
                 Text(
                   text = "No alerts yet. Failed execution previews and system diagnostics appear here.",
@@ -432,14 +459,47 @@ fun HomeDashboardScreen(
                 )
               } else {
                 data.notifications.take(15).forEach { alert ->
+                  val targetExecId = alert.targetRoute?.removePrefix("execution/")?.takeIf {
+                    alert.targetRoute.startsWith("execution/") && it.isNotBlank()
+                  }
                   Card(
+                    onClick = {
+                      if (targetExecId != null) {
+                        if (unreadCount > 0) onMarkNotificationsRead()
+                        showNotificationsSheet = false
+                        onOpenExecutionDetail(targetExecId)
+                      }
+                    },
+                    enabled = targetExecId != null,
                     modifier = Modifier.fillMaxWidth(),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                   ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                      Text(alert.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        Text(
+                          alert.title,
+                          style = MaterialTheme.typography.titleSmall,
+                          fontWeight = FontWeight.SemiBold,
+                          modifier = Modifier.weight(1f),
+                        )
+                        if (alert.unread) {
+                          StatusPill(label = "New", tone = PillTone.PRIMARY)
+                        }
+                      }
                       Spacer(Modifier.height(2.dp))
                       Text(alert.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      if (targetExecId != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                          text = "Tap to inspect execution trace",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.primary,
+                        )
+                      }
                     }
                   }
                 }
@@ -549,7 +609,10 @@ private fun WorkspaceSwitchDialog(
     onDismissRequest = onDismiss,
     title = { Text("Switch Workspace") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Column(
+        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         workspaces.forEach { ws ->
           val isCurrent = ws.workspaceId == activeWorkspaceId
           Surface(
@@ -562,7 +625,7 @@ private fun WorkspaceSwitchDialog(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Column {
+              Column(modifier = Modifier.weight(1f)) {
                 Text(ws.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("${ws.environmentLabel} • ${ws.role}", style = MaterialTheme.typography.bodySmall)
               }

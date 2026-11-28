@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,6 +21,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -74,6 +78,7 @@ import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 @Composable
 fun IntegrationsHubScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
+  isConnectingIntegration: Boolean = false,
   onConnectIntegration: (
     workspaceId: String,
     integrationId: String,
@@ -136,27 +141,30 @@ fun IntegrationsHubScreen(
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                   onClick = onOpenMcpHub,
+                  contentPadding = PaddingValues(horizontal = 8.dp),
                   modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("hub_mcp_button"),
                 ) {
                   Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(4.dp))
-                  Text("MCP (${data.mcpServers.size})", maxLines = 1)
+                  Text("MCP (${data.mcpServers.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                   onClick = onOpenCustomIntegrations,
+                  contentPadding = PaddingValues(horizontal = 8.dp),
                   modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("hub_custom_button"),
                 ) {
                   Icon(Icons.Default.Webhook, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(4.dp))
-                  Text("APIs (${data.customIntegrations.size})", maxLines = 1)
+                  Text("APIs (${data.customIntegrations.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                   onClick = onOpenAiAgents,
+                  contentPadding = PaddingValues(horizontal = 8.dp),
                   modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("hub_ai_button"),
                 ) {
                   Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(4.dp))
-                  Text("AI (${data.aiAgents.size})", maxLines = 1)
+                  Text("AI (${data.aiAgents.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
               }
             }
@@ -218,7 +226,8 @@ fun IntegrationsHubScreen(
         connectTarget?.let { target ->
           ConnectAccountSheet(
             definition = target,
-            onDismiss = { connectTarget = null },
+            isConnecting = isConnectingIntegration,
+            onDismiss = { if (!isConnectingIntegration) connectTarget = null },
             onSubmit = { label, secret ->
               onConnectIntegration(
                 data.activeWorkspace.workspaceId,
@@ -333,6 +342,7 @@ private fun IntegrationCatalogCard(
 @Composable
 private fun ConnectAccountSheet(
   definition: IntegrationDefinition,
+  isConnecting: Boolean,
   onDismiss: () -> Unit,
   onSubmit: (accountLabel: String, secretToken: String) -> Unit,
 ) {
@@ -341,7 +351,12 @@ private fun ConnectAccountSheet(
 
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+      modifier =
+        Modifier.fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .navigationBarsPadding()
+          .imePadding()
+          .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Text("Connect ${definition.name}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -376,10 +391,16 @@ private fun ConnectAccountSheet(
       }
       Button(
         onClick = { onSubmit(accountLabel, rawSecret) },
-        enabled = accountLabel.trim().isNotEmpty(),
+        enabled = !isConnecting && accountLabel.trim().isNotEmpty(),
         modifier = Modifier.fillMaxWidth().height(50.dp).testTag("confirm_connect_button"),
       ) {
-        Text("Save Encrypted Connection")
+        if (isConnecting) {
+          CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+          Spacer(Modifier.width(8.dp))
+          Text("Saving...")
+        } else {
+          Text("Save Encrypted Connection")
+        }
       }
       Spacer(Modifier.height(16.dp))
     }
@@ -395,6 +416,7 @@ fun CredentialsVaultScreen(
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
+  var revokeTarget by remember { mutableStateOf<ConnectedAccount?>(null) }
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
@@ -474,7 +496,7 @@ fun CredentialsVaultScreen(
                       color = MaterialTheme.colorScheme.primary,
                     )
                     OutlinedButton(
-                      onClick = { onDisconnect(conn.connectionId, conn.integrationName) },
+                      onClick = { revokeTarget = conn },
                       modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                       Text("Revoke & Purge Local Secret")
@@ -487,5 +509,24 @@ fun CredentialsVaultScreen(
         }
       }
     }
+  }
+
+  revokeTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { revokeTarget = null },
+      title = { Text("Revoke ${target.integrationName}?") },
+      text = { Text("Purge local Keystore secret for '${target.accountLabel}' and disconnect this integration?") },
+      confirmButton = {
+        Button(
+          onClick = {
+            onDisconnect(target.connectionId, target.integrationName)
+            revokeTarget = null
+          }
+        ) { Text("Revoke") }
+      },
+      dismissButton = {
+        TextButton(onClick = { revokeTarget = null }) { Text("Cancel") }
+      },
+    )
   }
 }

@@ -48,8 +48,7 @@ fun AuthNavigation(
   onContinueSandbox: () -> Unit,
   authenticatedContent: @Composable (AuthSession) -> Unit,
 ) {
-  val context = LocalContext.current
-  val activity = context.findActivity()
+  val activity = LocalContext.current.findActivity()
 
   when (resolveAuthRoute(authState)) {
     AuthRoute.SPLASH -> {

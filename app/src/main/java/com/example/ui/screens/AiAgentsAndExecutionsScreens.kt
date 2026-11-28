@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,10 +24,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,9 +42,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -73,6 +80,7 @@ private val geminiModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "
 fun AiAgentsScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   aiTestState: AiTestUiState,
+  isSavingAgent: Boolean = false,
   onBack: (() -> Unit)? = null,
   onSaveAgent: (
     workspaceId: String,
@@ -86,6 +94,7 @@ fun AiAgentsScreen(
     onSaved: () -> Unit,
   ) -> Unit,
   onRunAgentTest: (workspaceId: String, agent: AiAgentConfig, promptInput: String) -> Unit,
+  onDeleteAgent: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   if (onBack != null) {
@@ -99,9 +108,11 @@ fun AiAgentsScreen(
   var requireApproval by remember { mutableStateOf(true) }
   var temperature by remember { mutableFloatStateOf(0.3f) }
   var promptInput by remember { mutableStateOf("Triage incoming customer escalation: API returned 502 on webhook delivery.") }
+  var deleteTarget by remember { mutableStateOf<AiAgentConfig?>(null) }
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    contentWindowInsets = if (onBack == null) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
     topBar = {
       TopAppBar(
         title = { Text("AI Agents & Models", fontWeight = FontWeight.Bold) },
@@ -219,10 +230,16 @@ fun AiAgentsScreen(
                         name = ""
                       }
                     },
-                    enabled = name.isNotBlank(),
+                    enabled = !isSavingAgent && name.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("ai_agent_save_button"),
                   ) {
-                    Text("Save AI Agent")
+                    if (isSavingAgent) {
+                      CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                      Spacer(Modifier.width(8.dp))
+                      Text("Saving...")
+                    } else {
+                      Text("Save AI Agent")
+                    }
                   }
                 }
               }
@@ -268,6 +285,7 @@ fun AiAgentsScreen(
             } else {
               items(data.aiAgents, key = { it.agentId }) { agent ->
                 val isTestingThis = aiTestState.isRunning && aiTestState.agentId == agent.agentId
+                val supportsOnDeviceRun = AiProviderType.fromWire(agent.provider).runsOnDeviceClient
                 Card(
                   modifier = Modifier.fillMaxWidth(),
                   border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -286,19 +304,31 @@ fun AiAgentsScreen(
                         label = if (agent.requireApproval) "Approval Gated" else "Autonomous",
                         tone = if (agent.requireApproval) PillTone.WARNING else PillTone.SUCCESS,
                       )
+                      IconButton(onClick = { deleteTarget = agent }) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete AI agent")
+                      }
                     }
                     if (agent.systemPrompt.isNotBlank()) {
                       Text(agent.systemPrompt, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    if (agent.allowedTools.isNotEmpty()) {
+                      Text(
+                        text = "Tools (${agent.allowedTools.size}): ${agent.allowedTools.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                      )
+                    }
                     Button(
                       onClick = { onRunAgentTest(data.activeWorkspace.workspaceId, agent, promptInput) },
-                      enabled = !aiTestState.isRunning,
+                      enabled = supportsOnDeviceRun && !aiTestState.isRunning,
                       modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("run_agent_${agent.agentId}"),
                     ) {
                       if (isTestingThis) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(Modifier.width(8.dp))
                         Text("Running Gemini...")
+                      } else if (!supportsOnDeviceRun) {
+                        Text("Backend Worker Only (Use Gemini for Live Test)")
                       } else {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -313,6 +343,26 @@ fun AiAgentsScreen(
         }
       }
     }
+  }
+
+  deleteTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { deleteTarget = null },
+      title = { Text("Delete AI Agent?") },
+      text = { Text("Remove '${target.name}' from this workspace?") },
+      confirmButton = {
+        Button(
+          onClick = {
+            onDeleteAgent(target.agentId)
+            deleteTarget = null
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+        ) { Text("Delete") }
+      },
+      dismissButton = {
+        TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+      },
+    )
   }
 }
 
@@ -330,26 +380,30 @@ fun ExecutionsScreen(
   var searchQuery by remember { mutableStateOf("") }
   var selectedStatus by remember { mutableStateOf<ExecutionStatus?>(null) }
 
-  Column(modifier = modifier.fillMaxSize()) {
-    TopAppBar(
-      title = { Text("Execution Logs", fontWeight = FontWeight.Bold) },
-      navigationIcon = {
-        if (onBack != null) {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+  Scaffold(
+    modifier = modifier.fillMaxSize(),
+    contentWindowInsets = if (onBack == null) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
+    topBar = {
+      TopAppBar(
+        title = { Text("Execution Logs", fontWeight = FontWeight.Bold) },
+        navigationIcon = {
+          if (onBack != null) {
+            IconButton(onClick = onBack) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
           }
-        }
-      },
-    )
-
+        },
+      )
+    },
+  ) { innerPadding ->
     when (dashboardState) {
       is UiState.Loading -> {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
           CircularProgressIndicator()
         }
       }
       is UiState.Error -> {
-        Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
           ErrorStateCard(message = dashboardState.message)
         }
       }
@@ -368,7 +422,7 @@ fun ExecutionsScreen(
             }
           }
 
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -448,8 +502,24 @@ fun ExecutionDetailScreen(
       )
     },
   ) { innerPadding ->
-    val snapshot = (dashboardState as? UiState.Success)?.data
-    val exec = snapshot?.executions?.firstOrNull { it.executionId == executionId }
+    when (dashboardState) {
+      is UiState.Loading -> {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator()
+        }
+        return@Scaffold
+      }
+      is UiState.Error -> {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
+          ErrorStateCard(message = dashboardState.message)
+        }
+        return@Scaffold
+      }
+      is UiState.Success -> Unit
+    }
+
+    val snapshot = (dashboardState as UiState.Success).data
+    val exec = snapshot.executions.firstOrNull { it.executionId == executionId }
     if (exec == null) {
       Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
         ErrorStateCard(message = "Execution record not found.")

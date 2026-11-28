@@ -72,43 +72,33 @@ class FirebaseAuthRepository(
       _authState.value = AuthUiState.CheckingSession
       val auth = firebaseAuth
       if (auth == null) {
-        val sandbox = sessionManager.readPersistedSession()?.takeIf { it.isLocalSandbox }
-        if (sandbox != null && !sessionManager.isSessionExpired(sandbox.expiresAtEpochMs)) {
-          val restored =
-            AuthSession(
-              user = AuthUser(sandbox.uid, sandbox.displayName, sandbox.email, null),
-              activeWorkspaceId = sandbox.activeWorkspaceId,
-              isLocalSandbox = true,
-              expiresAtEpochMs = sandbox.expiresAtEpochMs,
-              lastRefreshedEpochMs = sandbox.lastRefreshedEpochMs,
-            )
-          _authState.value = AuthUiState.Authenticated(restored)
-          return@withLock _authState.value
+        val persisted = sessionManager.readPersistedSession()
+        if (persisted?.isLocalSandbox == true) {
+          val sandbox = sessionManager.saveLocalSandboxSession()
+          _authState.value = AuthUiState.Authenticated(sandbox)
+          return@withLock AuthUiState.Authenticated(sandbox)
         }
         _authState.value = AuthUiState.SignedOut
         return@withLock AuthUiState.SignedOut
       }
 
-      val existingUser = auth.currentUser
-      if (existingUser != null) {
-        return@withLock validateAndRestoreUser(existingUser)
+      val currentUser = auth.currentUser
+      if (currentUser != null) {
+        return@withLock validateAndRestoreUser(currentUser)
       }
 
-      val isOnline = runCatching { connectivityObserver.isOnline.first() }.getOrDefault(true)
-      if (!isOnline) {
-        _authState.value = AuthUiState.SignedOut
-        return@withLock AuthUiState.SignedOut
+      if (googleSignInManager.hasValidOAuthClientConfig()) {
+        when (val silent = googleSignInManager.trySilentSignIn()) {
+          is GoogleCredentialResult.Success -> {
+            return@withLock completeFirebaseCredentialSignIn(auth, silent.idToken)
+          }
+          else -> Unit
+        }
       }
 
-      when (val silent = googleSignInManager.trySilentSignIn()) {
-        is GoogleCredentialResult.Success -> {
-          completeFirebaseCredentialSignIn(auth, silent.idToken)
-        }
-        else -> {
-          _authState.value = AuthUiState.SignedOut
-          AuthUiState.SignedOut
-        }
-      }
+      sessionManager.clearSession()
+      _authState.value = AuthUiState.SignedOut
+      AuthUiState.SignedOut
     }
 
   override suspend fun signInWithGoogle(activity: Activity?): AuthUiState =
@@ -232,7 +222,9 @@ class FirebaseAuthRepository(
       _authState.value = AuthUiState.CreatingAccount
       runCatching {
         withTimeoutOrNull(8_000L) {
-          automationRepository.ensureOperatorAndDefaultWorkspace(user)
+          automationRepository.ensureOperatorAndDefaultWorkspace(user).onFailure { err ->
+            Log.w(TAG, "Workspace provisioning returned failure: ${err.localizedMessage}")
+          }
         }
       }.onFailure { err ->
         if (err is CancellationException) throw err

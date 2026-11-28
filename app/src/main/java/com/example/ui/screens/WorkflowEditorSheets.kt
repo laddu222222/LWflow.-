@@ -8,10 +8,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.HttpMethodType
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
@@ -103,7 +108,7 @@ fun AddWorkflowNodeSheet(
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
     LazyColumn(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+      modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       item {
@@ -192,17 +197,38 @@ fun NodeInspectorSheet(
   var configSummary by remember(node.id) { mutableStateOf(node.configSummary) }
   var payloadTemplate by remember(node.id) { mutableStateOf(node.payloadTemplate) }
   var showTargetPicker by remember { mutableStateOf(false) }
-
-  val outgoing = connections.filter { it.sourceId == node.id }
-  val availableTargets = allNodes.filter { candidate ->
-    candidate.id != node.id && outgoing.none { it.targetId == candidate.id }
+  var stagedRemovedEdgeIds by remember(node.id) { mutableStateOf(setOf<String>()) }
+  var stagedAddedConnections by remember(node.id) { mutableStateOf(listOf<Pair<String, String>>()) }
+  var selectedBranch by remember(node.id) {
+    mutableStateOf(
+      when (node.type) {
+        WorkflowNodeType.LOGIC_IF, WorkflowNodeType.DATA_FILTER -> "true"
+        WorkflowNodeType.ERROR_HANDLER -> "error"
+        else -> "main"
+      }
+    )
   }
+
+  val visibleExistingOutgoing = connections.filter { it.sourceId == node.id && it.id !in stagedRemovedEdgeIds }
+  val totalOutgoingCount = visibleExistingOutgoing.size + stagedAddedConnections.size
+  val availableTargets = allNodes.filter { candidate ->
+    candidate.id != node.id &&
+      visibleExistingOutgoing.none { it.targetId == candidate.id } &&
+      stagedAddedConnections.none { it.first == candidate.id }
+  }
+  val branchOptions =
+    when (node.type) {
+      WorkflowNodeType.LOGIC_IF, WorkflowNodeType.DATA_FILTER -> listOf("true", "false", "main", "error")
+      else -> listOf("main", "error", "true", "false")
+    }
 
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
       modifier =
         Modifier.fillMaxWidth()
           .verticalScroll(rememberScrollState())
+          .navigationBarsPadding()
+          .imePadding()
           .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -222,6 +248,27 @@ fun NodeInspectorSheet(
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag("inspector_label_input"),
       )
+
+      if (node.type == WorkflowNodeType.ACTION_HTTP) {
+        val currentMethod =
+          HttpMethodType.entries.firstOrNull {
+            configSummary.trim().uppercase().startsWith(it.wireValue)
+          } ?: if (payloadTemplate.trim().let { it.isNotEmpty() && it != "{}" }) HttpMethodType.POST else HttpMethodType.GET
+        Text("HTTP Method", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(HttpMethodType.entries) { method ->
+            FilterChip(
+              selected = currentMethod == method,
+              onClick = {
+                val stripped =
+                  configSummary.trim().replace(Regex("^(GET|POST|PUT|PATCH|DELETE)\\s*", RegexOption.IGNORE_CASE), "")
+                configSummary = if (stripped.isBlank()) method.wireValue else "${method.wireValue} $stripped"
+              },
+              label = { Text(method.wireValue) },
+            )
+          }
+        }
+      }
 
       OutlinedTextField(
         value = endpointOrExpr,
@@ -274,8 +321,8 @@ fun NodeInspectorSheet(
         modifier = Modifier.fillMaxWidth(),
       )
 
-      Text("Outgoing Connections (${outgoing.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-      outgoing.forEach { edge ->
+      Text("Outgoing Connections ($totalOutgoingCount)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+      visibleExistingOutgoing.forEach { edge ->
         val targetName = allNodes.firstOrNull { it.id == edge.targetId }?.label ?: edge.targetId
         Surface(
           color = MaterialTheme.colorScheme.surfaceVariant,
@@ -287,8 +334,30 @@ fun NodeInspectorSheet(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text("-> $targetName (${edge.branchLabel})", style = MaterialTheme.typography.bodySmall)
-            IconButton(onClick = { onRemoveConnection(edge.id) }) {
+            IconButton(onClick = { stagedRemovedEdgeIds = stagedRemovedEdgeIds + edge.id }) {
               Icon(Icons.Default.DeleteOutline, contentDescription = "Remove connection")
+            }
+          }
+        }
+      }
+      stagedAddedConnections.forEach { (targetId, branch) ->
+        val targetName = allNodes.firstOrNull { it.id == targetId }?.label ?: targetId
+        Surface(
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+          shape = MaterialTheme.shapes.small,
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("-> $targetName ($branch • pending)", style = MaterialTheme.typography.bodySmall)
+            IconButton(
+              onClick = {
+                stagedAddedConnections = stagedAddedConnections.filterNot { it.first == targetId }
+              }
+            ) {
+              Icon(Icons.Default.DeleteOutline, contentDescription = "Remove pending connection")
             }
           }
         }
@@ -304,15 +373,24 @@ fun NodeInspectorSheet(
           Text(if (showTargetPicker) "Hide Target Nodes" else "Connect to Another Node")
         }
         if (showTargetPicker) {
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(branchOptions) { branch ->
+              FilterChip(
+                selected = selectedBranch == branch,
+                onClick = { selectedBranch = branch },
+                label = { Text("Branch: $branch") },
+              )
+            }
+          }
           availableTargets.forEach { target ->
             OutlinedButton(
               onClick = {
-                onAddConnection(node.id, target.id, "main")
+                stagedAddedConnections = stagedAddedConnections + (target.id to selectedBranch)
                 showTargetPicker = false
               },
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
             ) {
-              Text("Link -> ${target.label}")
+              Text("Link -> ${target.label} ($selectedBranch)")
             }
           }
         }
@@ -340,6 +418,10 @@ fun NodeInspectorSheet(
                 payloadTemplate = payloadTemplate.ifBlank { "{}" },
               )
             )
+            stagedRemovedEdgeIds.forEach(onRemoveConnection)
+            stagedAddedConnections.forEach { (targetId, branch) ->
+              onAddConnection(node.id, targetId, branch)
+            }
             onDismiss()
           },
           modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("inspector_apply_button"),

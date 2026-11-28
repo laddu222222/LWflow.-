@@ -68,10 +68,19 @@ class LwflowAutomationEngineTest {
   fun resolveExpressions_substitutesJsonTokens() {
     val resolved =
       WorkflowEngine.resolveExpressions(
-        "https://api.example.com/items/{{ \$json.itemId }}?wf={{\$json.workflowId}}",
-        mapOf("itemId" to "42", "workflowId" to "wf_9"),
+        "https://api.example.com/items/{{ \$json.itemId }}?wf={{\$json.workflowId}}&extra={{  \$json.extra  }}",
+        mapOf("itemId" to "42", "workflowId" to "wf_9", "extra" to "ok"),
       )
-    assertEquals("https://api.example.com/items/42?wf=wf_9", resolved)
+    assertEquals("https://api.example.com/items/42?wf=wf_9&extra=ok", resolved)
+  }
+
+  @Test
+  fun evaluateCondition_evaluatesEqualityAndContains() {
+    val values = mapOf("n2" to "HTTP 200: ok")
+    assertTrue(WorkflowEngine.evaluateCondition("{{ \$json.n2 }} contains 200", values))
+    assertFalse(WorkflowEngine.evaluateCondition("{{ \$json.n2 }} contains 500", values))
+    assertTrue(WorkflowEngine.evaluateCondition("prod == prod", values))
+    assertFalse(WorkflowEngine.evaluateCondition("prod == staging", values))
   }
 
   @Test

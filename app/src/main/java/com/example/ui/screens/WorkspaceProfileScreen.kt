@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -37,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -86,26 +89,29 @@ fun WorkspaceProfileScreen(
   var showDeleteDataDialog by remember { mutableStateOf(false) }
   var isDeleting by remember { mutableStateOf(false) }
 
-  Column(modifier = modifier.fillMaxSize()) {
-    TopAppBar(
-      title = { Text("Workspace & Settings", fontWeight = FontWeight.Bold) },
-      navigationIcon = {
-        if (onBack != null) {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+  Scaffold(
+    modifier = modifier.fillMaxSize(),
+    topBar = {
+      TopAppBar(
+        title = { Text("Workspace & Settings", fontWeight = FontWeight.Bold) },
+        navigationIcon = {
+          if (onBack != null) {
+            IconButton(onClick = onBack) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
           }
-        }
-      },
-    )
-
+        },
+      )
+    },
+  ) { innerPadding ->
     when (dashboardState) {
       is UiState.Loading -> {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
           CircularProgressIndicator()
         }
       }
       is UiState.Error -> {
-        Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
           ErrorStateCard(message = dashboardState.message)
         }
       }
@@ -114,7 +120,7 @@ fun WorkspaceProfileScreen(
         val displayName = data.profile?.displayName?.ifBlank { fallbackName } ?: fallbackName
         val email = data.profile?.email?.ifBlank { fallbackEmail } ?: fallbackEmail
 
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 840.dp).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -177,9 +183,9 @@ fun WorkspaceProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                       ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                           Text(ws.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                          Text("Env: ${ws.environmentLabel} • Roles: Owner, Admin, Editor, Viewer", style = MaterialTheme.typography.bodySmall)
+                          Text("Env: ${ws.environmentLabel} • Role: ${ws.role}", style = MaterialTheme.typography.bodySmall)
                         }
                         if (current) StatusPill(label = "Active", tone = PillTone.SUCCESS)
                       }
@@ -255,13 +261,22 @@ fun WorkspaceProfileScreen(
 
             item {
               Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                  onClick = onSignOut,
-                  modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("sign_out_button"),
-                ) {
-                  Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                  Spacer(Modifier.width(6.dp))
-                  Text(if (data.isCloudBacked) "Sign Out" else "Exit Sandbox")
+                if (data.isCloudBacked) {
+                  OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("sign_out_button"),
+                  ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Sign Out")
+                  }
+                } else {
+                  Button(
+                    onClick = onSignOut,
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("connect_firebase_button"),
+                  ) {
+                    Text("Sign In (Firebase)")
+                  }
                 }
                 OutlinedButton(
                   onClick = { showDeleteDataDialog = true },
@@ -295,8 +310,8 @@ fun WorkspaceProfileScreen(
             label = { Text("Workspace Name") },
             singleLine = true,
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("production", "staging", "sandbox").forEach { option ->
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(listOf("production", "staging", "sandbox")) { option ->
               FilterChip(selected = env == option, onClick = { env = option }, label = { Text(option) })
             }
           }

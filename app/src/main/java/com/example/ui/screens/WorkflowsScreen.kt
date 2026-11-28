@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,13 +20,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesomeMosaic
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,6 +42,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -119,17 +126,34 @@ fun WorkflowsScreen(
   onDuplicate: (WorkflowDocument) -> Unit,
   onArchive: (WorkflowDocument) -> Unit,
   onDelete: (String) -> Unit,
+  isCreatingStarter: Boolean = false,
+  onRestore: (WorkflowDocument) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
   var selectedStatus by remember { mutableStateOf<WorkflowStatus?>(null) }
   var deleteTarget by remember { mutableStateOf<WorkflowDocument?>(null) }
+  var showTemplatesSheet by remember { mutableStateOf(false) }
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
     topBar = {
       TopAppBar(
         title = { Text("Workflows", fontWeight = FontWeight.Bold) },
+        actions = {
+          val wsId = (dashboardState as? UiState.Success)?.data?.activeWorkspace?.workspaceId
+          if (wsId != null) {
+            TextButton(
+              onClick = { showTemplatesSheet = true },
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("workflows_templates_button"),
+            ) {
+              Icon(Icons.Default.AutoAwesomeMosaic, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Blueprints")
+            }
+          }
+        },
       )
     },
     floatingActionButton = {
@@ -174,7 +198,7 @@ fun WorkflowsScreen(
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             item {
@@ -251,9 +275,10 @@ fun WorkflowsScreen(
                             template.edges,
                           )
                         },
+                        enabled = !isCreatingStarter,
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                       ) {
-                        Text("Use Blueprint")
+                        Text(if (isCreatingStarter) "Creating..." else "Use Blueprint")
                       }
                     }
                   }
@@ -267,6 +292,7 @@ fun WorkflowsScreen(
                   onToggleActive = { onToggleStatus(wf) },
                   onDuplicate = { onDuplicate(wf) },
                   onArchive = { onArchive(wf) },
+                  onRestore = { onRestore(wf) },
                   onRequestDelete = { deleteTarget = wf },
                 )
               }
@@ -297,6 +323,47 @@ fun WorkflowsScreen(
       },
     )
   }
+  if (showTemplatesSheet) {
+    val wsId = (dashboardState as? UiState.Success)?.data?.activeWorkspace?.workspaceId
+    if (wsId != null) {
+      ModalBottomSheet(onDismissRequest = { showTemplatesSheet = false }) {
+        Column(
+          modifier =
+            Modifier.fillMaxWidth()
+              .verticalScroll(rememberScrollState())
+              .navigationBarsPadding()
+              .padding(horizontal = 20.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Text("Starter Automation Blueprints", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+          starterBlueprints.forEach { template ->
+            Card(
+              modifier = Modifier.fillMaxWidth(),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+              Column(modifier = Modifier.padding(16.dp)) {
+                Text(template.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(template.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                  onClick = {
+                    showTemplatesSheet = false
+                    onCreateFromStarter(wsId, template.title, template.description, template.nodes, template.edges)
+                  },
+                  enabled = !isCreatingStarter,
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                  Text(if (isCreatingStarter) "Creating..." else "Use Blueprint")
+                }
+              }
+            }
+          }
+          Spacer(Modifier.height(20.dp))
+        }
+      }
+    }
+  }
 }
 
 @Composable
@@ -306,6 +373,7 @@ private fun WorkflowCard(
   onToggleActive: () -> Unit,
   onDuplicate: () -> Unit,
   onArchive: () -> Unit,
+  onRestore: () -> Unit,
   onRequestDelete: () -> Unit,
 ) {
   val status = workflow.parsedStatus()
@@ -366,8 +434,14 @@ private fun WorkflowCard(
           IconButton(onClick = onDuplicate) {
             Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate workflow", modifier = Modifier.size(19.dp))
           }
-          IconButton(onClick = onArchive) {
-            Icon(Icons.Default.Archive, contentDescription = "Archive workflow", modifier = Modifier.size(19.dp))
+          if (status == WorkflowStatus.ARCHIVED) {
+            IconButton(onClick = onRestore) {
+              Icon(Icons.Default.Unarchive, contentDescription = "Restore workflow", modifier = Modifier.size(19.dp))
+            }
+          } else {
+            IconButton(onClick = onArchive) {
+              Icon(Icons.Default.Archive, contentDescription = "Archive workflow", modifier = Modifier.size(19.dp))
+            }
           }
           IconButton(onClick = onRequestDelete) {
             Icon(Icons.Default.DeleteOutline, contentDescription = "Delete workflow", modifier = Modifier.size(19.dp))

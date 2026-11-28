@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
@@ -134,7 +135,7 @@ fun LwflowAppRoot() {
   val authState by authViewModel.authState.collectAsStateWithLifecycle()
 
   val lifecycleOwner = LocalLifecycleOwner.current
-  DisposableEffect(lifecycleOwner, authState) {
+  DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
         val current = authViewModel.authState.value
@@ -199,8 +200,14 @@ private fun AuthenticatedAutomationShell(
 
   val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
   val editorState by viewModel.editorState.collectAsStateWithLifecycle()
-  val httpTestState by viewModel.httpTestState.collectAsStateWithLifecycle()
+  val isCreatingStarter by viewModel.isCreatingStarter.collectAsStateWithLifecycle()
+  val chromeHttpTestState by viewModel.chromeHttpTestState.collectAsStateWithLifecycle()
+  val customHttpTestState by viewModel.customHttpTestState.collectAsStateWithLifecycle()
   val isSyncingMcp by viewModel.isSyncingMcp.collectAsStateWithLifecycle()
+  val syncingMcpServerId by viewModel.syncingMcpServerId.collectAsStateWithLifecycle()
+  val isConnectingIntegration by viewModel.isConnectingIntegration.collectAsStateWithLifecycle()
+  val isSavingCustomConnector by viewModel.isSavingCustomConnector.collectAsStateWithLifecycle()
+  val isSavingAiAgent by viewModel.isSavingAiAgent.collectAsStateWithLifecycle()
   val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
   val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
   val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
@@ -232,7 +239,13 @@ private fun AuthenticatedAutomationShell(
     val useRail = maxWidth >= 840.dp
 
     Scaffold(
-      snackbarHost = { SnackbarHost(snackbarHostState) },
+      snackbarHost = {
+        val editorBarPad = if (currentRoute == LwflowRoutes.WORKFLOW_EDITOR) 76.dp else 0.dp
+        val hostModifier =
+          if (showPrimaryChrome) Modifier
+          else Modifier.navigationBarsPadding().padding(bottom = editorBarPad)
+        SnackbarHost(snackbarHostState, modifier = hostModifier)
+      },
       contentWindowInsets = if (showPrimaryChrome) WindowInsets.navigationBars else WindowInsets(0, 0, 0, 0),
       bottomBar = {
         if (showPrimaryChrome && !useRail) {
@@ -288,20 +301,20 @@ private fun AuthenticatedAutomationShell(
                 fallbackDisplayName = session.user.displayName,
                 onNewWorkflow = { wsId ->
                   viewModel.openNewWorkflowEditor(wsId)
-                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
+                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
                 },
                 onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
                 onOpenIntegrations = { navigateTab(LwflowRoutes.INTEGRATIONS) },
-                onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) },
-                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) },
+                onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
+                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
                 onOpenAiAgents = { navigateTab(LwflowRoutes.AI_AGENTS) },
                 onOpenExecutionDetail = { execId ->
-                  navController.navigate(LwflowRoutes.executionDetail(execId))
+                  navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
                 },
                 onSwitchWorkspace = viewModel::switchWorkspace,
                 onMarkNotificationsRead = viewModel::markAllNotificationsRead,
-                onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) },
-                onOpenWorkspaceSettings = { navController.navigate(LwflowRoutes.WORKSPACE) },
+                onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
+                onOpenWorkspaceSettings = { navController.navigate(LwflowRoutes.WORKSPACE) { launchSingleTop = true } },
               )
             }
 
@@ -310,22 +323,24 @@ private fun AuthenticatedAutomationShell(
                 dashboardState = dashboardState,
                 onCreateBlankWorkflow = { wsId ->
                   viewModel.openNewWorkflowEditor(wsId)
-                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
+                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
                 },
                 onCreateFromStarter = { wsId, title, desc, nodes, edges ->
                   viewModel.createStarterWorkflow(wsId, title, desc, nodes, edges) { doc ->
                     viewModel.openExistingWorkflowEditor(doc)
-                    navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
+                    navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
                   }
                 },
                 onOpenWorkflow = { wf ->
                   viewModel.openExistingWorkflowEditor(wf)
-                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
+                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
                 },
                 onToggleStatus = viewModel::toggleWorkflowStatus,
                 onDuplicate = viewModel::duplicateWorkflow,
                 onArchive = viewModel::archiveWorkflow,
                 onDelete = viewModel::deleteWorkflow,
+                isCreatingStarter = isCreatingStarter,
+                onRestore = viewModel::restoreWorkflow,
               )
             }
 
@@ -333,18 +348,22 @@ private fun AuthenticatedAutomationShell(
               AiAgentsScreen(
                 dashboardState = dashboardState,
                 aiTestState = aiTestState,
+                isSavingAgent = isSavingAiAgent,
                 onBack = null,
                 onSaveAgent = viewModel::saveAiAgent,
                 onRunAgentTest = viewModel::runAiAgentTest,
+                onDeleteAgent = viewModel::deleteAiAgent,
               )
             }
 
             composable(LwflowRoutes.CHROME) {
               ChromeAutomationScreen(
                 dashboardState = dashboardState,
-                httpTestState = httpTestState,
-                onRunHttpTest = viewModel::executeCustomHttpTest,
+                httpTestState = chromeHttpTestState,
+                isSavingRelay = isSavingCustomConnector,
+                onRunHttpTest = viewModel::executeChromeHttpTest,
                 onSaveRelayConnector = viewModel::saveCustomIntegration,
+                onDeleteRelayConnector = viewModel::deleteCustomIntegration,
                 onCopied = { viewModel.showMessage("Copied Chrome relay payload") },
               )
             }
@@ -352,12 +371,13 @@ private fun AuthenticatedAutomationShell(
             composable(LwflowRoutes.INTEGRATIONS) {
               IntegrationsHubScreen(
                 dashboardState = dashboardState,
+                isConnectingIntegration = isConnectingIntegration,
                 onConnectIntegration = viewModel::connectIntegration,
                 onDisconnectIntegration = viewModel::disconnectIntegration,
-                onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) },
-                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) },
+                onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
+                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
                 onOpenAiAgents = { navigateTab(LwflowRoutes.AI_AGENTS) },
-                onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) },
+                onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) { launchSingleTop = true } },
               )
             }
 
@@ -365,7 +385,7 @@ private fun AuthenticatedAutomationShell(
               ExecutionsScreen(
                 dashboardState = dashboardState,
                 onOpenExecutionDetail = { execId ->
-                  navController.navigate(LwflowRoutes.executionDetail(execId))
+                  navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
                 },
                 onBack = { navController.popBackStack() },
               )
@@ -378,13 +398,13 @@ private fun AuthenticatedAutomationShell(
                 notificationsEnabled = notificationsEnabled,
                 failureAlertsEnabled = failureAlertsEnabled,
                 fallbackName = session.user.displayName,
-                fallbackEmail = session.user.email ?: "Signed in with Google",
+                fallbackEmail = session.user.email ?: if (session.isLocalSandbox) "Local sandbox mode" else "Operator account",
                 onSetThemePreference = viewModel::setThemePreference,
                 onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
                 onSetFailureAlertsEnabled = viewModel::setFailureAlertsEnabled,
                 onSwitchWorkspace = viewModel::switchWorkspace,
                 onCreateWorkspace = viewModel::createWorkspace,
-                onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) },
+                onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) { launchSingleTop = true } },
                 onSignOut = onSignOut,
                 onDeleteCloudData = viewModel::deleteAllWorkspaceData,
                 onBack = { navController.popBackStack() },
@@ -414,9 +434,10 @@ private fun AuthenticatedAutomationShell(
                 },
                 onRunTestPreview = {
                   viewModel.runCurrentWorkflowTestPreview { execId ->
-                    navController.navigate(LwflowRoutes.executionDetail(execId))
+                    navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
                   }
                 },
+                onMoveNode = viewModel::updateEditorNodePosition,
               )
             }
 
@@ -424,9 +445,10 @@ private fun AuthenticatedAutomationShell(
               McpHubScreen(
                 dashboardState = dashboardState,
                 isSyncingMcp = isSyncingMcp,
+                syncingServerId = syncingMcpServerId,
                 onBack = { navController.popBackStack() },
-                onSaveAndSyncMcp = { wsId, existingId, name, url, transport, authMode, reqApproval, token ->
-                  viewModel.saveAndSyncMcpServer(wsId, existingId, name, url, transport, authMode, reqApproval, token)
+                onSaveAndSyncMcp = { wsId, existingId, name, url, transport, authMode, reqApproval, token, onDone ->
+                  viewModel.saveAndSyncMcpServer(wsId, existingId, name, url, transport, authMode, reqApproval, token, onDone)
                 },
                 onDeleteMcpServer = viewModel::deleteMcpServer,
               )
@@ -435,7 +457,8 @@ private fun AuthenticatedAutomationShell(
             composable(LwflowRoutes.CUSTOM_INTEGRATIONS) {
               CustomIntegrationsScreen(
                 dashboardState = dashboardState,
-                httpTestState = httpTestState,
+                httpTestState = customHttpTestState,
+                isSavingConnector = isSavingCustomConnector,
                 onBack = { navController.popBackStack() },
                 onRunHttpTest = viewModel::executeCustomHttpTest,
                 onSaveCustomIntegration = viewModel::saveCustomIntegration,
@@ -465,7 +488,10 @@ private fun AuthenticatedAutomationShell(
                   val wf = (dashboardState as? UiState.Success)?.data?.workflows?.firstOrNull { it.workflowId == wfId }
                   if (wf != null) {
                     viewModel.openExistingWorkflowEditor(wf)
-                    navController.navigate(LwflowRoutes.WORKFLOW_EDITOR)
+                    navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) {
+                      popUpTo(LwflowRoutes.WORKFLOW_EDITOR) { inclusive = true }
+                      launchSingleTop = true
+                    }
                   }
                 },
                 onCopied = { viewModel.showMessage("Copied execution log") },

@@ -134,8 +134,8 @@ fun OfflineStatusBanner(
   if (isOnline && isCloudBacked) return
   val text =
     when {
-      !isCloudBacked && !isOnline -> "Offline Sandbox Mode • No network or Firebase cloud config active."
-      !isCloudBacked -> "Local Sandbox Mode • Direct HTTPS/MCP tests active; Firebase config not attached."
+      !isCloudBacked && !isOnline -> "Offline Sandbox Mode • Local workflows active; network offline."
+      !isCloudBacked -> "Local Sandbox Mode • Workflows, HTTPS, MCP & Gemini active locally."
       else -> "Offline • Cached workflows visible; live HTTP/AI calls require connectivity."
     }
   Surface(

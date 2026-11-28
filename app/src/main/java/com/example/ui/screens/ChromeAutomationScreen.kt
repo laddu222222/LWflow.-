@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
@@ -29,6 +31,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,11 +57,14 @@ import com.example.ui.components.StatusPill
 import com.example.ui.viewmodel.HttpTestUiState
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
+import org.json.JSONObject
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChromeAutomationScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   httpTestState: HttpTestUiState,
+  isSavingRelay: Boolean = false,
   onRunHttpTest: (
     url: String,
     method: String,
@@ -81,6 +87,7 @@ fun ChromeAutomationScreen(
     secretToken: String,
     onSaved: () -> Unit,
   ) -> Unit,
+  onDeleteRelayConnector: (String) -> Unit = {},
   onCopied: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -92,14 +99,12 @@ fun ChromeAutomationScreen(
 
   val relayPayload =
     remember(selectedAction, targetUrl) {
-      """
-      {
-        "source": "lwflow_chrome_relay",
-        "action": "$selectedAction",
-        "targetUrl": "$targetUrl",
-        "captureMetadata": true
-      }
-      """.trimIndent()
+      JSONObject()
+        .put("source", "lwflow_chrome_relay")
+        .put("action", selectedAction)
+        .put("targetUrl", targetUrl.trim())
+        .put("captureMetadata", true)
+        .toString(2)
     }
 
   Column(modifier = modifier.fillMaxSize()) {
@@ -183,8 +188,8 @@ fun ChromeAutomationScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("chrome_target_url_input"),
                   )
-                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("extract_dom", "capture_screenshot", "fill_form", "run_macro").forEach { action ->
+                  LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("extract_dom", "capture_screenshot", "fill_form", "run_macro")) { action ->
                       FilterChip(
                         selected = selectedAction == action,
                         onClick = { selectedAction = action },
@@ -244,12 +249,16 @@ fun ChromeAutomationScreen(
                           bearerToken,
                         ) { bearerToken = "" }
                       },
-                      enabled = relayName.isNotBlank() && relayUrl.isNotBlank(),
+                      enabled = !isSavingRelay && relayName.isNotBlank() && relayUrl.isNotBlank(),
                       modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("chrome_save_relay_button"),
                     ) {
-                      Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                      if (isSavingRelay) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                      } else {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                      }
                       Spacer(Modifier.width(6.dp))
-                      Text("Save Relay")
+                      Text(if (isSavingRelay) "Saving..." else "Save Relay")
                     }
                   }
                 }
@@ -303,21 +312,30 @@ fun ChromeAutomationScreen(
             } else {
               items(chromeRelays, key = { it.customId }) { item ->
                 Card(
+                  onClick = {
+                    relayName = item.name
+                    relayUrl = item.baseUrl
+                  },
                   modifier = Modifier.fillMaxWidth(),
                   border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
-                  Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                      StatusPill(label = item.httpMethod, tone = PillTone.PRIMARY)
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        StatusPill(label = item.httpMethod, tone = PillTone.PRIMARY)
+                      }
+                      Text(item.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                      if (item.description.isNotBlank()) {
+                        Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      }
                     }
-                    Text(item.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    if (item.description.isNotBlank()) {
-                      Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    IconButton(onClick = { onDeleteRelayConnector(item.customId) }) {
+                      Icon(Icons.Default.DeleteOutline, contentDescription = "Delete relay")
                     }
                   }
                 }

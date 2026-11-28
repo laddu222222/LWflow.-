@@ -3,7 +3,9 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,23 +16,26 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -56,11 +61,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +103,7 @@ fun WorkflowEditorScreen(
   onSaveDraft: () -> Unit,
   onToggleActivate: () -> Unit,
   onRunTestPreview: () -> Unit,
+  onMoveNode: (nodeId: String, posX: Float, posY: Float) -> Unit = { _, _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   var showAddNodeSheet by remember { mutableStateOf(false) }
@@ -103,6 +113,8 @@ fun WorkflowEditorScreen(
 
   var panOffset by remember { mutableStateOf(Offset.Zero) }
   var zoomScale by remember { mutableFloatStateOf(1f) }
+  var activeDragNodeId by remember { mutableStateOf<String?>(null) }
+  var activeDragDeltaPx by remember { mutableStateOf(Offset.Zero) }
 
   fun attemptBack() {
     if (editorState.isDirty) showDiscardDialog = true else onBack()
@@ -154,7 +166,11 @@ fun WorkflowEditorScreen(
     bottomBar = {
       Surface(tonalElevation = 3.dp, shadowElevation = 4.dp) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+          modifier =
+            Modifier.fillMaxWidth()
+              .navigationBarsPadding()
+              .imePadding()
+              .padding(horizontal = 12.dp, vertical = 10.dp),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -168,7 +184,7 @@ fun WorkflowEditorScreen(
           }
           OutlinedButton(
             onClick = onSaveDraft,
-            enabled = !editorState.isSaving,
+            enabled = !editorState.isSaving && editorState.name.trim().isNotEmpty(),
             modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("editor_save_button"),
           ) {
             Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -200,7 +216,10 @@ fun WorkflowEditorScreen(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+          modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
           FilterChip(
             selected = !canvasMode,
             onClick = { canvasMode = false },
@@ -214,7 +233,11 @@ fun WorkflowEditorScreen(
             leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp)) },
           )
         }
-        TextButton(onClick = onToggleActivate, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+        TextButton(
+          onClick = onToggleActivate,
+          enabled = !editorState.isSaving && !editorState.isTesting && editorState.name.trim().isNotEmpty(),
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        ) {
           Text(if (editorState.status == WorkflowStatus.ACTIVE) "Deactivate" else "Activate")
         }
       }
@@ -244,50 +267,73 @@ fun WorkflowEditorScreen(
       }
 
       if (canvasMode) {
+        val density = LocalDensity.current
+        val cardWidthDp = 180.dp
+        val portOffsetYDp = 36.dp
         Box(
           modifier =
             Modifier.fillMaxSize()
+              .clipToBounds()
               .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                  zoomScale = (zoomScale * zoom).coerceIn(0.6f, 1.8f)
+                  zoomScale = (zoomScale * zoom).coerceIn(0.55f, 1.8f)
                   panOffset += pan
                 }
               },
         ) {
           val lineColor = MaterialTheme.colorScheme.primary
+          val errorLineColor = MaterialTheme.colorScheme.error
           Canvas(modifier = Modifier.fillMaxSize()) {
             val step = 48.dp.toPx() * zoomScale
             if (step > 8f) {
-              var x = (panOffset.x % step)
+              var x = ((panOffset.x % step) + step) % step
               while (x < size.width) {
                 drawLine(lineColor.copy(alpha = 0.08f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
                 x += step
               }
-              var y = (panOffset.y % step)
+              var y = ((panOffset.y % step) + step) % step
               while (y < size.height) {
                 drawLine(lineColor.copy(alpha = 0.08f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
                 y += step
               }
             }
 
+            val cardWidthPx = cardWidthDp.toPx()
+            val portOffsetYPx = portOffsetYDp.toPx()
             val byId = editorState.nodes.associateBy { it.id }
             editorState.connections.forEach { edge ->
               val src = byId[edge.sourceId] ?: return@forEach
               val dst = byId[edge.targetId] ?: return@forEach
-              val p1 = Offset((src.posX + 90f) * zoomScale + panOffset.x, (src.posY + 40f) * zoomScale + panOffset.y)
-              val p2 = Offset(dst.posX * zoomScale + panOffset.x, (dst.posY + 40f) * zoomScale + panOffset.y)
+              val srcDrag = if (src.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
+              val dstDrag = if (dst.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
+              val p1 =
+                Offset(
+                  (src.posX.dp.toPx() + cardWidthPx) * zoomScale + panOffset.x + srcDrag.x,
+                  (src.posY.dp.toPx() + portOffsetYPx) * zoomScale + panOffset.y + srcDrag.y,
+                )
+              val p2 =
+                Offset(
+                  dst.posX.dp.toPx() * zoomScale + panOffset.x + dstDrag.x,
+                  (dst.posY.dp.toPx() + portOffsetYPx) * zoomScale + panOffset.y + dstDrag.y,
+                )
               val midX = (p1.x + p2.x) / 2f
               val path =
                 Path().apply {
                   moveTo(p1.x, p1.y)
                   cubicTo(midX, p1.y, midX, p2.y, p2.x, p2.y)
                 }
-              drawPath(path, color = lineColor, style = Stroke(width = 3f * zoomScale, cap = StrokeCap.Round))
+              val edgeColor = if (edge.branchLabel.equals("error", ignoreCase = true)) errorLineColor else lineColor
+              drawPath(path, color = edgeColor, style = Stroke(width = 3f * zoomScale, cap = StrokeCap.Round))
+              drawCircle(color = edgeColor, radius = 4.5f * zoomScale, center = p1)
+              drawCircle(color = edgeColor, radius = 4.5f * zoomScale, center = p2)
             }
           }
 
           editorState.nodes.forEach { node ->
             val selected = node.id == editorState.selectedNodeId
+            val dragDelta = if (node.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
+            val screenX = with(density) { node.posX.dp.toPx() } * zoomScale + panOffset.x + dragDelta.x
+            val screenY = with(density) { node.posY.dp.toPx() } * zoomScale + panOffset.y + dragDelta.y
             Card(
               onClick = {
                 onSelectNode(node.id)
@@ -295,12 +341,37 @@ fun WorkflowEditorScreen(
               },
               modifier =
                 Modifier.offset {
-                    IntOffset(
-                      (node.posX * zoomScale + panOffset.x).roundToInt(),
-                      (node.posY * zoomScale + panOffset.y).roundToInt(),
-                    )
+                    IntOffset(screenX.roundToInt(), screenY.roundToInt())
                   }
-                  .width(180.dp),
+                  .graphicsLayer {
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                  }
+                  .width(cardWidthDp)
+                  .pointerInput(node.id, zoomScale, node.posX, node.posY) {
+                    detectDragGestures(
+                      onDragStart = {
+                        activeDragNodeId = node.id
+                        activeDragDeltaPx = Offset.Zero
+                      },
+                      onDrag = { change, dragAmount ->
+                        change.consume()
+                        activeDragDeltaPx += dragAmount * zoomScale
+                      },
+                      onDragEnd = {
+                        val deltaDpX = with(density) { (activeDragDeltaPx.x / zoomScale).toDp().value }
+                        val deltaDpY = with(density) { (activeDragDeltaPx.y / zoomScale).toDp().value }
+                        onMoveNode(node.id, node.posX + deltaDpX, node.posY + deltaDpY)
+                        activeDragNodeId = null
+                        activeDragDeltaPx = Offset.Zero
+                      },
+                      onDragCancel = {
+                        activeDragNodeId = null
+                        activeDragDeltaPx = Offset.Zero
+                      },
+                    )
+                  },
               border =
                 BorderStroke(
                   width = if (selected) 2.dp else 1.dp,
@@ -320,8 +391,13 @@ fun WorkflowEditorScreen(
 
           OutlinedButton(
             onClick = {
-              panOffset = Offset.Zero
+              val minX = editorState.nodes.minOfOrNull { it.posX } ?: 80f
+              val minY = editorState.nodes.minOfOrNull { it.posY } ?: 120f
               zoomScale = 1f
+              panOffset =
+                with(density) {
+                  Offset(-(minX - 24f).dp.toPx(), -(minY - 24f).dp.toPx())
+                }
             },
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).defaultMinSize(minHeight = 48.dp),
           ) {
@@ -337,10 +413,13 @@ fun WorkflowEditorScreen(
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           item {
+            val nameEmpty = editorState.name.trim().isEmpty()
             OutlinedTextField(
               value = editorState.name,
               onValueChange = { onUpdateMetadata(it, editorState.description) },
               label = { Text("Workflow Name") },
+              isError = nameEmpty,
+              supportingText = if (nameEmpty) ({ Text("Workflow name is required before saving") }) else null,
               singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("editor_name_input"),
             )
@@ -425,16 +504,19 @@ fun WorkflowEditorScreen(
   }
 
   inspectedNode?.let { current ->
-    NodeInspectorSheet(
-      node = editorState.nodes.firstOrNull { it.id == current.id } ?: current,
-      allNodes = editorState.nodes,
-      connections = editorState.connections,
-      onDismiss = { inspectedNode = null },
-      onSaveNode = onUpdateNode,
-      onDeleteNode = onDeleteNode,
-      onAddConnection = onAddConnection,
-      onRemoveConnection = onRemoveConnection,
-    )
+    val liveNode = editorState.nodes.firstOrNull { it.id == current.id }
+    if (liveNode != null) {
+      NodeInspectorSheet(
+        node = liveNode,
+        allNodes = editorState.nodes,
+        connections = editorState.connections,
+        onDismiss = { inspectedNode = null },
+        onSaveNode = onUpdateNode,
+        onDeleteNode = onDeleteNode,
+        onAddConnection = onAddConnection,
+        onRemoveConnection = onRemoveConnection,
+      )
+    }
   }
 
   if (showDiscardDialog) {

@@ -62,7 +62,13 @@ object WorkflowEngine {
       when (node.type) {
         WorkflowNodeType.ACTION_HTTP -> {
           val url = node.endpointOrExpression.trim()
-          if (url.isNotEmpty() && !url.startsWith("https://") && !url.startsWith("http://localhost") && !url.startsWith("http://10.0.2.2")) {
+          if (
+            url.isNotEmpty() &&
+              !url.startsWith("https://") &&
+              !url.startsWith("http://localhost") &&
+              !url.startsWith("http://127.0.0.1") &&
+              !url.startsWith("http://10.0.2.2")
+          ) {
             issues +=
               WorkflowValidationIssue(
                 node.id,
@@ -151,12 +157,40 @@ object WorkflowEngine {
     return ordered
   }
 
+  private val jsonTokenRegex = Regex("""\{\{\s*\${'$'}json\.([a-zA-Z0-9_-]+)\s*\}\}""")
+
   fun resolveExpressions(template: String, values: Map<String, String>): String {
-    var result = template
-    for ((k, v) in values) {
-      result = result.replace("{{ \$json.$k }}", v).replace("{{\$json.$k}}", v)
+    if (template.isEmpty() || values.isEmpty()) return template
+    return jsonTokenRegex.replace(template) { match ->
+      val key = match.groupValues[1]
+      values[key] ?: match.value
     }
-    return result
+  }
+
+  fun evaluateCondition(expression: String, values: Map<String, String>): Boolean {
+    val resolved = resolveExpressions(expression, values).trim()
+    if (resolved.isEmpty()) return true
+    if (resolved.equals("false", ignoreCase = true) || resolved == "0") return false
+    if (resolved.equals("true", ignoreCase = true)) return true
+    val neqIdx = resolved.indexOf("!=")
+    if (neqIdx > 0) {
+      val lhs = resolved.substring(0, neqIdx).trim().trim('"', '\'')
+      val rhs = resolved.substring(neqIdx + 2).trim().trim('"', '\'')
+      return lhs != rhs
+    }
+    val eqIdx = resolved.indexOf("==")
+    if (eqIdx > 0) {
+      val lhs = resolved.substring(0, eqIdx).trim().trim('"', '\'')
+      val rhs = resolved.substring(eqIdx + 2).trim().trim('"', '\'')
+      return lhs == rhs
+    }
+    val containsIdx = resolved.indexOf("contains", ignoreCase = true)
+    if (containsIdx > 0) {
+      val lhs = resolved.substring(0, containsIdx).trim().trim('"', '\'')
+      val rhs = resolved.substring(containsIdx + "contains".length).trim().trim('"', '\'')
+      return lhs.contains(rhs, ignoreCase = true)
+    }
+    return true
   }
 
   fun computeMetrics(

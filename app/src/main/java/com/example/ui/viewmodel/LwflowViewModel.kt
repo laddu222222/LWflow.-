@@ -128,11 +128,29 @@ class LwflowViewModel(
   private val _editorState = MutableStateFlow(WorkflowEditorState())
   val editorState: StateFlow<WorkflowEditorState> = _editorState.asStateFlow()
 
-  private val _httpTestState = MutableStateFlow(HttpTestUiState())
-  val httpTestState: StateFlow<HttpTestUiState> = _httpTestState.asStateFlow()
+  private val _isCreatingStarter = MutableStateFlow(false)
+  val isCreatingStarter: StateFlow<Boolean> = _isCreatingStarter.asStateFlow()
+
+  private val _chromeHttpTestState = MutableStateFlow(HttpTestUiState())
+  val chromeHttpTestState: StateFlow<HttpTestUiState> = _chromeHttpTestState.asStateFlow()
+
+  private val _customHttpTestState = MutableStateFlow(HttpTestUiState())
+  val customHttpTestState: StateFlow<HttpTestUiState> = _customHttpTestState.asStateFlow()
 
   private val _isSyncingMcp = MutableStateFlow(false)
   val isSyncingMcp: StateFlow<Boolean> = _isSyncingMcp.asStateFlow()
+
+  private val _syncingMcpServerId = MutableStateFlow<String?>(null)
+  val syncingMcpServerId: StateFlow<String?> = _syncingMcpServerId.asStateFlow()
+
+  private val _isConnectingIntegration = MutableStateFlow(false)
+  val isConnectingIntegration: StateFlow<Boolean> = _isConnectingIntegration.asStateFlow()
+
+  private val _isSavingCustomConnector = MutableStateFlow(false)
+  val isSavingCustomConnector: StateFlow<Boolean> = _isSavingCustomConnector.asStateFlow()
+
+  private val _isSavingAiAgent = MutableStateFlow(false)
+  val isSavingAiAgent: StateFlow<Boolean> = _isSavingAiAgent.asStateFlow()
 
   private val _lastMcpDiscovery = MutableStateFlow<McpDiscoveryResult?>(null)
   val lastMcpDiscovery: StateFlow<McpDiscoveryResult?> = _lastMcpDiscovery.asStateFlow()
@@ -461,6 +479,23 @@ class LwflowViewModel(
     }
   }
 
+  fun updateEditorNodePosition(nodeId: String, posX: Float, posY: Float) {
+    _editorState.update { state ->
+      val existing = state.nodes.firstOrNull { it.id == nodeId } ?: return@update state
+      val clampedX = posX.coerceIn(0f, 3000f)
+      val clampedY = posY.coerceIn(0f, 3000f)
+      if (existing.posX == clampedX && existing.posY == clampedY) return@update state
+      val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val nextNodes = state.nodes.map { if (it.id == nodeId) it.copy(posX = clampedX, posY = clampedY) else it }
+      state.copy(
+        nodes = nextNodes,
+        isDirty = true,
+        undoStack = (state.undoStack + prev).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+  }
+
   fun deleteEditorNode(nodeId: String) {
     _editorState.update { state ->
       val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
@@ -524,9 +559,13 @@ class LwflowViewModel(
     _editorState.update { state ->
       val last = state.undoStack.lastOrNull() ?: return@update state
       val current = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val validSelection =
+        state.selectedNodeId?.takeIf { id -> last.nodes.any { it.id == id } }
+          ?: last.nodes.firstOrNull()?.id
       state.copy(
         nodes = last.nodes,
         connections = last.connections,
+        selectedNodeId = validSelection,
         validationResult = WorkflowEngine.validateWorkflow(last.nodes, last.connections),
         isDirty = true,
         undoStack = state.undoStack.dropLast(1),
@@ -539,9 +578,13 @@ class LwflowViewModel(
     _editorState.update { state ->
       val next = state.redoStack.lastOrNull() ?: return@update state
       val current = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val validSelection =
+        state.selectedNodeId?.takeIf { id -> next.nodes.any { it.id == id } }
+          ?: next.nodes.firstOrNull()?.id
       state.copy(
         nodes = next.nodes,
         connections = next.connections,
+        selectedNodeId = validSelection,
         validationResult = WorkflowEngine.validateWorkflow(next.nodes, next.connections),
         isDirty = true,
         undoStack = (state.undoStack + current).takeLast(20),
@@ -562,6 +605,12 @@ class LwflowViewModel(
 
   fun saveCurrentWorkflow(targetStatus: WorkflowStatus? = null, onSaved: (String) -> Unit = {}) {
     val current = _editorState.value
+    if (current.isSaving) return
+    val cleanName = current.name.trim()
+    if (cleanName.isEmpty()) {
+      _snackbarMessage.value = "Workflow name is required before saving"
+      return
+    }
     val statusToSave = targetStatus ?: current.status
     val validation = WorkflowEngine.validateWorkflow(current.nodes, current.connections)
     if (statusToSave == WorkflowStatus.ACTIVE && !validation.passed) {
@@ -576,7 +625,7 @@ class LwflowViewModel(
           userId = currentUserId,
           workspaceId = current.workspaceId,
           existingWorkflowId = current.workflowId,
-          name = current.name,
+          name = cleanName,
           description = current.description,
           status = statusToSave,
           nodes = current.nodes,
@@ -585,14 +634,19 @@ class LwflowViewModel(
         )
       result.fold(
         onSuccess = { wfId ->
-          _editorState.update {
-            it.copy(
+          _editorState.update { latest ->
+            val modifiedDuringSave =
+              latest.nodes != current.nodes ||
+                latest.connections != current.connections ||
+                latest.name.trim() != cleanName ||
+                latest.description != current.description
+            latest.copy(
               workflowId = wfId,
               status = statusToSave,
               version = if (current.workflowId == null) 1 else current.version + 1,
-              isDirty = false,
+              isDirty = modifiedDuringSave,
               isSaving = false,
-              validationResult = validation,
+              validationResult = if (modifiedDuringSave) latest.validationResult else validation,
             )
           }
           _snackbarMessage.value = "Workflow saved (${statusToSave.label})"
@@ -608,6 +662,7 @@ class LwflowViewModel(
 
   fun runCurrentWorkflowTestPreview(onExecutionCreated: (String) -> Unit) {
     val current = _editorState.value
+    if (current.isTesting) return
     val validation = WorkflowEngine.validateWorkflow(current.nodes, current.connections)
     _editorState.update { it.copy(validationResult = validation) }
     if (!validation.passed) {
@@ -656,7 +711,9 @@ class LwflowViewModel(
     connections: List<WorkflowConnection>,
     onCreated: (WorkflowDocument) -> Unit,
   ) {
+    if (_isCreatingStarter.value) return
     viewModelScope.launch {
+      _isCreatingStarter.value = true
       val result =
         repository.saveWorkflow(
           userId = currentUserId,
@@ -668,6 +725,7 @@ class LwflowViewModel(
           nodes = nodes,
           connections = connections,
         )
+      _isCreatingStarter.value = false
       result.fold(
         onSuccess = { wfId ->
           val doc =
@@ -697,6 +755,14 @@ class LwflowViewModel(
     val nextStatus =
       if (workflow.parsedStatus() == WorkflowStatus.ACTIVE) WorkflowStatus.INACTIVE
       else WorkflowStatus.ACTIVE
+    if (nextStatus == WorkflowStatus.ACTIVE) {
+      val validation = WorkflowEngine.validateWorkflow(workflow.parsedNodes(), workflow.parsedConnections())
+      if (!validation.passed) {
+        val count = validation.issues.count { it.isBlocking }
+        _snackbarMessage.value = "Fix $count blocking validation error(s) in Editor before activating"
+        return
+      }
+    }
     viewModelScope.launch {
       val res = repository.updateWorkflowStatus(currentUserId, workflow.workflowId, nextStatus)
       _snackbarMessage.value =
@@ -706,11 +772,21 @@ class LwflowViewModel(
   }
 
   fun archiveWorkflow(workflow: WorkflowDocument) {
+    if (workflow.parsedStatus() == WorkflowStatus.ARCHIVED) return
     viewModelScope.launch {
       val res = repository.updateWorkflowStatus(currentUserId, workflow.workflowId, WorkflowStatus.ARCHIVED)
       _snackbarMessage.value =
         if (res.isSuccess) "Archived '${workflow.name}'"
         else res.exceptionOrNull()?.localizedMessage ?: "Archive failed"
+    }
+  }
+
+  fun restoreWorkflow(workflow: WorkflowDocument) {
+    viewModelScope.launch {
+      val res = repository.updateWorkflowStatus(currentUserId, workflow.workflowId, WorkflowStatus.DRAFT)
+      _snackbarMessage.value =
+        if (res.isSuccess) "Restored '${workflow.name}' to Draft"
+        else res.exceptionOrNull()?.localizedMessage ?: "Restore failed"
     }
   }
 
@@ -753,27 +829,33 @@ class LwflowViewModel(
     rawSecret: String,
     onDone: () -> Unit,
   ) {
+    if (_isConnectingIntegration.value) return
     viewModelScope.launch {
-      val res =
-        repository.connectIntegration(
-          userId = currentUserId,
-          workspaceId = workspaceId,
-          integrationId = integrationId,
-          integrationName = integrationName,
-          authType = authType,
-          accountLabel = accountLabel,
-          scopes = scopes,
-          rawSecret = rawSecret,
+      _isConnectingIntegration.value = true
+      try {
+        val res =
+          repository.connectIntegration(
+            userId = currentUserId,
+            workspaceId = workspaceId,
+            integrationId = integrationId,
+            integrationName = integrationName,
+            authType = authType,
+            accountLabel = accountLabel,
+            scopes = scopes,
+            rawSecret = rawSecret,
+          )
+        res.fold(
+          onSuccess = {
+            _snackbarMessage.value = "$integrationName connected (secret stored in Keystore)"
+            onDone()
+          },
+          onFailure = { err ->
+            _snackbarMessage.value = err.localizedMessage ?: "Failed to connect integration"
+          },
         )
-      res.fold(
-        onSuccess = {
-          _snackbarMessage.value = "$integrationName connected (secret stored in Keystore)"
-          onDone()
-        },
-        onFailure = { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "Failed to connect integration"
-        },
-      )
+      } finally {
+        _isConnectingIntegration.value = false
+      }
     }
   }
 
@@ -799,34 +881,40 @@ class LwflowViewModel(
     rawToken: String,
     onComplete: (McpDiscoveryResult?) -> Unit = {},
   ) {
+    if (_isSyncingMcp.value) return
     viewModelScope.launch {
       _isSyncingMcp.value = true
-      val res =
-        repository.saveAndSyncMcpServer(
-          userId = currentUserId,
-          workspaceId = workspaceId,
-          existingServerId = existingServerId,
-          name = name,
-          endpointUrl = endpointUrl,
-          transport = transport,
-          authMode = authMode,
-          requiresApproval = requiresApproval,
-          rawToken = rawToken,
+      _syncingMcpServerId.value = existingServerId
+      try {
+        val res =
+          repository.saveAndSyncMcpServer(
+            userId = currentUserId,
+            workspaceId = workspaceId,
+            existingServerId = existingServerId,
+            name = name,
+            endpointUrl = endpointUrl,
+            transport = transport,
+            authMode = authMode,
+            requiresApproval = requiresApproval,
+            rawToken = rawToken,
+          )
+        res.fold(
+          onSuccess = { discovery ->
+            _lastMcpDiscovery.value = discovery
+            _snackbarMessage.value =
+              if (discovery.ok) "MCP synced: ${discovery.tools.size} tool(s) discovered"
+              else discovery.errorMessage ?: "MCP discovery returned error"
+            onComplete(discovery)
+          },
+          onFailure = { err ->
+            _snackbarMessage.value = err.localizedMessage ?: "MCP save failed"
+            onComplete(null)
+          },
         )
-      _isSyncingMcp.value = false
-      res.fold(
-        onSuccess = { discovery ->
-          _lastMcpDiscovery.value = discovery
-          _snackbarMessage.value =
-            if (discovery.ok) "MCP synced: ${discovery.tools.size} tool(s) discovered"
-            else discovery.errorMessage ?: "MCP discovery returned error"
-          onComplete(discovery)
-        },
-        onFailure = { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "MCP save failed"
-          onComplete(null)
-        },
-      )
+      } finally {
+        _isSyncingMcp.value = false
+        _syncingMcpServerId.value = null
+      }
     }
   }
 
@@ -839,7 +927,7 @@ class LwflowViewModel(
 
   // ---- Custom Integrations & Live HTTP Test ----
 
-  fun executeCustomHttpTest(
+  fun executeChromeHttpTest(
     url: String,
     method: String,
     headersRaw: String,
@@ -847,8 +935,9 @@ class LwflowViewModel(
     authType: String,
     secretValue: String,
   ) {
+    if (_chromeHttpTestState.value.isRunning) return
     viewModelScope.launch {
-      _httpTestState.value = HttpTestUiState(isRunning = true, preview = _httpTestState.value.preview)
+      _chromeHttpTestState.value = HttpTestUiState(isRunning = true, preview = _chromeHttpTestState.value.preview)
       val preview =
         repository.testCustomHttpRequest(
           url = url,
@@ -858,7 +947,34 @@ class LwflowViewModel(
           authType = authType,
           secretValue = secretValue,
         )
-      _httpTestState.value = HttpTestUiState(isRunning = false, preview = preview)
+      _chromeHttpTestState.value = HttpTestUiState(isRunning = false, preview = preview)
+      _snackbarMessage.value =
+        if (preview.succeeded) "HTTP ${preview.statusCode} in ${preview.durationMs}ms"
+        else preview.errorMessage ?: "HTTP request failed"
+    }
+  }
+
+  fun executeCustomHttpTest(
+    url: String,
+    method: String,
+    headersRaw: String,
+    bodyPayload: String,
+    authType: String,
+    secretValue: String,
+  ) {
+    if (_customHttpTestState.value.isRunning) return
+    viewModelScope.launch {
+      _customHttpTestState.value = HttpTestUiState(isRunning = true, preview = _customHttpTestState.value.preview)
+      val preview =
+        repository.testCustomHttpRequest(
+          url = url,
+          method = method,
+          headersRaw = headersRaw,
+          bodyPayload = bodyPayload,
+          authType = authType,
+          secretValue = secretValue,
+        )
+      _customHttpTestState.value = HttpTestUiState(isRunning = false, preview = preview)
       _snackbarMessage.value =
         if (preview.succeeded) "HTTP ${preview.statusCode} in ${preview.durationMs}ms"
         else preview.errorMessage ?: "HTTP request failed"
@@ -879,31 +995,37 @@ class LwflowViewModel(
     secretToken: String,
     onSaved: () -> Unit,
   ) {
+    if (_isSavingCustomConnector.value) return
     viewModelScope.launch {
-      val res =
-        repository.saveCustomIntegration(
-          userId = currentUserId,
-          workspaceId = workspaceId,
-          name = name,
-          description = description,
-          connectorType = connectorType,
-          baseUrl = baseUrl,
-          httpMethod = httpMethod,
-          authType = authType,
-          headersSummary = headersSummary,
-          samplePayload = samplePayload,
-          published = published,
-          secretToken = secretToken,
+      _isSavingCustomConnector.value = true
+      try {
+        val res =
+          repository.saveCustomIntegration(
+            userId = currentUserId,
+            workspaceId = workspaceId,
+            name = name,
+            description = description,
+            connectorType = connectorType,
+            baseUrl = baseUrl,
+            httpMethod = httpMethod,
+            authType = authType,
+            headersSummary = headersSummary,
+            samplePayload = samplePayload,
+            published = published,
+            secretToken = secretToken,
+          )
+        res.fold(
+          onSuccess = {
+            _snackbarMessage.value = "Custom connector '$name' saved"
+            onSaved()
+          },
+          onFailure = { err ->
+            _snackbarMessage.value = err.localizedMessage ?: "Failed to save custom connector"
+          },
         )
-      res.fold(
-        onSuccess = {
-          _snackbarMessage.value = "Custom connector '$name' saved"
-          onSaved()
-        },
-        onFailure = { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "Failed to save custom connector"
-        },
-      )
+      } finally {
+        _isSavingCustomConnector.value = false
+      }
     }
   }
 
@@ -927,32 +1049,53 @@ class LwflowViewModel(
     temperature: Double,
     onSaved: () -> Unit,
   ) {
+    if (_isSavingAiAgent.value) return
     viewModelScope.launch {
-      val res =
-        repository.saveAiAgent(
-          userId = currentUserId,
-          workspaceId = workspaceId,
-          name = name,
-          provider = provider,
-          modelId = modelId,
-          systemPrompt = systemPrompt,
-          allowedTools = allowedTools,
-          requireApproval = requireApproval,
-          temperature = temperature,
+      _isSavingAiAgent.value = true
+      try {
+        val res =
+          repository.saveAiAgent(
+            userId = currentUserId,
+            workspaceId = workspaceId,
+            name = name,
+            provider = provider,
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            allowedTools = allowedTools,
+            requireApproval = requireApproval,
+            temperature = temperature,
+          )
+        res.fold(
+          onSuccess = {
+            _snackbarMessage.value = "AI Agent '$name' saved"
+            onSaved()
+          },
+          onFailure = { err ->
+            _snackbarMessage.value = err.localizedMessage ?: "Failed to save AI Agent"
+          },
         )
-      res.fold(
-        onSuccess = {
-          _snackbarMessage.value = "AI Agent '$name' saved"
-          onSaved()
-        },
-        onFailure = { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "Failed to save AI Agent"
-        },
-      )
+      } finally {
+        _isSavingAiAgent.value = false
+      }
+    }
+  }
+
+  fun deleteAiAgent(agentId: String) {
+    viewModelScope.launch {
+      val res = repository.deleteAiAgent(currentUserId, agentId)
+      if (res.isSuccess) {
+        if (_aiTestState.value.agentId == agentId) {
+          _aiTestState.value = AiTestUiState()
+        }
+        _snackbarMessage.value = "AI Agent removed"
+      } else {
+        _snackbarMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to remove AI Agent"
+      }
     }
   }
 
   fun runAiAgentTest(workspaceId: String, agent: AiAgentConfig, promptInput: String) {
+    if (_aiTestState.value.isRunning) return
     viewModelScope.launch {
       _aiTestState.value = AiTestUiState(isRunning = true, agentId = agent.agentId)
       val res = repository.runAiAgentAndLog(currentUserId, workspaceId, agent, promptInput)
@@ -983,6 +1126,12 @@ class LwflowViewModel(
     viewModelScope.launch {
       val res = repository.deleteAllWorkspaceCloudData(currentUserId)
       if (res.isSuccess) {
+        _selectedOfflineWorkspaceId.value = "ws_default"
+        _editorState.value = WorkflowEditorState()
+        _aiTestState.value = AiTestUiState()
+        _chromeHttpTestState.value = HttpTestUiState()
+        _customHttpTestState.value = HttpTestUiState()
+        _lastMcpDiscovery.value = null
         _snackbarMessage.value = "All workspace cloud data and local secrets deleted"
         onComplete(true)
       } else {
