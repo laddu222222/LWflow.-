@@ -21,10 +21,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AddBusiness
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -77,7 +78,8 @@ fun WorkspaceProfileScreen(
   onSwitchWorkspace: (String) -> Unit,
   onCreateWorkspace: (name: String, env: String) -> Unit,
   onOpenCredentialsVault: () -> Unit,
-  onSignOut: () -> Unit,
+  onOpenThemeStudio: () -> Unit = {},
+  onResetSession: () -> Unit,
   onDeleteCloudData: (onComplete: (Boolean) -> Unit) -> Unit,
   onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
@@ -255,28 +257,27 @@ fun WorkspaceProfileScreen(
                     Spacer(Modifier.width(6.dp))
                     Text("Open Credentials Vault (${data.connections.size})")
                   }
+                  OutlinedButton(
+                    onClick = onOpenThemeStudio,
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("open_theme_studio_button"),
+                  ) {
+                    Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Theme & Appearance Studio")
+                  }
                 }
               }
             }
 
             item {
               Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                if (data.isCloudBacked) {
-                  OutlinedButton(
-                    onClick = onSignOut,
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("sign_out_button"),
-                  ) {
-                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Sign Out")
-                  }
-                } else {
-                  Button(
-                    onClick = onSignOut,
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("connect_firebase_button"),
-                  ) {
-                    Text("Sign In (Firebase)")
-                  }
+                OutlinedButton(
+                  onClick = onResetSession,
+                  modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("reset_workspace_session_button"),
+                ) {
+                  Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Reset Defaults")
                 }
                 OutlinedButton(
                   onClick = { showDeleteDataDialog = true },

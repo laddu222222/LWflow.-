@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,14 +27,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoAwesomeMosaic
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Webhook
 import androidx.compose.material3.AlertDialog
@@ -69,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.UiState
 import com.example.domain.model.WorkflowExecution
+import com.example.domain.model.WorkflowStatus
 import com.example.domain.model.Workspace
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorStateCard
@@ -80,13 +84,15 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.pillTone
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeDashboardScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   fallbackDisplayName: String,
+  onOpenDrawer: () -> Unit,
   onNewWorkflow: (workspaceId: String) -> Unit,
   onOpenWorkflows: () -> Unit,
+  onOpenTemplates: () -> Unit,
   onOpenIntegrations: () -> Unit,
   onOpenMcpHub: () -> Unit,
   onOpenCustomIntegrations: () -> Unit,
@@ -95,7 +101,6 @@ fun HomeDashboardScreen(
   onSwitchWorkspace: (String) -> Unit,
   onMarkNotificationsRead: () -> Unit,
   onOpenExecutions: () -> Unit = {},
-  onOpenWorkspaceSettings: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var showWorkspacePicker by remember { mutableStateOf(false) }
@@ -105,10 +110,20 @@ fun HomeDashboardScreen(
     val snapshot = (dashboardState as? UiState.Success)?.data
     val unreadCount = snapshot?.notifications?.count { it.unread } ?: 0
 
+    // Note per Master Prompt 5.3: Home header opens drawer via hamburger icon;
+    // do not put a separate Settings gear in Home header since Settings is in drawer.
     TopAppBar(
+      navigationIcon = {
+        IconButton(
+          onClick = onOpenDrawer,
+          modifier = Modifier.testTag("home_drawer_button"),
+        ) {
+          Icon(Icons.Default.Menu, contentDescription = "Open navigation drawer")
+        }
+      },
       title = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-          LwflowBrandMark(size = 34.dp)
+          LwflowBrandMark(size = 32.dp)
           Spacer(Modifier.width(10.dp))
           Column {
             Text(
@@ -156,12 +171,6 @@ fun HomeDashboardScreen(
               Icon(Icons.Default.Notifications, contentDescription = "Workspace alerts")
             }
           }
-          IconButton(
-            onClick = onOpenWorkspaceSettings,
-            modifier = Modifier.testTag("home_workspace_settings_button"),
-          ) {
-            Icon(Icons.Default.Settings, contentDescription = "Workspace and account settings")
-          }
         }
       },
       colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -180,7 +189,9 @@ fun HomeDashboardScreen(
       }
       is UiState.Success -> {
         val data = dashboardState.data
+        val draftCount = data.workflows.count { it.parsedStatus() == WorkflowStatus.DRAFT }
         val recentFailures = data.executions.filter { it.parsedStatus() == ExecutionStatus.FAILED }.take(3)
+        val recentEdited = data.workflows.take(3)
         val recentRuns = data.executions.take(6)
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -213,7 +224,7 @@ fun HomeDashboardScreen(
                   )
                   Spacer(Modifier.height(4.dp))
                   Text(
-                    text = "${data.metrics.activeWorkflows} active workflows ready in ${data.activeWorkspace.name}",
+                    text = "${data.metrics.activeWorkflows} active automations • $draftCount draft(s) in ${data.activeWorkspace.name}",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -226,13 +237,15 @@ fun HomeDashboardScreen(
                     ) {
                       Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                       Spacer(Modifier.width(6.dp))
-                      Text("New Workflow")
+                      Text("Create Workflow")
                     }
                     OutlinedButton(
-                      onClick = onOpenWorkflows,
-                      modifier = Modifier.height(48.dp).testTag("home_view_workflows_button"),
+                      onClick = onOpenAiAgents,
+                      modifier = Modifier.height(48.dp).testTag("home_describe_ai_button"),
                     ) {
-                      Text("View All")
+                      Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Describe with AI")
                     }
                   }
                 }
@@ -251,8 +264,8 @@ fun HomeDashboardScreen(
                     modifier = Modifier.weight(1f),
                   )
                   MetricTile(
-                    label = "Runs Today",
-                    value = data.metrics.executionsToday.toString(),
+                    label = "Drafts / Today",
+                    value = "$draftCount / ${data.metrics.executionsToday}",
                     icon = Icons.Default.PlayArrow,
                     tone = PillTone.VIOLET,
                     modifier = Modifier.weight(1f),
@@ -277,10 +290,10 @@ fun HomeDashboardScreen(
               }
             }
 
-            // Quick Actions Row
+            // Quick Actions (Section 5.2)
             item {
               Text(
-                text = "Automation Modules",
+                text = "Quick Actions & Modules",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -289,11 +302,27 @@ fun HomeDashboardScreen(
               Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                   QuickActionTile(
+                    title = "Browse Templates",
+                    subtitle = "Starter blueprints",
+                    icon = Icons.Default.AutoAwesomeMosaic,
+                    onClick = onOpenTemplates,
+                    modifier = Modifier.weight(1f).testTag("quick_templates"),
+                  )
+                  QuickActionTile(
                     title = "Connect App",
                     subtitle = "${data.metrics.connectedApps} linked",
                     icon = Icons.Default.Extension,
                     onClick = onOpenIntegrations,
                     modifier = Modifier.weight(1f).testTag("quick_connect_app"),
+                  )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                  QuickActionTile(
+                    title = "View Errors",
+                    subtitle = "${data.metrics.failedExecutions} recent issue(s)",
+                    icon = Icons.Default.ErrorOutline,
+                    onClick = onOpenExecutions,
+                    modifier = Modifier.weight(1f).testTag("quick_view_errors"),
                   )
                   QuickActionTile(
                     title = "MCP Servers",
@@ -312,12 +341,80 @@ fun HomeDashboardScreen(
                     modifier = Modifier.weight(1f).testTag("quick_custom_api"),
                   )
                   QuickActionTile(
-                    title = "AI Agents",
-                    subtitle = "${data.aiAgents.size} Gemini agents",
+                    title = "AI & Agents",
+                    subtitle = "${data.aiAgents.size} agent(s)",
                     icon = Icons.Default.AutoAwesome,
                     onClick = onOpenAiAgents,
                     modifier = Modifier.weight(1f).testTag("quick_ai_agents"),
                   )
+                }
+              }
+            }
+
+            // Integrations & Service Status Summary
+            item {
+              Card(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Text("Platform Health & Integrations", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                  FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusPill(
+                      label = if (data.isOnline) "Network: Online" else "Network: Offline",
+                      tone = if (data.isOnline) PillTone.SUCCESS else PillTone.WARNING,
+                    )
+                    StatusPill(
+                      label = "${data.connections.size} App Connections",
+                      tone = PillTone.PRIMARY,
+                    )
+                    StatusPill(
+                      label = "${data.mcpServers.size} MCP Endpoints",
+                      tone = PillTone.VIOLET,
+                    )
+                    StatusPill(
+                      label = "${data.aiAgents.size} AI Agents",
+                      tone = PillTone.NEUTRAL,
+                    )
+                  }
+                }
+              }
+            }
+
+            if (recentEdited.isNotEmpty()) {
+              item {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = "Recently Edited Workflows",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                  TextButton(onClick = onOpenWorkflows) {
+                    Text("All (${data.workflows.size})")
+                  }
+                }
+              }
+              items(recentEdited, key = { "recent_${it.workflowId}" }) { wf ->
+                Card(
+                  onClick = onOpenWorkflows,
+                  modifier = Modifier.fillMaxWidth(),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(wf.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      Text("${wf.nodeCount} step(s) • v${wf.version}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    StatusPill(label = wf.parsedStatus().label, tone = wf.parsedStatus().pillTone())
+                  }
                 }
               }
             }
@@ -334,7 +431,7 @@ fun HomeDashboardScreen(
                       Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                       Spacer(Modifier.width(8.dp))
                       Text(
-                        text = "Recent Failures (${recentFailures.size})",
+                        text = "Attention Needed (${recentFailures.size})",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onErrorContainer,
@@ -368,7 +465,7 @@ fun HomeDashboardScreen(
                           }
                           Spacer(Modifier.width(8.dp))
                           Text(
-                            text = "Inspect",
+                            text = "Fix / Inspect",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
@@ -395,7 +492,7 @@ fun HomeDashboardScreen(
                 EmptyStateCard(
                   icon = Icons.Default.PlayArrow,
                   title = "No workflow runs yet",
-                  message = "Build a workflow and run a Test Preview, or test an AI Agent to inspect execution traces here.",
+                  message = "Describe an automation with AI or build a visual graph and run Test Preview to see traces here.",
                   actionLabel = "Create First Workflow",
                   onAction = { onNewWorkflow(data.activeWorkspace.workspaceId) },
                 )

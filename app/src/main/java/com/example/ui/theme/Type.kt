@@ -7,6 +7,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.local.AppFontChoice
 
 val DisplayFontFamily = FontFamily(
   Font(R.font.space_grotesk, FontWeight.Normal),
@@ -27,11 +28,25 @@ val MonoFontFamily = FontFamily(
   Font(R.font.jetbrains_mono, FontWeight.Medium),
 )
 
-val Typography =
-  Typography(
+fun buildLwflowTypography(fontChoice: AppFontChoice = AppFontChoice.PLUS_JAKARTA_SANS): Typography {
+  val primaryBody =
+    when (fontChoice) {
+      AppFontChoice.PLUS_JAKARTA_SANS -> BodyFontFamily
+      AppFontChoice.SPACE_GROTESK -> DisplayFontFamily
+      AppFontChoice.JETBRAINS_MONO -> MonoFontFamily
+      AppFontChoice.SYSTEM_DEFAULT -> FontFamily.SansSerif
+    }
+  val displayFamily =
+    when (fontChoice) {
+      AppFontChoice.PLUS_JAKARTA_SANS -> DisplayFontFamily
+      AppFontChoice.SPACE_GROTESK -> DisplayFontFamily
+      AppFontChoice.JETBRAINS_MONO -> MonoFontFamily
+      AppFontChoice.SYSTEM_DEFAULT -> FontFamily.SansSerif
+    }
+  return Typography(
     displaySmall =
       TextStyle(
-        fontFamily = DisplayFontFamily,
+        fontFamily = displayFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 32.sp,
         lineHeight = 38.sp,
@@ -39,7 +54,7 @@ val Typography =
       ),
     headlineMedium =
       TextStyle(
-        fontFamily = DisplayFontFamily,
+        fontFamily = displayFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
@@ -47,7 +62,7 @@ val Typography =
       ),
     headlineSmall =
       TextStyle(
-        fontFamily = DisplayFontFamily,
+        fontFamily = displayFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
@@ -55,49 +70,49 @@ val Typography =
       ),
     titleLarge =
       TextStyle(
-        fontFamily = DisplayFontFamily,
+        fontFamily = displayFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 19.sp,
         lineHeight = 26.sp,
       ),
     titleMedium =
       TextStyle(
-        fontFamily = BodyFontFamily,
+        fontFamily = primaryBody,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
       ),
     titleSmall =
       TextStyle(
-        fontFamily = BodyFontFamily,
+        fontFamily = primaryBody,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
       ),
     bodyLarge =
       TextStyle(
-        fontFamily = BodyFontFamily,
+        fontFamily = primaryBody,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
         lineHeight = 25.sp,
       ),
     bodyMedium =
       TextStyle(
-        fontFamily = BodyFontFamily,
+        fontFamily = primaryBody,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 21.sp,
       ),
     bodySmall =
       TextStyle(
-        fontFamily = BodyFontFamily,
+        fontFamily = primaryBody,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 18.sp,
       ),
     labelLarge =
       TextStyle(
-        fontFamily = BodyFontFamily,
+        fontFamily = primaryBody,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
@@ -119,3 +134,6 @@ val Typography =
         letterSpacing = 0.4.sp,
       ),
   )
+}
+
+val Typography = buildLwflowTypography()

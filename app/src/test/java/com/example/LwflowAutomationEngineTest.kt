@@ -134,4 +134,53 @@ class LwflowAutomationEngineTest {
     assertFalse(redacted.contains("abc123456"))
     assertTrue(redacted.contains("[REDACTED]"))
   }
+
+  @Test
+  fun aiWorkflowGenerator_enhancesPromptWithStructuredSpecification() {
+    val prompt = "Whenever a new email arrives, summarize it using AI and send the summary to Telegram."
+    val result = com.example.domain.engine.AiWorkflowGenerator.enhancePrompt(prompt)
+    assertTrue(result.structuredPrompt.contains("Gmail", ignoreCase = true))
+    assertTrue(result.structuredPrompt.contains("Telegram", ignoreCase = true))
+    assertTrue(result.structuredPrompt.contains("summary", ignoreCase = true))
+    assertTrue(result.assumptions.isNotEmpty())
+    assertEquals(prompt, result.originalPrompt)
+  }
+
+  @Test
+  fun aiWorkflowGenerator_generatesValidEndToEndProposal() {
+    val prompt = "Whenever a new email arrives, summarize it using AI and send the summary to Telegram."
+    val proposal =
+      com.example.domain.engine.AiWorkflowGenerator.generateWorkflowProposal(
+        prompt = prompt,
+        modelUsed = "Gemini 3.8 Flash",
+        connectedAccounts = emptyList(),
+      )
+    assertEquals("Gmail to Telegram AI Summarizer", proposal.title)
+    assertEquals(4, proposal.nodes.size)
+    assertEquals(3, proposal.connections.size)
+    assertTrue(proposal.requiredAppIds.contains("gmail"))
+    assertTrue(proposal.requiredAppIds.contains("telegram"))
+    assertTrue(proposal.validation.passed)
+  }
+
+  @Test
+  fun navigationDrawer_hasExact24UniqueItemsWithoutPrimaryTabDuplicates() {
+    val tree = com.example.ui.components.getExactDrawerMenuTree()
+    assertEquals(24, tree.size)
+    assertEquals(24, tree.map { it.id }.distinct().size)
+    val primaryRoutes = com.example.ui.primaryTabs.map { it.route }.toSet()
+    fun collectRoutes(items: List<com.example.ui.components.DrawerMenuItem>): List<String> =
+      items.flatMap { listOfNotNull(it.route) + collectRoutes(it.children) }
+    val drawerRoutes = collectRoutes(tree).toSet()
+    assertTrue(primaryRoutes.intersect(drawerRoutes).isEmpty())
+  }
+
+  @Test
+  fun themeCatalog_contains50UniqueNamedPresets() {
+    val presets = com.example.ui.theme.LwflowThemeCatalog.presets
+    assertEquals(50, presets.size)
+    assertEquals(50, presets.map { it.id }.distinct().size)
+    assertEquals("Signature LWflow", com.example.ui.theme.LwflowThemeCatalog.findById("unknown_id").name)
+  }
 }
+

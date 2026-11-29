@@ -1,13 +1,20 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppFontChoice
 import com.example.data.local.ConnectivityObserver
 import com.example.data.local.LwflowLocalDao
 import com.example.data.local.RecentSearchEntity
 import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.AutomationRepository
 import com.example.data.remote.McpDiscoveryResult
+import com.example.domain.engine.AiConversationMessage
+import com.example.domain.engine.AiErrorDiagnosis
+import com.example.domain.engine.AiWorkflowGenerator
+import com.example.domain.engine.EnhancedPromptResult
+import com.example.domain.engine.GeneratedWorkflowProposal
 import com.example.domain.engine.WorkflowEngine
 import com.example.domain.model.AiAgentConfig
 import com.example.domain.model.AiProviderType
@@ -19,6 +26,8 @@ import com.example.domain.model.McpServerConnection
 import com.example.domain.model.ThemePreference
 import com.example.domain.model.UiState
 import com.example.domain.model.UserProfile
+import org.json.JSONArray
+import org.json.JSONObject
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowDocument
 import com.example.domain.model.WorkflowExecution
@@ -112,6 +121,7 @@ private data class WorkspaceSecondaryStreams(
 )
 
 class LwflowViewModel(
+  private val appContext: Context,
   private val repository: AutomationRepository,
   private val localDao: LwflowLocalDao,
   private val preferences: UserPreferencesDataStore,
@@ -158,6 +168,32 @@ class LwflowViewModel(
   private val _aiTestState = MutableStateFlow(AiTestUiState())
   val aiTestState: StateFlow<AiTestUiState> = _aiTestState.asStateFlow()
 
+  private val _aiConversation =
+    MutableStateFlow<List<AiConversationMessage>>(
+      listOf(
+        AiConversationMessage(
+          isUser = false,
+          text = "Welcome to LWflow AI Workflow Creator. Describe any task, trigger, or app integration in everyday language, and I will generate a complete, validated visual automation for your workspace.",
+        )
+      )
+    )
+  val aiConversation: StateFlow<List<AiConversationMessage>> = _aiConversation.asStateFlow()
+
+  private val _enhancedPrompt = MutableStateFlow<EnhancedPromptResult?>(null)
+  val enhancedPrompt: StateFlow<EnhancedPromptResult?> = _enhancedPrompt.asStateFlow()
+
+  private val _isGeneratingWorkflow = MutableStateFlow(false)
+  val isGeneratingWorkflow: StateFlow<Boolean> = _isGeneratingWorkflow.asStateFlow()
+
+  private val _isEnhancingPrompt = MutableStateFlow(false)
+  val isEnhancingPrompt: StateFlow<Boolean> = _isEnhancingPrompt.asStateFlow()
+
+  private val _aiErrorDiagnosis = MutableStateFlow<AiErrorDiagnosis?>(null)
+  val aiErrorDiagnosis: StateFlow<AiErrorDiagnosis?> = _aiErrorDiagnosis.asStateFlow()
+
+  private val _isDiagnosingError = MutableStateFlow(false)
+  val isDiagnosingError: StateFlow<Boolean> = _isDiagnosingError.asStateFlow()
+
   val recentSearches: StateFlow<List<String>> =
     localDao.observeRecentSearches()
       .map { rows -> rows.map { it.query } }
@@ -169,6 +205,69 @@ class LwflowViewModel(
       SharingStarted.WhileSubscribed(5000L),
       ThemePreference.SYSTEM,
     )
+
+  val themePresetId: StateFlow<String> =
+    preferences.themePresetId.stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000L),
+      "signature_lwflow",
+    )
+
+  val fontChoice: StateFlow<AppFontChoice> =
+    preferences.fontChoice.stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000L),
+      AppFontChoice.PLUS_JAKARTA_SANS,
+    )
+
+  val cornerRadiusDp: StateFlow<Int> =
+    preferences.cornerRadiusDp.stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000L),
+      14,
+    )
+
+  val favoriteWorkflowIds: StateFlow<Set<String>> =
+    preferences.favoriteWorkflowIds.stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000L),
+      emptySet(),
+    )
+
+  val activeEnvironment: StateFlow<String> =
+    preferences.activeEnvironment.stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000L),
+      "sandbox",
+    )
+
+  val workflowFolders: StateFlow<Map<String, String>> =
+    preferences.workflowFoldersRaw
+      .map { raw ->
+        try {
+          val obj = JSONObject(raw)
+          buildMap {
+            obj.keys().forEach { k -> put(k, obj.optString(k)) }
+          }
+        } catch (_: Exception) {
+          emptyMap()
+        }
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+  val envVariables: StateFlow<Map<String, String>> =
+    preferences.envVariablesRaw
+      .map { raw ->
+        try {
+          val obj = JSONObject(raw)
+          buildMap {
+            obj.keys().forEach { k -> put(k, obj.optString(k)) }
+          }
+        } catch (_: Exception) {
+          emptyMap()
+        }
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
   val notificationsEnabled: StateFlow<Boolean> =
     preferences.notificationsEnabled.stateIn(
@@ -307,6 +406,72 @@ class LwflowViewModel(
 
   fun setThemePreference(preference: ThemePreference) {
     viewModelScope.launch { preferences.setThemePreference(preference) }
+  }
+
+  fun setThemePresetId(presetId: String) {
+    viewModelScope.launch { preferences.setThemePresetId(presetId) }
+  }
+
+  fun setFontChoice(choice: AppFontChoice) {
+    viewModelScope.launch { preferences.setFontChoice(choice) }
+  }
+
+  fun setCornerRadiusDp(dp: Int) {
+    viewModelScope.launch { preferences.setCornerRadiusDp(dp) }
+  }
+
+  fun resetThemeDefaults() {
+    viewModelScope.launch {
+      preferences.resetThemeDefaults()
+      _snackbarMessage.value = "Theme restored to Signature LWflow default"
+    }
+  }
+
+  fun toggleFavoriteWorkflow(workflowId: String) {
+    viewModelScope.launch { preferences.toggleFavoriteWorkflow(workflowId) }
+  }
+
+  fun assignWorkflowFolder(workflowId: String, folderName: String) {
+    viewModelScope.launch {
+      val current = workflowFolders.value.toMutableMap()
+      if (folderName.isBlank()) current.remove(workflowId) else current[workflowId] = folderName.trim()
+      val json = JSONObject()
+      current.forEach { (k, v) -> json.put(k, v) }
+      preferences.saveWorkflowFoldersRaw(json.toString())
+      _snackbarMessage.value =
+        if (folderName.isBlank()) "Removed folder assignment"
+        else "Moved workflow to '${folderName.trim()}'"
+    }
+  }
+
+  fun setActiveEnvironment(env: String) {
+    viewModelScope.launch {
+      preferences.setActiveEnvironment(env)
+      _snackbarMessage.value = "Environment switched to ${env.uppercase()}"
+    }
+  }
+
+  fun upsertEnvVariable(key: String, value: String) {
+    val cleanKey = key.trim()
+    if (cleanKey.isBlank()) return
+    viewModelScope.launch {
+      val current = envVariables.value.toMutableMap()
+      current[cleanKey] = value
+      val json = JSONObject()
+      current.forEach { (k, v) -> json.put(k, v) }
+      preferences.saveEnvVariablesRaw(json.toString())
+      _snackbarMessage.value = "Saved variable $cleanKey"
+    }
+  }
+
+  fun removeEnvVariable(key: String) {
+    viewModelScope.launch {
+      val current = envVariables.value.toMutableMap()
+      current.remove(key)
+      val json = JSONObject()
+      current.forEach { (k, v) -> json.put(k, v) }
+      preferences.saveEnvVariablesRaw(json.toString())
+    }
   }
 
   fun setNotificationsEnabled(enabled: Boolean) {
@@ -1140,4 +1305,299 @@ class LwflowViewModel(
       }
     }
   }
+
+  fun enhancePrompt(input: String, modelChoice: String = "gemini-3.8-flash") {
+    val clean = input.trim()
+    if (clean.isBlank()) {
+      _snackbarMessage.value = "Enter a prompt draft before enhancing"
+      return
+    }
+    if (_isEnhancingPrompt.value) return
+    _isEnhancingPrompt.value = true
+    viewModelScope.launch {
+      try {
+        val enhanced = AiWorkflowGenerator.enhancePromptWithAi(appContext, clean, modelChoice)
+        _enhancedPrompt.value = enhanced
+        _snackbarMessage.value = enhanced.sourceNote
+      } finally {
+        _isEnhancingPrompt.value = false
+      }
+    }
+  }
+
+  fun clearEnhancedPrompt() {
+    _enhancedPrompt.value = null
+  }
+
+  fun submitNaturalLanguagePrompt(
+    prompt: String,
+    model: String,
+    attachments: List<String> = emptyList(),
+    onProposed: (GeneratedWorkflowProposal) -> Unit = {},
+  ) {
+    val clean = prompt.trim()
+    if (clean.isBlank() || _isGeneratingWorkflow.value) return
+    val userMsg = AiConversationMessage(isUser = true, text = clean, attachments = attachments)
+    _aiConversation.update { it + userMsg }
+    _isGeneratingWorkflow.value = true
+
+    viewModelScope.launch {
+      try {
+        val snapshot = (dashboardState.value as? UiState.Success)?.data
+        val connections = snapshot?.connections.orEmpty()
+        val proposal =
+          AiWorkflowGenerator.generateWorkflowProposalWithAi(
+            context = appContext,
+            prompt = clean,
+            modelChoice = model,
+            connectedAccounts = connections,
+            attachments = attachments,
+          )
+        val summaryText =
+          buildString {
+            append("Generated '${proposal.title}' (${proposal.nodes.size} steps • ${proposal.sourceNote}).")
+            if (!proposal.clarificationQuestion.isNullOrBlank()) {
+              append("\nClarification needed: ${proposal.clarificationQuestion}")
+            }
+          }
+        val aiMsg =
+          AiConversationMessage(
+            isUser = false,
+            text = summaryText,
+            proposal = proposal,
+          )
+        _aiConversation.update { it + aiMsg }
+        _snackbarMessage.value = "Draft proposal ready: '${proposal.title}'"
+        onProposed(proposal)
+      } finally {
+        _isGeneratingWorkflow.value = false
+      }
+    }
+  }
+
+  fun saveProposalAsWorkflow(
+    proposal: GeneratedWorkflowProposal,
+    workspaceId: String,
+    activate: Boolean,
+    onSaved: (WorkflowDocument) -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      val statusToSave = if (activate) WorkflowStatus.ACTIVE else WorkflowStatus.DRAFT
+      val result =
+        repository.saveWorkflow(
+          userId = currentUserId,
+          workspaceId = workspaceId,
+          existingWorkflowId = null,
+          name = proposal.title,
+          description = proposal.description,
+          status = statusToSave,
+          nodes = proposal.nodes,
+          connections = proposal.connections,
+          currentVersion = 1,
+        )
+      result.fold(
+        onSuccess = { wfId ->
+          val doc =
+            WorkflowDocument(
+              workflowId = wfId,
+              workspaceId = workspaceId,
+              name = proposal.title,
+              description = proposal.description,
+              status = statusToSave.wireValue,
+              version = 1,
+              nodes = proposal.nodes.map { it.toFirestoreMap() },
+              connections = proposal.connections.map { it.toFirestoreMap() },
+            )
+          _snackbarMessage.value = "Saved '${proposal.title}' as ${statusToSave.label}"
+          onSaved(doc)
+        },
+        onFailure = { err ->
+          _snackbarMessage.value = err.localizedMessage ?: "Failed to save workflow proposal"
+        },
+      )
+    }
+  }
+
+  fun diagnoseExecutionWithAi(executionId: String) {
+    if (_isDiagnosingError.value) return
+    val snapshot = (dashboardState.value as? UiState.Success)?.data ?: return
+    val exec = snapshot.executions.firstOrNull { it.executionId == executionId } ?: return
+    val wf = snapshot.workflows.firstOrNull { it.workflowId == exec.workflowId }
+
+    _isDiagnosingError.value = true
+    viewModelScope.launch {
+      try {
+        val diagnosis = AiWorkflowGenerator.diagnoseExecutionWithAi(appContext, exec, wf)
+        _aiErrorDiagnosis.value = diagnosis
+      } finally {
+        _isDiagnosingError.value = false
+      }
+    }
+  }
+
+  fun clearErrorDiagnosis() {
+    _aiErrorDiagnosis.value = null
+  }
+
+  fun applyAiFixDraft(diagnosis: AiErrorDiagnosis) {
+    val snapshot = (dashboardState.value as? UiState.Success)?.data ?: return
+    val wf = snapshot.workflows.firstOrNull { it.workflowId == diagnosis.workflowId }
+    if (wf == null) {
+      _aiErrorDiagnosis.value = null
+      _snackbarMessage.value = diagnosis.recommendedFix
+      return
+    }
+    viewModelScope.launch {
+      val existingNodes = wf.parsedNodes().toMutableList()
+      val existingEdges = wf.parsedConnections().toMutableList()
+      val hasErrorHandler = existingNodes.any { it.type == WorkflowNodeType.ERROR_HANDLER }
+      if (!hasErrorHandler && existingNodes.isNotEmpty()) {
+        val handlerId = "node_err_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val lastNode = existingNodes.last()
+        val handlerNode =
+          WorkflowNode(
+            id = handlerId,
+            type = WorkflowNodeType.ERROR_HANDLER,
+            label = "AI Guarded Error Handler",
+            configSummary = diagnosis.proposedNodePatchSummary.take(160),
+            posX = lastNode.posX + 200f,
+            posY = lastNode.posY,
+          )
+        existingNodes += handlerNode
+        existingEdges +=
+          WorkflowConnection(
+            id = "edge_err_${UUID.randomUUID().toString().replace("-", "").take(6)}",
+            sourceId = lastNode.id,
+            targetId = handlerId,
+            branchLabel = "error",
+          )
+      }
+      val saveRes =
+        repository.saveWorkflow(
+          userId = currentUserId,
+          workspaceId = wf.workspaceId,
+          existingWorkflowId = wf.workflowId,
+          name = wf.name,
+          description = wf.description.orEmpty(),
+          status = WorkflowStatus.DRAFT,
+          nodes = existingNodes,
+          connections = existingEdges,
+          currentVersion = wf.version,
+        )
+      _aiErrorDiagnosis.value = null
+      _snackbarMessage.value =
+        if (saveRes.isSuccess) "Saved updated draft v${wf.version + 1} with Error Handler guard"
+        else saveRes.exceptionOrNull()?.localizedMessage ?: "Failed applying fix draft"
+    }
+  }
+
+  fun exportWorkflowJson(workflow: WorkflowDocument): String {
+    val root = JSONObject()
+    root.put("name", workflow.name)
+    root.put("description", workflow.description.orEmpty())
+    val nodesArr = JSONArray()
+    workflow.parsedNodes().forEach { node ->
+      nodesArr.put(
+        JSONObject()
+          .put("id", node.id)
+          .put("type", node.type.wireValue)
+          .put("label", node.label)
+          .put("integrationId", node.integrationId)
+          .put("configSummary", node.configSummary)
+          .put("endpointOrExpression", node.endpointOrExpression)
+          .put("payloadTemplate", node.payloadTemplate)
+          .put("posX", node.posX.toDouble())
+          .put("posY", node.posY.toDouble())
+      )
+    }
+    val edgesArr = JSONArray()
+    workflow.parsedConnections().forEach { edge ->
+      edgesArr.put(
+        JSONObject()
+          .put("id", edge.id)
+          .put("sourceId", edge.sourceId)
+          .put("targetId", edge.targetId)
+          .put("branchLabel", edge.branchLabel)
+      )
+    }
+    root.put("nodes", nodesArr)
+    root.put("connections", edgesArr)
+    return root.toString(2)
+  }
+
+  fun importWorkflowFromJson(workspaceId: String, rawJson: String, onImported: (WorkflowDocument) -> Unit = {}) {
+    viewModelScope.launch {
+      try {
+        val obj = JSONObject(rawJson.trim())
+        val name = obj.optString("name").trim().ifBlank { "Imported Workflow" }
+        val desc = obj.optString("description").trim()
+        val nodesArr = obj.optJSONArray("nodes") ?: JSONArray()
+        val edgesArr = obj.optJSONArray("connections") ?: JSONArray()
+        val nodes =
+          buildList {
+            for (i in 0 until nodesArr.length()) {
+              val n = nodesArr.optJSONObject(i) ?: continue
+              add(
+                WorkflowNode(
+                  id = n.optString("id").ifBlank { "node_${i + 1}" },
+                  type = WorkflowNodeType.fromWire(n.optString("type")),
+                  label = n.optString("label").ifBlank { "Step ${i + 1}" },
+                  integrationId = n.optString("integrationId"),
+                  configSummary = n.optString("configSummary"),
+                  endpointOrExpression = n.optString("endpointOrExpression"),
+                  payloadTemplate = n.optString("payloadTemplate").ifBlank { "{}" },
+                  posX = n.optDouble("posX", 80.0).toFloat(),
+                  posY = n.optDouble("posY", 80.0 + i * 140.0).toFloat(),
+                )
+              )
+            }
+          }
+        val edges =
+          buildList {
+            for (i in 0 until edgesArr.length()) {
+              val e = edgesArr.optJSONObject(i) ?: continue
+              add(
+                WorkflowConnection(
+                  id = e.optString("id").ifBlank { "edge_${i + 1}" },
+                  sourceId = e.optString("sourceId"),
+                  targetId = e.optString("targetId"),
+                  branchLabel = e.optString("branchLabel").ifBlank { "main" },
+                )
+              )
+            }
+          }
+        val res =
+          repository.saveWorkflow(
+            userId = currentUserId,
+            workspaceId = workspaceId,
+            existingWorkflowId = null,
+            name = name,
+            description = desc,
+            status = WorkflowStatus.DRAFT,
+            nodes = nodes,
+            connections = edges,
+          )
+        res.fold(
+          onSuccess = { wfId ->
+            _snackbarMessage.value = "Imported '$name' as Draft"
+            onImported(
+              WorkflowDocument(
+                workflowId = wfId,
+                workspaceId = workspaceId,
+                name = name,
+                description = desc,
+                status = WorkflowStatus.DRAFT.wireValue,
+                nodes = nodes.map { it.toFirestoreMap() },
+                connections = edges.map { it.toFirestoreMap() },
+              )
+            )
+          },
+          onFailure = { err -> _snackbarMessage.value = err.localizedMessage ?: "Import failed" },
+        )
+      } catch (e: Exception) {
+        _snackbarMessage.value = "Invalid workflow JSON: ${e.localizedMessage ?: "parse error"}"
+      }
+    }
+  }
 }
+

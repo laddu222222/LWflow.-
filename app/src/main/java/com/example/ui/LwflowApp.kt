@@ -35,8 +35,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -62,9 +64,9 @@ import androidx.navigation.navArgument
 import com.example.auth.domain.model.AuthSession
 import com.example.auth.domain.model.AuthUser
 import com.example.auth.domain.model.AuthUiState
-import com.example.auth.navigation.AuthNavigation
 import com.example.auth.presentation.AuthContainer
 import com.example.auth.presentation.AuthViewModel
+import com.example.data.local.AppFontChoice
 import com.example.data.local.ConnectivityObserver
 import com.example.data.local.LwflowDatabase
 import com.example.data.local.UserPreferencesDataStore
@@ -73,15 +75,19 @@ import com.example.data.remote.safeFirebaseAuth
 import com.example.domain.model.ThemePreference
 import com.example.domain.model.UiState
 import com.example.domain.model.WorkflowStatus
-import com.example.ui.screens.AiAgentsScreen
+import com.example.ui.screens.AiWorkflowCreatorScreen
 import com.example.ui.screens.ChromeAutomationScreen
 import com.example.ui.screens.CredentialsVaultScreen
 import com.example.ui.screens.CustomIntegrationsScreen
+import com.example.ui.screens.DeveloperToolsScreen
 import com.example.ui.screens.ExecutionDetailScreen
 import com.example.ui.screens.ExecutionsScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.IntegrationsHubScreen
 import com.example.ui.screens.McpHubScreen
+import com.example.ui.screens.SupportAndInfoScreen
+import com.example.ui.screens.TeamAndGovernanceScreen
+import com.example.ui.screens.ThemeStudioScreen
 import com.example.ui.screens.WorkflowEditorScreen
 import com.example.ui.screens.WorkflowsScreen
 import com.example.ui.screens.WorkspaceProfileScreen
@@ -100,6 +106,10 @@ object LwflowRoutes {
   const val MCP_HUB = "mcp_hub"
   const val CUSTOM_INTEGRATIONS = "custom_integrations"
   const val CREDENTIALS = "credentials"
+  const val TEAM_GOVERNANCE = "team_governance"
+  const val DEVELOPER_TOOLS = "developer_tools"
+  const val THEME_STUDIO = "theme_studio"
+  const val SUPPORT_INFO = "support_info"
   const val EXECUTION_DETAIL = "execution/{executionId}"
 
   fun executionDetail(executionId: String) = "execution/$executionId"
@@ -130,6 +140,13 @@ fun LwflowAppRoot() {
   val prefs = remember(context) { UserPreferencesDataStore(context.applicationContext) }
   val themePref by
     prefs.themePreference.collectAsStateWithLifecycle(initialValue = ThemePreference.SYSTEM)
+  val themePresetId by
+    prefs.themePresetId.collectAsStateWithLifecycle(initialValue = "signature_lwflow")
+  val fontChoice by
+    prefs.fontChoice.collectAsStateWithLifecycle(initialValue = AppFontChoice.PLUS_JAKARTA_SANS)
+  val cornerRadiusDp by
+    prefs.cornerRadiusDp.collectAsStateWithLifecycle(initialValue = 14)
+
   val isDark =
     when (themePref) {
       ThemePreference.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
@@ -138,7 +155,6 @@ fun LwflowAppRoot() {
     }
 
   val authViewModel: AuthViewModel = viewModel(factory = AuthContainer.viewModelFactory())
-  val authState by authViewModel.authState.collectAsStateWithLifecycle()
 
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner) {
@@ -167,11 +183,15 @@ fun LwflowAppRoot() {
     )
   }
 
-  LWflowTheme(darkTheme = isDark) {
+  LWflowTheme(
+    darkTheme = isDark,
+    themePresetId = themePresetId,
+    fontChoice = fontChoice,
+    cornerRadiusDp = cornerRadiusDp,
+  ) {
     key(defaultSession.user.uid) {
       AuthenticatedAutomationShell(
         session = defaultSession,
-        onSignOut = {},
       )
     }
   }
@@ -180,7 +200,6 @@ fun LwflowAppRoot() {
 @Composable
 private fun AuthenticatedAutomationShell(
   session: AuthSession,
-  onSignOut: () -> Unit,
 ) {
   val context = LocalContext.current
   val firebaseUser = remember(context, session.user.uid) {
@@ -197,6 +216,7 @@ private fun AuthenticatedAutomationShell(
             val app = checkNotNull(this[APPLICATION_KEY])
             val dao = LwflowDatabase.getInstance(app).localDao()
             LwflowViewModel(
+              appContext = app,
               repository = AutomationRepository(app, dao),
               localDao = dao,
               preferences = UserPreferencesDataStore(app),
@@ -219,10 +239,24 @@ private fun AuthenticatedAutomationShell(
   val isSavingCustomConnector by viewModel.isSavingCustomConnector.collectAsStateWithLifecycle()
   val isSavingAiAgent by viewModel.isSavingAiAgent.collectAsStateWithLifecycle()
   val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
+  val aiConversation by viewModel.aiConversation.collectAsStateWithLifecycle()
+  val enhancedPrompt by viewModel.enhancedPrompt.collectAsStateWithLifecycle()
+  val isGeneratingWorkflow by viewModel.isGeneratingWorkflow.collectAsStateWithLifecycle()
+  val isEnhancingPrompt by viewModel.isEnhancingPrompt.collectAsStateWithLifecycle()
+  val aiErrorDiagnosis by viewModel.aiErrorDiagnosis.collectAsStateWithLifecycle()
+  val isDiagnosingError by viewModel.isDiagnosingError.collectAsStateWithLifecycle()
   val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
+  val themePresetId by viewModel.themePresetId.collectAsStateWithLifecycle()
+  val fontChoice by viewModel.fontChoice.collectAsStateWithLifecycle()
+  val cornerRadiusDp by viewModel.cornerRadiusDp.collectAsStateWithLifecycle()
+  val favoriteWorkflowIds by viewModel.favoriteWorkflowIds.collectAsStateWithLifecycle()
+  val activeEnvironment by viewModel.activeEnvironment.collectAsStateWithLifecycle()
+  val workflowFolders by viewModel.workflowFolders.collectAsStateWithLifecycle()
+  val envVariables by viewModel.envVariables.collectAsStateWithLifecycle()
   val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
   val failureAlertsEnabled by viewModel.failureAlertsEnabled.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+  var openTemplatesRequested by remember { mutableStateOf(false) }
 
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(snackbarMessage) {
@@ -260,7 +294,11 @@ private fun AuthenticatedAutomationShell(
         navController.navigate(route) { launchSingleTop = true }
       }
     },
-    onSignOut = onSignOut,
+    onResetOrSignOut = {
+      scope.launch { drawerState.close() }
+      viewModel.resetThemeDefaults()
+      navigateTab(LwflowRoutes.HOME)
+    },
   ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
       val useRail = maxWidth >= 840.dp
@@ -326,11 +364,16 @@ private fun AuthenticatedAutomationShell(
               HomeDashboardScreen(
                 dashboardState = dashboardState,
                 fallbackDisplayName = session.user.displayName,
+                onOpenDrawer = { scope.launch { drawerState.open() } },
                 onNewWorkflow = { wsId ->
                   viewModel.openNewWorkflowEditor(wsId)
                   navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
                 },
                 onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                onOpenTemplates = {
+                  openTemplatesRequested = true
+                  navigateTab(LwflowRoutes.WORKFLOWS)
+                },
                 onOpenIntegrations = { navigateTab(LwflowRoutes.INTEGRATIONS) },
                 onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
                 onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
@@ -341,13 +384,16 @@ private fun AuthenticatedAutomationShell(
                 onSwitchWorkspace = viewModel::switchWorkspace,
                 onMarkNotificationsRead = viewModel::markAllNotificationsRead,
                 onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
-                onOpenWorkspaceSettings = { navController.navigate(LwflowRoutes.WORKSPACE) { launchSingleTop = true } },
               )
             }
 
             composable(LwflowRoutes.WORKFLOWS) {
               WorkflowsScreen(
                 dashboardState = dashboardState,
+                favoriteWorkflowIds = favoriteWorkflowIds,
+                workflowFolders = workflowFolders,
+                initialShowTemplates = openTemplatesRequested,
+                onConsumeTemplatesTrigger = { openTemplatesRequested = false },
                 onCreateBlankWorkflow = { wsId ->
                   viewModel.openNewWorkflowEditor(wsId)
                   navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
@@ -363,20 +409,43 @@ private fun AuthenticatedAutomationShell(
                   navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
                 },
                 onToggleStatus = viewModel::toggleWorkflowStatus,
+                onToggleFavorite = viewModel::toggleFavoriteWorkflow,
+                onAssignFolder = viewModel::assignWorkflowFolder,
+                onExportJson = viewModel::exportWorkflowJson,
+                onImportJson = { wsId, raw -> viewModel.importWorkflowFromJson(wsId, raw) },
                 onDuplicate = viewModel::duplicateWorkflow,
                 onArchive = viewModel::archiveWorkflow,
                 onDelete = viewModel::deleteWorkflow,
+                onCopied = { viewModel.showMessage("Copied workflow JSON") },
                 isCreatingStarter = isCreatingStarter,
                 onRestore = viewModel::restoreWorkflow,
               )
             }
 
             composable(LwflowRoutes.AI_AGENTS) {
-              AiAgentsScreen(
+              AiWorkflowCreatorScreen(
                 dashboardState = dashboardState,
+                aiConversation = aiConversation,
+                enhancedPrompt = enhancedPrompt,
+                isGeneratingWorkflow = isGeneratingWorkflow,
+                isEnhancingPrompt = isEnhancingPrompt,
                 aiTestState = aiTestState,
                 isSavingAgent = isSavingAiAgent,
-                onBack = null,
+                onEnhancePrompt = viewModel::enhancePrompt,
+                onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
+                onSubmitPrompt = { prompt, model, attachments ->
+                  viewModel.submitNaturalLanguagePrompt(prompt, model, attachments)
+                },
+                onSaveProposal = { prop, wsId, activate ->
+                  viewModel.saveProposalAsWorkflow(prop, wsId, activate)
+                },
+                onOpenWorkflowInEditor = { doc ->
+                  viewModel.openExistingWorkflowEditor(doc)
+                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                },
+                onOpenAppIntegrationHub = {
+                  navigateTab(LwflowRoutes.INTEGRATIONS)
+                },
                 onSaveAgent = viewModel::saveAiAgent,
                 onRunAgentTest = viewModel::runAiAgentTest,
                 onDeleteAgent = viewModel::deleteAiAgent,
@@ -432,7 +501,11 @@ private fun AuthenticatedAutomationShell(
                 onSwitchWorkspace = viewModel::switchWorkspace,
                 onCreateWorkspace = viewModel::createWorkspace,
                 onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) { launchSingleTop = true } },
-                onSignOut = onSignOut,
+                onOpenThemeStudio = { navController.navigate(LwflowRoutes.THEME_STUDIO) { launchSingleTop = true } },
+                onResetSession = {
+                  viewModel.resetThemeDefaults()
+                  viewModel.showMessage("Workspace appearance & defaults restored")
+                },
                 onDeleteCloudData = viewModel::deleteAllWorkspaceData,
                 onBack = { navController.popBackStack() },
               )
@@ -502,6 +575,57 @@ private fun AuthenticatedAutomationShell(
               )
             }
 
+            composable(LwflowRoutes.TEAM_GOVERNANCE) {
+              TeamAndGovernanceScreen(
+                dashboardState = dashboardState,
+                activeEnvironment = activeEnvironment,
+                envVariables = envVariables,
+                workflowFolders = workflowFolders,
+                onSwitchEnvironment = viewModel::setActiveEnvironment,
+                onUpsertEnvVariable = viewModel::upsertEnvVariable,
+                onRemoveEnvVariable = viewModel::removeEnvVariable,
+                onSwitchWorkspace = viewModel::switchWorkspace,
+                onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                onBack = { navController.popBackStack() },
+              )
+            }
+
+            composable(LwflowRoutes.DEVELOPER_TOOLS) {
+              DeveloperToolsScreen(
+                dashboardState = dashboardState,
+                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
+                onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
+                onCopied = { viewModel.showMessage("Copied cURL command") },
+                onBack = { navController.popBackStack() },
+              )
+            }
+
+            composable(LwflowRoutes.THEME_STUDIO) {
+              ThemeStudioScreen(
+                themePreference = themePreference,
+                selectedPresetId = themePresetId,
+                fontChoice = fontChoice,
+                cornerRadiusDp = cornerRadiusDp,
+                onSetThemePreference = viewModel::setThemePreference,
+                onSetThemePresetId = viewModel::setThemePresetId,
+                onSetFontChoice = viewModel::setFontChoice,
+                onSetCornerRadiusDp = viewModel::setCornerRadiusDp,
+                onResetDefaults = viewModel::resetThemeDefaults,
+                onBack = { navController.popBackStack() },
+              )
+            }
+
+            composable(LwflowRoutes.SUPPORT_INFO) {
+              SupportAndInfoScreen(
+                dashboardState = dashboardState,
+                onMarkNotificationsRead = viewModel::markAllNotificationsRead,
+                onOpenExecutionDetail = { execId ->
+                  navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
+                },
+                onBack = { navController.popBackStack() },
+              )
+            }
+
             composable(
               route = LwflowRoutes.EXECUTION_DETAIL,
               arguments = listOf(navArgument("executionId") { type = NavType.StringType }),
@@ -510,6 +634,8 @@ private fun AuthenticatedAutomationShell(
               ExecutionDetailScreen(
                 executionId = executionId,
                 dashboardState = dashboardState,
+                aiErrorDiagnosis = aiErrorDiagnosis,
+                isDiagnosingError = isDiagnosingError,
                 onBack = { navController.popBackStack() },
                 onOpenWorkflowById = { wfId ->
                   val wf = (dashboardState as? UiState.Success)?.data?.workflows?.firstOrNull { it.workflowId == wfId }
@@ -522,6 +648,9 @@ private fun AuthenticatedAutomationShell(
                   }
                 },
                 onCopied = { viewModel.showMessage("Copied execution log") },
+                onDiagnoseWithAi = viewModel::diagnoseExecutionWithAi,
+                onApplyAiFix = viewModel::applyAiFixDraft,
+                onDismissDiagnosis = viewModel::clearErrorDiagnosis,
               )
             }
           }

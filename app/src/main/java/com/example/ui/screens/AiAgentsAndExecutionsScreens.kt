@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.model.AiAgentConfig
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.ExecutionStatus
@@ -482,9 +484,14 @@ fun ExecutionsScreen(
 fun ExecutionDetailScreen(
   executionId: String,
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
+  aiErrorDiagnosis: AiErrorDiagnosis?,
+  isDiagnosingError: Boolean,
   onBack: () -> Unit,
   onOpenWorkflowById: (String) -> Unit,
   onCopied: () -> Unit,
+  onDiagnoseWithAi: (String) -> Unit,
+  onApplyAiFix: (AiErrorDiagnosis) -> Unit,
+  onDismissDiagnosis: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
@@ -547,12 +554,59 @@ fun ExecutionDetailScreen(
                 StatusPill(label = "${exec.durationMs}ms")
               }
               if (!exec.errorSummary.isNullOrBlank()) {
-                Text(exec.errorSummary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-              }
-              if (snapshot.workflows.any { it.workflowId == exec.workflowId }) {
+                Card(
+                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Execution Issue Detected", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                    Text(
+                      text = exec.errorSummary,
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                      text = "Run AI Diagnosis to inspect node failure causes, identify auth or data schema mismatches, and review a safe guarded fix before applying.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                      Button(
+                        onClick = { onDiagnoseWithAi(exec.executionId) },
+                        enabled = !isDiagnosingError,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.weight(1.2f).defaultMinSize(minHeight = 48.dp).testTag("fix_with_ai_button"),
+                      ) {
+                        if (isDiagnosingError) {
+                          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onError)
+                          Spacer(Modifier.width(6.dp))
+                          Text("Diagnosing...")
+                        } else {
+                          Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Spacer(Modifier.width(6.dp))
+                          Text("Fix with AI")
+                        }
+                      }
+                      if (snapshot.workflows.any { it.workflowId == exec.workflowId }) {
+                        OutlinedButton(
+                          onClick = { onOpenWorkflowById(exec.workflowId) },
+                          modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("fix_manually_button"),
+                        ) {
+                          Text("Fix Manually")
+                        }
+                      }
+                    }
+                  }
+                }
+              } else if (snapshot.workflows.any { it.workflowId == exec.workflowId }) {
                 OutlinedButton(
                   onClick = { onOpenWorkflowById(exec.workflowId) },
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                  modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                 ) {
                   Text("Open Workflow in Editor")
                 }
@@ -593,5 +647,68 @@ fun ExecutionDetailScreen(
         }
       }
     }
+  }
+
+  aiErrorDiagnosis?.let { diag ->
+    AlertDialog(
+      onDismissRequest = onDismissDiagnosis,
+      title = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Text(diag.errorCategory)
+        }
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          StatusPill(
+            label = if (diag.isAiGenerated) "Gemini AI Diagnosis" else "Offline Rule Diagnosis",
+            tone = if (diag.isAiGenerated) PillTone.PRIMARY else PillTone.NEUTRAL,
+          )
+          Text(diag.plainLanguageSummary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+          Text("Root Cause: ${diag.likelyRootCause}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          Text("Recommended Fix: ${diag.recommendedFix}", style = MaterialTheme.typography.bodySmall)
+          Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = "Proposed Guardrail Draft:\n${diag.proposedNodePatchSummary}",
+              style = MaterialTheme.typography.labelMedium,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+          if (diag.requiresUserReauth) {
+            Text(
+              text = "Note: This integration requires re-authorizing credentials in Credentials Vault.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.error,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = { onApplyAiFix(diag) },
+          modifier = Modifier.testTag("apply_ai_fix_draft_button"),
+        ) {
+          Text("Save Guarded Draft")
+        }
+      },
+      dismissButton = {
+        val hasWorkflow = (dashboardState as? UiState.Success)?.data?.workflows?.any { it.workflowId == diag.workflowId } == true
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          if (hasWorkflow) {
+            TextButton(
+              onClick = {
+                onDismissDiagnosis()
+                onOpenWorkflowById(diag.workflowId)
+              }
+            ) { Text("Fix Manually") }
+          }
+          TextButton(onClick = onDismissDiagnosis) { Text("Close") }
+        }
+      },
+    )
   }
 }

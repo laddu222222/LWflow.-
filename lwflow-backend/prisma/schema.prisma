@@ -1,0 +1,1056 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// 1. IDENTITY & TENANCY (User, Session, VerificationToken, Workspace, RBAC)
+// ============================================================================
+
+enum UserStatus {
+  ACTIVE
+  PENDING_VERIFICATION
+  DEACTIVATED
+}
+
+enum VerificationTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+  ACCOUNT_RECOVERY
+  MFA_CHALLENGE
+}
+
+enum WorkspaceEnvironment {
+  PRODUCTION
+  STAGING
+  SANDBOX
+}
+
+enum SystemRoleKey {
+  OWNER
+  ADMIN
+  MANAGER
+  EDITOR
+  OPERATOR
+  VIEWER
+  CUSTOM
+}
+
+model User {
+  id                  String                @id @default(cuid())
+  email               String                @unique
+  displayName         String
+  passwordHash        String
+  avatarUrl           String?
+  status              UserStatus            @default(ACTIVE)
+  emailVerifiedAt     DateTime?
+  mfaEnabled          Boolean               @default(false)
+  mfaSecretEncrypted  String?
+  activeWorkspaceId   String?
+  failedLoginAttempts Int                   @default(0)
+  lockedUntil         DateTime?
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+  deactivatedAt       DateTime?
+
+  sessions            Session[]
+  verificationTokens  VerificationToken[]
+  memberships         WorkspaceMember[]
+  ownedWorkspaces     Workspace[]           @relation("WorkspaceOwner")
+  createdWorkflows    Workflow[]            @relation("WorkflowCreator")
+  approvalDecisions   ApprovalDecision[]
+  notifications       Notification[]
+  notificationPrefs   NotificationPreference?
+  auditLogs           AuditLog[]
+
+  @@index([email, status])
+}
+
+model Session {
+  id                String    @id @default(cuid())
+  userId            String
+  refreshTokenHash  String    @unique
+  deviceName        String?
+  deviceType        String?
+  ipAddress         String?
+  userAgent         String?
+  familyId          String
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  replacedById      String?
+  lastActiveAt      DateTime  @default(now())
+  createdAt         DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+}
+
+model VerificationToken {
+  id         String                @id @default(cuid())
+  userId     String
+  tokenHash  String                @unique
+  type       VerificationTokenType
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime              @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+model Workspace {
+  id                 String               @id @default(cuid())
+  name               String
+  slug               String               @unique
+  ownerId            String
+  environment        WorkspaceEnvironment @default(PRODUCTION)
+  settingsJson       Json                 @default("{}")
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  owner              User                 @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  members            WorkspaceMember[]
+  roles              Role[]
+  invitations        WorkspaceInvitation[]
+  folders            WorkflowFolder[]
+  workflows          Workflow[]
+  executions         WorkflowExecution[]
+  connectedAccounts  ConnectedAccount[]
+  credentials        Credential[]
+  oauthStates        OAuthState[]
+  approvalPolicies   ApprovalPolicy[]
+  approvalRequests   ApprovalRequest[]
+  aiProviders        AIProvider[]
+  aiRequests         AIRequest[]
+  aiUsage            AIUsage[]
+  agents             AgentConfiguration[]
+  schedules          Schedule[]
+  webhooks           Webhook[]
+  notifications      Notification[]
+  auditLogs          AuditLog[]
+  uploadedFiles      UploadedFile[]
+  mcpServers         McpServer[]
+  customIntegrations CustomIntegration[]
+  socialPosts        SocialPost[]
+  browserTasks       BrowserTask[]
+
+  @@index([ownerId])
+}
+
+model Role {
+  id          String        @id @default(cuid())
+  workspaceId String
+  name        String
+  systemKey   SystemRoleKey @default(CUSTOM)
+  description String?
+  isSystem    Boolean       @default(false)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  workspace   Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  permissions RolePermission[]
+  members     WorkspaceMember[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, systemKey])
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  key         String           @unique // e.g. workflow:execute, credential:read
+  resource    String
+  action      String
+  description String?
+  roles       RolePermission[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model WorkspaceMember {
+  id          String   @id @default(cuid())
+  workspaceId String
+  userId      String
+  roleId      String
+  invitedById String?
+  joinedAt    DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+}
+
+model WorkspaceInvitation {
+  id          String    @id @default(cuid())
+  workspaceId String
+  email       String
+  roleId      String
+  tokenHash   String    @unique
+  invitedById String
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, email])
+}
+
+// ============================================================================
+// 2. WORKFLOW MANAGEMENT & GRAPH ENGINE
+// ============================================================================
+
+enum WorkflowStatus {
+  DRAFT
+  READY_TO_TEST
+  TESTING
+  ACTIVE
+  PAUSED
+  TURNED_OFF
+  WAITING
+  FAILED
+  COMPLETED
+  ARCHIVED
+}
+
+enum TriggerType {
+  MANUAL
+  SCHEDULE
+  WEBHOOK
+  APP_EVENT
+  POLLING
+}
+
+model WorkflowFolder {
+  id          String     @id @default(cuid())
+  workspaceId String
+  name        String
+  parentId    String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflows Workflow[]
+
+  @@unique([workspaceId, name])
+}
+
+model Workflow {
+  id               String         @id @default(cuid())
+  workspaceId      String
+  folderId         String?
+  creatorId        String
+  name             String
+  description      String?
+  status           WorkflowStatus @default(DRAFT)
+  currentVersionNo Int            @default(1)
+  activeVersionId  String?
+  isFavorite       Boolean        @default(false)
+  tags             String[]       @default([])
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  archivedAt       DateTime?
+
+  workspace  Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  folder     WorkflowFolder?     @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  creator    User                @relation("WorkflowCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  versions   WorkflowVersion[]
+  triggers   WorkflowTrigger[]
+  executions WorkflowExecution[]
+  schedules  Schedule[]
+  webhooks   Webhook[]
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, isFavorite])
+}
+
+model WorkflowVersion {
+  id            String   @id @default(cuid())
+  workflowId    String
+  versionNumber Int
+  changelog     String?
+  snapshotJson  Json     // Immutable normalized nodes + connections + metadata
+  checksum      String
+  isPublished   Boolean  @default(false)
+  createdById   String
+  createdAt     DateTime @default(now())
+
+  workflow    Workflow             @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  nodes       WorkflowNode[]
+  connections WorkflowConnection[]
+  executions  WorkflowExecution[]
+
+  @@unique([workflowId, versionNumber])
+  @@index([workflowId, isPublished])
+}
+
+model WorkflowNode {
+  id                String   @id @default(cuid())
+  workflowVersionId String
+  nodeKey           String   // Logical graph node ID e.g. node_1
+  nodeType          String   // Registry identifier e.g. action_http
+  nodeVersion       String   @default("1.0.0")
+  category          String
+  label             String
+  configJson        Json     @default("{}")
+  inputPortsJson    Json     @default("[]")
+  outputPortsJson   Json     @default("[]")
+  positionX         Float    @default(80)
+  positionY         Float    @default(80)
+  credentialId      String?
+  enabled           Boolean  @default(true)
+  executionSettings Json     @default("{}")
+
+  version    WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
+  credential Credential?     @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+
+  @@unique([workflowVersionId, nodeKey])
+  @@index([workflowVersionId])
+}
+
+model WorkflowConnection {
+  id                String  @id @default(cuid())
+  workflowVersionId String
+  connectionKey     String
+  sourceNodeKey     String
+  targetNodeKey     String
+  sourceOutputPort  String  @default("main")
+  targetInputPort   String  @default("main")
+  connectionType    String  @default("sequential") // sequential | branch | error | loop | ai_model | ai_tool | ai_memory | ai_knowledge
+  dataMappingJson   Json    @default("{}")
+
+  version WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([workflowVersionId, connectionKey])
+  @@index([workflowVersionId])
+}
+
+model WorkflowTrigger {
+  id          String      @id @default(cuid())
+  workflowId  String
+  triggerType TriggerType
+  configJson  Json        @default("{}")
+  enabled     Boolean     @default(true)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId, triggerType])
+}
+
+// ============================================================================
+// 3. EXECUTION ENGINE & DURABLE ORCHESTRATION
+// ============================================================================
+
+enum ExecutionStatus {
+  PENDING
+  RUNNING
+  WAITING_APPROVAL
+  PAUSED
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  TIMED_OUT
+}
+
+enum ExecutionMode {
+  LIVE
+  TEST_PREVIEW
+  AGENT_RUN
+  RECOVERY_RETRY
+}
+
+model WorkflowExecution {
+  id                 String          @id @default(cuid())
+  workspaceId        String
+  workflowId         String
+  workflowVersionId  String
+  temporalWorkflowId String?         @unique
+  temporalRunId      String?
+  idempotencyKey     String?         @unique
+  triggerType        TriggerType     @default(MANUAL)
+  mode               ExecutionMode   @default(LIVE)
+  status             ExecutionStatus @default(PENDING)
+  triggerPayloadJson Json            @default("{}")
+  outputPayloadJson  Json?
+  errorCategory      String?
+  errorSummary       String?
+  durationMs         Int?
+  startedAt          DateTime        @default(now())
+  finishedAt         DateTime?
+
+  workspace        Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow         Workflow           @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowVersion  WorkflowVersion    @relation(fields: [workflowVersionId], references: [id], onDelete: Restrict)
+  steps            ExecutionStep[]
+  logs             ExecutionLog[]
+  artifacts        ExecutionArtifact[]
+  approvalRequests ApprovalRequest[]
+
+  @@index([workspaceId, status, startedAt])
+  @@index([workflowId, startedAt])
+}
+
+model ExecutionStep {
+  id              String          @id @default(cuid())
+  executionId     String
+  nodeKey         String
+  nodeType        String
+  nodeLabel       String
+  attempt         Int             @default(1)
+  status          ExecutionStatus @default(PENDING)
+  inputJson       Json?
+  outputJson      Json?
+  errorCategory   String?
+  errorMessage    String?
+  durationMs      Int?
+  startedAt       DateTime?
+  finishedAt      DateTime?
+
+  execution WorkflowExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@index([executionId, nodeKey])
+}
+
+enum LogLevel {
+  DEBUG
+  INFO
+  WARN
+  ERROR
+}
+
+model ExecutionLog {
+  id          String   @id @default(cuid())
+  executionId String
+  stepId      String?
+  level       LogLevel @default(INFO)
+  message     String   // Always scrubbed via secret redaction before insert
+  contextJson Json?
+  createdAt   DateTime @default(now())
+
+  execution WorkflowExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@index([executionId, createdAt])
+}
+
+model ExecutionArtifact {
+  id             String   @id @default(cuid())
+  executionId    String
+  uploadedFileId String?
+  kind           String   // screenshot | download | log_bundle | media_output
+  label          String
+  metadataJson   Json     @default("{}")
+  createdAt      DateTime @default(now())
+
+  execution    WorkflowExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  uploadedFile UploadedFile?     @relation(fields: [uploadedFileId], references: [id], onDelete: SetNull)
+
+  @@index([executionId])
+}
+
+// ============================================================================
+// 4. INTEGRATIONS, OAUTH & ENCRYPTED CREDENTIAL VAULT
+// ============================================================================
+
+enum IntegrationAuthMethod {
+  NONE
+  OAUTH2
+  BEARER
+  API_KEY
+  BASIC
+  BOT_TOKEN
+  HMAC
+}
+
+enum CapabilityStatus {
+  IMPLEMENTED
+  SANDBOX_VERIFIED
+  PRODUCTION_VERIFIED
+  POLICY_GATED
+  UNAVAILABLE
+}
+
+model IntegrationProvider {
+  id             String                @id @default(cuid())
+  providerKey    String                @unique // e.g. slack, instagram, youtube, github
+  displayName    String
+  category       String
+  description    String
+  authMethod     IntegrationAuthMethod
+  version        String                @default("1.0.0")
+  docsUrl        String?
+  rateLimitRpm   Int                   @default(60)
+  retryPolicy    Json                  @default("{}")
+  isEnabled      Boolean               @default(true)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  definitions       IntegrationDefinition[]
+  capabilities      ProviderCapability[]
+  connectedAccounts ConnectedAccount[]
+}
+
+model IntegrationDefinition {
+  id               String   @id @default(cuid())
+  providerId       String
+  kind             String   // trigger | action
+  operationKey     String
+  displayName      String
+  description      String
+  configSchemaJson Json     @default("{}")
+  requiredScopes   String[] @default([])
+  isSupported      Boolean  @default(true)
+
+  provider IntegrationProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, kind, operationKey])
+}
+
+model ProviderCapability {
+  id                String           @id @default(cuid())
+  providerId        String
+  operationKey      String
+  apiVersion        String
+  accountTypes      String[]         @default([])
+  requiredScopes    String[]         @default([])
+  status            CapabilityStatus @default(IMPLEMENTED)
+  limitations       String?
+  supportsRateLimit Boolean          @default(true)
+
+  provider IntegrationProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, operationKey])
+}
+
+model Credential {
+  id                  String   @id @default(cuid())
+  workspaceId         String
+  providerKey         String
+  name                String
+  authType            String
+  encryptedCiphertext String   // AES-256-GCM envelope ciphertext
+  iv                  String
+  authTag             String
+  keyVersion          String   @default("v1")
+  maskedHint          String
+  scopes              String[] @default([])
+  expiresAt           DateTime?
+  lastRotatedAt       DateTime?
+  createdById         String
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  workspace         Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  connectedAccounts ConnectedAccount[]
+  workflowNodes     WorkflowNode[]
+
+  @@index([workspaceId, providerKey])
+}
+
+model ConnectedAccount {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  providerId       String
+  credentialId     String?
+  externalAccountId String?
+  accountLabel     String
+  accountType      String?   // business | creator | personal | org
+  status           String    @default("connected") // connected | expiring | expired | revoked | error
+  scopes           String[]  @default([])
+  metadataJson     Json      @default("{}")
+  lastCheckedAt    DateTime?
+  tokenExpiresAt   DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  workspace  Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  provider   IntegrationProvider @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  credential Credential?         @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+  socialPosts SocialPost[]
+
+  @@index([workspaceId, providerId])
+  @@index([workspaceId, status])
+}
+
+model OAuthState {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  userId       String
+  providerKey  String
+  stateToken   String    @unique
+  codeVerifier String
+  redirectUri  String
+  scopes       String[]  @default([])
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, providerKey])
+}
+
+// ============================================================================
+// 5. APPROVAL SYSTEM (HUMAN, AUTO & CONDITIONAL)
+// ============================================================================
+
+enum ApprovalMode {
+  HUMAN
+  AUTO
+  CONDITIONAL
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  EDITED_AND_APPROVED
+  REJECTED
+  CHANGES_REQUESTED
+  EXPIRED
+  CANCELLED
+}
+
+model ApprovalPolicy {
+  id          String       @id @default(cuid())
+  workspaceId String
+  name        String
+  description String?
+  mode        ApprovalMode @default(HUMAN)
+  version     Int          @default(1)
+  isActive    Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  rules     ApprovalRule[]
+  requests  ApprovalRequest[]
+
+  @@unique([workspaceId, name, version])
+  @@index([workspaceId, isActive])
+}
+
+model ApprovalRule {
+  id             String       @id @default(cuid())
+  policyId       String
+  name           String
+  priority       Int          @default(100)
+  conditionJson  Json         // actionType, appKey, accountId, riskLevel, contentPattern, timeWindow
+  outcome        ApprovalMode // HUMAN | AUTO (reject handled via risk block)
+  requireCriticalExplicit Boolean @default(true)
+  isEnabled      Boolean      @default(true)
+
+  policy ApprovalPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  @@index([policyId, priority])
+}
+
+model ApprovalRequest {
+  id              String         @id @default(cuid())
+  workspaceId     String
+  policyId        String?
+  executionId     String?
+  stepNodeKey     String?
+  title           String
+  actionType      String
+  riskLevel       String         @default("medium") // low | medium | high | critical
+  modeEvaluated   ApprovalMode
+  status          ApprovalStatus @default(PENDING)
+  payloadJson     Json           @default("{}") // Secret-redacted preview payload
+  editedPayloadJson Json?
+  requestedById   String?
+  delegatedToId   String?
+  expiresAt       DateTime?
+  createdAt       DateTime       @default(now())
+  resolvedAt      DateTime?
+
+  workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  policy    ApprovalPolicy?    @relation(fields: [policyId], references: [id], onDelete: SetNull)
+  execution WorkflowExecution? @relation(fields: [executionId], references: [id], onDelete: SetNull)
+  decisions ApprovalDecision[]
+  history   ApprovalHistory[]
+
+  @@index([workspaceId, status])
+  @@index([executionId])
+}
+
+model ApprovalDecision {
+  id           String         @id @default(cuid())
+  requestId    String
+  decidedById  String?        // Null only for explicit AUTO rule decision
+  decision     ApprovalStatus
+  comment      String?
+  idempotencyKey String?      @unique
+  createdAt    DateTime       @default(now())
+
+  request   ApprovalRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  decidedBy User?           @relation(fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([requestId])
+}
+
+model ApprovalHistory {
+  id         String   @id @default(cuid())
+  requestId  String
+  eventType  String   // created | auto_approved | delegated | approved | rejected | changes_requested | expired
+  actorId    String?
+  detailJson Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  request ApprovalRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
+}
+
+// ============================================================================
+// 6. AI GATEWAY, AGENTS, MEMORY & KNOWLEDGE
+// ============================================================================
+
+model AIProvider {
+  id           String   @id @default(cuid())
+  workspaceId  String?  // Null means global system template; workspace-scoped overrides
+  providerKey  String   // openai | gemini | anthropic | groq | deepseek | ollama | custom_openai
+  displayName  String
+  baseUrl      String?
+  credentialId String?
+  isEnabled    Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  models    AIModel[]
+
+  @@index([workspaceId, providerKey])
+}
+
+model AIModel {
+  id               String   @id @default(cuid())
+  providerId       String
+  modelKey         String
+  displayName      String
+  supportsTools    Boolean  @default(true)
+  supportsJson     Boolean  @default(true)
+  supportsVision   Boolean  @default(false)
+  contextWindow    Int      @default(128000)
+  inputCostPer1M   Float?
+  outputCostPer1M  Float?
+  isAvailable      Boolean  @default(true)
+
+  provider AIProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, modelKey])
+}
+
+model AIRequest {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  feature      String   // workflow_generator | prompt_enhancer | field_assistant | agent_run | error_diagnosis | node_ai
+  providerKey  String
+  modelKey     String
+  status       String   // succeeded | failed | fallback
+  latencyMs    Int
+  createdAt    DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  usage     AIUsage?
+
+  @@index([workspaceId, createdAt])
+}
+
+model AIUsage {
+  id               String   @id @default(cuid())
+  workspaceId      String
+  aiRequestId      String   @unique
+  promptTokens     Int      @default(0)
+  completionTokens Int      @default(0)
+  totalTokens      Int      @default(0)
+  estimatedCostUsd Float?
+  createdAt        DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  request   AIRequest @relation(fields: [aiRequestId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}
+
+model AgentConfiguration {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  name            String
+  description     String?
+  providerKey     String
+  modelKey        String
+  systemPrompt    String
+  temperature     Float    @default(0.3)
+  maxSteps        Int      @default(8)
+  timeoutMs       Int      @default(60000)
+  requireApproval Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  workspace         Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  toolConnections   AgentToolConnection[]
+  memoryReferences  AgentMemoryReference[]
+
+  @@index([workspaceId])
+}
+
+model AgentToolConnection {
+  id               String  @id @default(cuid())
+  agentId          String
+  toolType         String  // gmail | telegram | whatsapp | search | browser | http | database | calculator | js | python | mcp | custom
+  toolName         String
+  configJson       Json    @default("{}")
+  requiresApproval Boolean @default(true)
+  enabled          Boolean @default(true)
+
+  agent AgentConfiguration @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId])
+}
+
+model AgentMemoryReference {
+  id         String   @id @default(cuid())
+  agentId    String
+  backend    String   // conversation | postgres | redis | vector
+  sourceType String?  // pdf | document | website | database | file_search
+  sourceRef  String
+  configJson Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  agent AgentConfiguration @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId])
+}
+
+// ============================================================================
+// 7. OPERATIONS (SCHEDULES, WEBHOOKS, FILES, NOTIFICATIONS, AUDIT, MCP, SOCIAL)
+// ============================================================================
+
+model Schedule {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workflowId     String
+  name           String
+  cronExpression String?   // Null when one-time runAt is used
+  runAt          DateTime?
+  timezone       String    @default("UTC")
+  misfirePolicy  String    @default("skip") // skip | run_once
+  enabled        Boolean   @default(true)
+  nextRunAt      DateTime?
+  lastRunAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow  Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, enabled, nextRunAt])
+}
+
+model Webhook {
+  id               String   @id @default(cuid())
+  workspaceId      String
+  workflowId       String?
+  name             String
+  slug             String   @unique
+  secretHash       String
+  signingAlgorithm String   @default("hmac-sha256")
+  rateLimitPerMin  Int      @default(120)
+  enabled          Boolean  @default(true)
+  lastRotatedAt    DateTime @default(now())
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  workspace  Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow   Workflow?         @relation(fields: [workflowId], references: [id], onDelete: SetNull)
+  deliveries WebhookDelivery[]
+
+  @@index([workspaceId])
+}
+
+model WebhookDelivery {
+  id           String   @id @default(cuid())
+  webhookId    String
+  deliveryKey  String   // Event ID / replay nonce
+  statusCode   Int
+  verified     Boolean
+  payloadJson  Json
+  createdAt    DateTime @default(now())
+
+  webhook Webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@unique([webhookId, deliveryKey])
+  @@index([webhookId, createdAt])
+}
+
+model UploadedFile {
+  id          String   @id @default(cuid())
+  workspaceId String
+  uploadedById String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  sha256      String
+  storageKey  String   @unique // S3 object key (never stored as BLOB in PostgreSQL)
+  bucket      String
+  createdAt   DateTime @default(now())
+
+  workspace Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  artifacts ExecutionArtifact[]
+
+  @@index([workspaceId, createdAt])
+}
+
+model Notification {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  userId         String
+  dedupeKey      String?   @unique
+  channel        String    @default("in_app") // in_app | push | email
+  severity       String    @default("info")   // info | warning | error | critical
+  title          String
+  message        String
+  targetRoute    String?
+  readAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+model NotificationPreference {
+  id                 String  @id @default(cuid())
+  userId             String  @unique
+  inAppEnabled       Boolean @default(true)
+  pushEnabled        Boolean @default(true)
+  emailEnabled       Boolean @default(false)
+  approvalsOnly      Boolean @default(false)
+  failuresOnly       Boolean @default(false)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  workspaceId String?
+  actorUserId String?
+  action      String   // e.g. auth.login, credential.created, approval.decided, workflow.activated
+  resourceType String
+  resourceId  String?
+  ipAddress   String?
+  metadataJson Json    @default("{}")
+  createdAt   DateTime @default(now())
+
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  actor     User?      @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@index([actorUserId, createdAt])
+}
+
+model McpServer {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  name             String
+  endpointUrl      String
+  transport        String    @default("streamable_http")
+  authMode         String    @default("bearer")
+  credentialId     String?
+  requiresApproval Boolean   @default(true)
+  status           String    @default("untested")
+  discoveredTools  Json      @default("[]")
+  resourcesCount   Int       @default(0)
+  promptsCount     Int       @default(0)
+  lastError        String?
+  lastSyncedAt     DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model CustomIntegration {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  name           String
+  description    String
+  connectorType  String   @default("rest_api")
+  baseUrl        String
+  httpMethod     String   @default("GET")
+  authType       String   @default("none")
+  credentialId   String?
+  headersJson    Json     @default("{}")
+  schemaJson     Json     @default("{}")
+  samplePayload  String   @default("{}")
+  published      Boolean  @default(false)
+  version        Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+model SocialPost {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  connectedAccountId String
+  platform          String    // instagram | facebook | youtube | tiktok | x | linkedin | pinterest | reddit | threads
+  status            String    @default("draft") // draft | scheduled | waiting_for_approval | approved | publishing | published | failed | cancelled
+  contentText       String
+  mediaUrls         String[]  @default([])
+  scheduledFor      DateTime?
+  publishedAt       DateTime?
+  idempotencyKey    String    @unique
+  providerPostId    String?
+  providerResponse  Json?
+  errorMessage      String?
+  isPermanentError  Boolean   @default(false)
+  retryCount        Int       @default(0)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  workspace        Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  connectedAccount ConnectedAccount @relation(fields: [connectedAccountId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, platform, status])
+}
+
+model BrowserTask {
+  id          String    @id @default(cuid())
+  workspaceId String
+  url         String
+  actionsJson Json
+  status      String    @default("queued")
+  resultJson  Json?
+  errorMessage String?
+  createdAt   DateTime  @default(now())
+  finishedAt  DateTime?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}
