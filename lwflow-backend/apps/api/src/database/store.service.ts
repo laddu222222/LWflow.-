@@ -433,6 +433,19 @@ export interface BrowserTaskEntity {
   createdAt: Date;
 }
 
+export interface WorkspaceApiKeyEntity {
+  id: string;
+  workspaceId: string;
+  name: string;
+  prefix: string;
+  keyHash: string;
+  scopes: string[];
+  createdById: string;
+  lastUsedAt: Date | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+}
+
 @Injectable()
 export class DataStoreService implements OnModuleDestroy {
   readonly users = new Map<string, UserEntity>();
@@ -465,6 +478,7 @@ export class DataStoreService implements OnModuleDestroy {
   readonly customIntegrations = new Map<string, CustomIntegrationEntity>();
   readonly socialPosts = new Map<string, SocialPostEntity>();
   readonly browserTasks = new Map<string, BrowserTaskEntity>();
+  readonly apiKeys = new Map<string, WorkspaceApiKeyEntity>();
   readonly customAiConfigs = new Map<string, { providerKey: AiProviderKey; baseUrl?: string; credentialId?: string }>();
 
   createWorkspaceWithDefaultRoles(

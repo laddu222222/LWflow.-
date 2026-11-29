@@ -140,6 +140,7 @@ model Workspace {
   customIntegrations CustomIntegration[]
   socialPosts        SocialPost[]
   browserTasks       BrowserTask[]
+  apiKeys            WorkspaceApiKey[]
 
   @@index([ownerId])
 }
@@ -1054,3 +1055,21 @@ model BrowserTask {
 
   @@index([workspaceId, createdAt])
 }
+
+model WorkspaceApiKey {
+  id          String    @id @default(cuid())
+  workspaceId String
+  name        String
+  prefix      String
+  keyHash     String    @unique
+  scopes      String[]  @default([])
+  createdById String
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, revokedAt])
+}
+

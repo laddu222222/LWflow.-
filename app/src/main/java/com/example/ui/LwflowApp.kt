@@ -282,10 +282,19 @@ private fun AuthenticatedAutomationShell(
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
 
+  androidx.activity.compose.BackHandler(enabled = drawerState.isOpen) {
+    scope.launch { drawerState.close() }
+  }
+
+  val activeWsName =
+    (dashboardState as? UiState.Success)?.data?.activeWorkspace?.name ?: "Default Workspace"
+
   LWflowNavigationDrawer(
     drawerState = drawerState,
     currentRoute = currentRoute,
     session = session,
+    activeWorkspaceName = activeWsName,
+    activeEnvironment = activeEnvironment,
     onNavigate = { route ->
       scope.launch { drawerState.close() }
       if (route in primaryTabs.map { it.route }) {

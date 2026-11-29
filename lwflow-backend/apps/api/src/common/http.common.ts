@@ -16,26 +16,33 @@ import type { Request, Response } from 'express';
 import type { ZodSchema } from 'zod';
 import { classifyErrorCategory, createId } from '@lwflow/utilities';
 import { redactSecrets } from '@lwflow/security';
+import { telemetry } from './telemetry';
 
 @Injectable()
 export class EnvelopeInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const req = context.switchToHttp().getRequest<Request>();
     const requestId = (req.headers['x-request-id'] as string) || createId('req');
-    return next.handle().pipe(
-      map((data) => {
-        if (data && typeof data === 'object' && 'success' in (data as Record<string, unknown>)) {
-          return data;
-        }
-        return {
-          success: true,
-          data,
-          meta: {
-            requestId,
-            timestamp: new Date().toISOString(),
-          },
-        };
-      }),
+    return telemetry.startSpan(
+      `http.${req.method}.${req.route?.path ?? req.path}`,
+      { 'http.method': req.method, 'http.route': String(req.path ?? ''), 'lwflow.request_id': requestId },
+      () =>
+        next.handle().pipe(
+          map((data) => {
+            telemetry.recordHttpRequest(200);
+            if (data && typeof data === 'object' && 'success' in (data as Record<string, unknown>)) {
+              return data;
+            }
+            return {
+              success: true,
+              data,
+              meta: {
+                requestId,
+                timestamp: new Date().toISOString(),
+              },
+            };
+          }),
+        ),
     );
   }
 }
@@ -50,6 +57,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
+      telemetry.recordHttpRequest(status);
       const resp = exception.getResponse();
       const rawMsg =
         typeof resp === 'string'
@@ -72,6 +80,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     }
 
     const mapped = classifyErrorCategory(exception);
+    telemetry.recordHttpRequest(mapped.statusCode);
     res.status(mapped.statusCode).json({
       success: false,
       error: {

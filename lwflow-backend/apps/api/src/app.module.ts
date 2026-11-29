@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { EnvelopeInterceptor, GlobalExceptionFilter } from './common/http.common';
+import { PrismaPersistenceService } from './database/prisma-persistence.service';
 import { DataStoreService } from './database/store.service';
 import { JwtAuthGuard, RateLimitGuard } from './guards/security.guards';
 import { HealthController } from './health/health.controller';
@@ -59,6 +60,7 @@ import { OperationsService } from './modules/operations/operations.service';
     FilesAnalyticsSettingsController,
   ],
   providers: [
+    PrismaPersistenceService,
     DataStoreService,
     AuthService,
     WorkspacesService,

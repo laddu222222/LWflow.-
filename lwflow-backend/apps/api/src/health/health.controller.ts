@@ -1,13 +1,17 @@
-import { Controller, Get, Inject } from '@nestjs/common';
+import { Controller, Get, Inject, Optional } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { Public } from '../decorators/auth.decorators';
 import { loadAppConfig } from '../config/env.config';
 import { DataStoreService } from '../database/store.service';
+import { PrismaPersistenceService } from '../database/prisma-persistence.service';
 
 @ApiTags('Health')
 @Controller('health')
 export class HealthController {
-  constructor(@Inject(DataStoreService) private readonly store: DataStoreService) {}
+  constructor(
+    @Inject(DataStoreService) private readonly store: DataStoreService,
+    @Optional() @Inject(PrismaPersistenceService) private readonly prisma?: PrismaPersistenceService,
+  ) {}
 
   @Public()
   @Get()
@@ -25,12 +29,16 @@ export class HealthController {
   @Public()
   @Get('ready')
   @ApiOperation({ summary: 'Readiness & infrastructure dependency probe' })
-  getReadiness() {
+  async getReadiness() {
     const cfg = loadAppConfig();
+    const storageHealth = this.prisma
+      ? await this.prisma.checkHealth()
+      : { mode: 'memory' as const, connected: true, detail: 'memory_store_active' };
+
     return {
-      status: 'ready',
+      status: storageHealth.connected ? 'ready' : 'degraded',
       dependencies: {
-        storage: cfg.STORAGE_BACKEND === 'postgres' ? 'postgresql_configured' : 'memory_store_active',
+        storage: storageHealth.detail,
         redis: cfg.REDIS_URL ? 'configured_external' : 'not_configured',
         temporal: cfg.TEMPORAL_ADDRESS ? 'configured_external' : 'not_configured',
         objectStorage: cfg.S3_ENDPOINT ? 'configured_external' : 'not_configured',
@@ -44,3 +52,4 @@ export class HealthController {
     };
   }
 }
+

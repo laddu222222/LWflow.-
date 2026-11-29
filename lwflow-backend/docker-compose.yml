@@ -10,6 +10,7 @@ services:
       - "5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U lwflow -d lwflow"]
       interval: 10s
@@ -19,10 +20,12 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
+      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -41,6 +44,9 @@ services:
       POSTGRES_USER: lwflow
       POSTGRES_PWD: ${POSTGRES_PASSWORD:-change_me_local_postgres}
       POSTGRES_SEEDS: postgres
+      DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/config/dynamicconfig/development.yaml
+    volumes:
+      - ./infrastructure/temporal/development.yaml:/etc/temporal/config/dynamicconfig/development.yaml:ro
     ports:
       - "7233:7233"
 
@@ -67,6 +73,16 @@ services:
     volumes:
       - minio_data:/data
 
+  otel-collector:
+    image: otel/opentelemetry-collector:0.119.0
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./infrastructure/monitoring/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+
   api:
     build:
       context: .
@@ -86,6 +102,7 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       S3_ENDPOINT: http://minio:9000
       S3_BUCKET: lwflow-artifacts
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env}
       CREDENTIAL_VAULT_MASTER_KEY: ${CREDENTIAL_VAULT_MASTER_KEY:?Set CREDENTIAL_VAULT_MASTER_KEY in .env}
@@ -122,3 +139,4 @@ volumes:
   pg_data:
   redis_data:
   minio_data:
+

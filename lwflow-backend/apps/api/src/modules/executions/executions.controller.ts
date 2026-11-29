@@ -23,8 +23,16 @@ export class ExecutionsController {
     @Req() req: Request & { workspaceId: string },
     @Query('status') status?: string,
     @Query('workflowId') workflowId?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
   ) {
-    return this.service.listExecutions(req.workspaceId, status, workflowId);
+    return this.service.listExecutions(
+      req.workspaceId,
+      status,
+      workflowId,
+      page ? Number(page) : undefined,
+      pageSize ? Number(pageSize) : undefined,
+    );
   }
 
   @Get('executions/:executionId')

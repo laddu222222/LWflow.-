@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Query, Req, UseGuards, Inject } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, Query, Req, UseGuards, Inject } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -115,5 +115,31 @@ export class AiController {
     @Body(new ZodValidationPipe(AiAgentCreateSchema)) body: z.infer<typeof AiAgentCreateSchema>,
   ) {
     return this.service.createAgent(req.workspaceId, user.userId, body);
+  }
+
+  @Post('agents/:agentId/run')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Execute AI Agent tool-calling loop with bounded steps and approval enforcement' })
+  runAgent(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Param('agentId') agentId: string,
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          goal: z.string().min(1).max(8000),
+          context: z.record(z.unknown()).default({}),
+          approvalGranted: z.boolean().default(false),
+        }),
+      ),
+    )
+    body: { goal: string; context: Record<string, unknown>; approvalGranted: boolean },
+  ) {
+    return this.service.runAgent({
+      workspaceId: req.workspaceId,
+      actorUserId: user.userId,
+      agentId,
+      ...body,
+    });
   }
 }

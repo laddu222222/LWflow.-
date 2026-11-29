@@ -1,0 +1,7 @@
+# Temporal dynamic config for LWflow durable workflow execution
+system.forceSearchAttributesCacheRefreshOnRead:
+  - value: true
+frontend.enableClientVersionCheck:
+  - value: true
+history.defaultWorkflowExecutionTimeout:
+  - value: 72h

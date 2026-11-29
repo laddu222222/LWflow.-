@@ -333,6 +333,74 @@ export class OperationsService {
     return server;
   }
 
+  async discoverMcpServer(workspaceId: string, serverId: string) {
+    const server = this.store.mcpServers.get(serverId);
+    if (!server || server.workspaceId !== workspaceId) throw new NotFoundException('MCP server not found.');
+    const check = validateSafeOutboundUrl(server.endpointUrl, { requireHttps: true });
+    if (!check.ok) throw new ForbiddenException(`SSRF policy blocked MCP endpoint: ${check.reason}`);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const initRes = await fetch(check.parsed.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'lwflow-backend', version: '1.0.0' },
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!initRes.ok) {
+        server.status = 'error';
+        server.lastError = `MCP initialize HTTP ${initRes.status}`;
+        server.lastSyncedAt = new Date();
+        return server;
+      }
+
+      const toolsRes = await fetch(check.parsed.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+        signal: controller.signal,
+      });
+      if (toolsRes.ok) {
+        const json = (await toolsRes.json()) as {
+          result?: { tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> };
+        };
+        server.discoveredTools = (json.result?.tools ?? []).slice(0, 50).map((t) => ({
+          name: String(t.name),
+          description: String(t.description ?? ''),
+          inputSchema: t.inputSchema ?? {},
+        }));
+      }
+      server.status = 'connected';
+      server.lastError = null;
+      server.lastSyncedAt = new Date();
+      return server;
+    } catch (err) {
+      server.status = 'error';
+      server.lastError = err instanceof Error ? err.message : String(err);
+      server.lastSyncedAt = new Date();
+      return server;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  deleteMcpServer(workspaceId: string, serverId: string) {
+    const server = this.store.mcpServers.get(serverId);
+    if (!server || server.workspaceId !== workspaceId) throw new NotFoundException('MCP server not found.');
+    this.store.mcpServers.delete(serverId);
+    return { deleted: true, serverId };
+  }
+
   listCustomIntegrations(workspaceId: string) {
     return Array.from(this.store.customIntegrations.values()).filter((c) => c.workspaceId === workspaceId);
   }
@@ -374,7 +442,55 @@ export class OperationsService {
     return item;
   }
 
-  // ==================== FILES & MEDIA (S3 CONTRACT + CONTENT VALIDATION) ====================
+  async testCustomIntegration(workspaceId: string, integrationId: string) {
+    const item = this.store.customIntegrations.get(integrationId);
+    if (!item || item.workspaceId !== workspaceId) throw new NotFoundException('Custom integration not found.');
+    if (!item.baseUrl) {
+      throw new BadRequestException('Custom integration requires a baseUrl before running a live test.');
+    }
+    const check = validateSafeOutboundUrl(item.baseUrl, { requireHttps: true });
+    if (!check.ok) throw new ForbiddenException(`SSRF policy blocked test target: ${check.reason}`);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const started = Date.now();
+    try {
+      const res = await fetch(check.parsed.toString(), {
+        method: item.httpMethod || 'GET',
+        headers: { Accept: 'application/json', ...item.headers },
+        body: ['POST', 'PUT', 'PATCH'].includes(item.httpMethod.toUpperCase()) ? item.samplePayload || '{}' : undefined,
+        signal: controller.signal,
+      });
+      const body = redactSecrets((await res.text()).slice(0, 4000));
+      return {
+        integrationId,
+        ok: res.ok,
+        statusCode: res.status,
+        durationMs: Date.now() - started,
+        responsePreview: body,
+      };
+    } catch (err) {
+      return {
+        integrationId,
+        ok: false,
+        statusCode: 0,
+        durationMs: Date.now() - started,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  publishCustomIntegration(workspaceId: string, integrationId: string) {
+    const item = this.store.customIntegrations.get(integrationId);
+    if (!item || item.workspaceId !== workspaceId) throw new NotFoundException('Custom integration not found.');
+    item.published = true;
+    item.version += 1;
+    return item;
+  }
+
+  // ==================== FILES & MEDIA (S3 CONTRACT + SIGNED DOWNLOAD TOKEN + VALIDATION) ====================
   uploadFile(input: {
     workspaceId: string;
     actorUserId: string;
@@ -419,6 +535,41 @@ export class OperationsService {
       .map(({ contentBase64: _b, ...metadata }) => metadata);
   }
 
+  getFileDownloadGrant(workspaceId: string, fileId: string) {
+    const f = this.store.uploadedFiles.get(fileId);
+    if (!f || f.workspaceId !== workspaceId) throw new NotFoundException('File not found.');
+    const cfg = loadAppConfig();
+    const exp = Math.floor(Date.now() / 1000) + 300;
+    const sig = signWebhookPayload(`${fileId}:${exp}`, cfg.webhookMasterSecret, exp);
+    return {
+      fileId: f.id,
+      filename: f.filename,
+      mimeType: f.mimeType,
+      expiresAtUnix: exp,
+      downloadUrl: `${cfg.API_PREFIX}/files/download/${f.id}?exp=${exp}&sig=${sig}`,
+    };
+  }
+
+  resolveFileBySignedToken(fileId: string, expRaw?: string, sig?: string) {
+    const f = this.store.uploadedFiles.get(fileId);
+    if (!f) throw new NotFoundException('File not found.');
+    const exp = Number(expRaw);
+    if (!sig || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+      throw new ForbiddenException('Signed download URL is invalid or expired.');
+    }
+    const cfg = loadAppConfig();
+    const expected = signWebhookPayload(`${fileId}:${exp}`, cfg.webhookMasterSecret, exp);
+    if (sig !== expected) {
+      throw new ForbiddenException('Signed download signature mismatch.');
+    }
+    return {
+      filename: f.filename,
+      mimeType: f.mimeType,
+      sizeBytes: f.sizeBytes,
+      contentBase64: f.contentBase64 ?? '',
+    };
+  }
+
   deleteFile(workspaceId: string, fileId: string) {
     const f = this.store.uploadedFiles.get(fileId);
     if (!f || f.workspaceId !== workspaceId) throw new NotFoundException('File not found.');
@@ -426,11 +577,25 @@ export class OperationsService {
     return { deleted: true, fileId };
   }
 
-  // ==================== NOTIFICATIONS, ANALYTICS & SETTINGS ====================
-  listNotifications(workspaceId: string, userId: string) {
-    return Array.from(this.store.notifications.values())
-      .filter((n) => n.workspaceId === workspaceId && n.userId === userId)
+  // ==================== NOTIFICATIONS, ANALYTICS, DEVELOPER KEYS & SETTINGS ====================
+  listNotifications(workspaceId: string, userId: string, unreadOnly = false, page?: number, pageSize?: number) {
+    const items = Array.from(this.store.notifications.values())
+      .filter((n) => n.workspaceId === workspaceId && n.userId === userId && (!unreadOnly || !n.readAt))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    if (page && pageSize) {
+      const start = Math.max(0, (page - 1) * pageSize);
+      return items.slice(start, start + pageSize);
+    }
+    return items;
+  }
+
+  markNotificationRead(workspaceId: string, userId: string, notificationId: string) {
+    const n = this.store.notifications.get(notificationId);
+    if (!n || n.workspaceId !== workspaceId || n.userId !== userId) {
+      throw new NotFoundException('Notification not found.');
+    }
+    if (!n.readAt) n.readAt = new Date();
+    return n;
   }
 
   markNotificationsRead(workspaceId: string, userId: string) {
@@ -441,6 +606,111 @@ export class OperationsService {
       }
     }
     return { updated: true };
+  }
+
+  getNotificationPreferences(userId: string) {
+    return (
+      this.store.notificationPrefs.get(userId) ?? {
+        userId,
+        inAppEnabled: true,
+        pushEnabled: true,
+        emailEnabled: false,
+        approvalsOnly: false,
+        failuresOnly: false,
+      }
+    );
+  }
+
+  updateNotificationPreferences(
+    userId: string,
+    patch: Partial<{ inAppEnabled: boolean; pushEnabled: boolean; emailEnabled: boolean; approvalsOnly: boolean; failuresOnly: boolean }>,
+  ) {
+    const current = this.getNotificationPreferences(userId);
+    const updated = { ...current, ...patch, userId };
+    this.store.notificationPrefs.set(userId, updated);
+    return updated;
+  }
+
+  listApiKeys(workspaceId: string) {
+    return Array.from(this.store.apiKeys.values())
+      .filter((k) => k.workspaceId === workspaceId && !k.revokedAt)
+      .map(({ keyHash: _h, ...safe }) => safe);
+  }
+
+  createApiKey(input: { workspaceId: string; actorUserId: string; name: string; scopes: string[] }) {
+    const rawKey = `lwk_${generateOpaqueToken(24)}`;
+    const id = createId('key');
+    const key = {
+      id,
+      workspaceId: input.workspaceId,
+      name: input.name.trim(),
+      prefix: rawKey.slice(0, 10),
+      keyHash: hashOpaqueToken(rawKey),
+      scopes: input.scopes,
+      createdById: input.actorUserId,
+      lastUsedAt: null,
+      revokedAt: null,
+      createdAt: new Date(),
+    };
+    this.store.apiKeys.set(id, key);
+    this.store.recordAudit({
+      workspaceId: input.workspaceId,
+      actorUserId: input.actorUserId,
+      action: 'developer.api_key_created',
+      resourceType: 'workspace_api_key',
+      resourceId: id,
+      metadata: { prefix: key.prefix, scopes: key.scopes },
+    });
+    return {
+      id: key.id,
+      name: key.name,
+      prefix: key.prefix,
+      scopes: key.scopes,
+      secretOnce: rawKey,
+      createdAt: key.createdAt,
+    };
+  }
+
+  revokeApiKey(workspaceId: string, actorUserId: string, keyId: string) {
+    const key = this.store.apiKeys.get(keyId);
+    if (!key || key.workspaceId !== workspaceId) throw new NotFoundException('API key not found.');
+    key.revokedAt = new Date();
+    this.store.recordAudit({
+      workspaceId,
+      actorUserId,
+      action: 'developer.api_key_revoked',
+      resourceType: 'workspace_api_key',
+      resourceId: keyId,
+      metadata: { prefix: key.prefix },
+    });
+    return { revoked: true, keyId };
+  }
+
+  getWorkspaceSettings(workspaceId: string) {
+    const ws = this.store.workspaces.get(workspaceId);
+    if (!ws) throw new NotFoundException('Workspace not found.');
+    return {
+      workspaceId: ws.id,
+      name: ws.name,
+      environment: ws.environment,
+      settings: ws.settings,
+    };
+  }
+
+  updateWorkspaceSettings(workspaceId: string, actorUserId: string, settingsPatch: Record<string, unknown>) {
+    const ws = this.store.workspaces.get(workspaceId);
+    if (!ws) throw new NotFoundException('Workspace not found.');
+    ws.settings = { ...ws.settings, ...settingsPatch };
+    ws.updatedAt = new Date();
+    this.store.recordAudit({
+      workspaceId,
+      actorUserId,
+      action: 'settings.workspace_updated',
+      resourceType: 'workspace',
+      resourceId: workspaceId,
+      metadata: { updatedKeys: Object.keys(settingsPatch) },
+    });
+    return { workspaceId: ws.id, settings: ws.settings };
   }
 
   getAnalyticsOverview(workspaceId: string) {
@@ -488,7 +758,12 @@ export class OperationsService {
     };
   }
 
-  getAuditLogs(workspaceId: string) {
-    return this.store.auditLogs.filter((a) => a.workspaceId === workspaceId).slice(0, 200);
+  getAuditLogs(workspaceId: string, page?: number, pageSize?: number) {
+    const items = this.store.auditLogs.filter((a) => a.workspaceId === workspaceId);
+    if (page && pageSize) {
+      const start = Math.max(0, (page - 1) * pageSize);
+      return items.slice(start, start + pageSize);
+    }
+    return items.slice(0, 200);
   }
 }

@@ -1,4 +1,15 @@
+import IORedis from 'ioredis';
+import { Worker } from 'bullmq';
 import { logSafe } from '@lwflow/utilities';
+import {
+  evaluateIntegrationTokenHealth,
+  processAiWorkerJob,
+  processBrowserJob,
+  processNodeJob,
+  processSocialPublishJob,
+  REGISTERED_WORKER_FLEET,
+  WORKER_QUEUE_NAMES,
+} from './worker.module';
 
 export interface WorkerRuntimeHandle {
   name: string;
@@ -8,13 +19,12 @@ export interface WorkerRuntimeHandle {
 /**
  * Dedicated worker runtime coordinator for LWflow background fleets:
  * - Workflow Execution Worker (Temporal)
- * - Node / AI / Social Media / Browser / Notification / Retry Workers (BullMQ)
+ * - Node / Integration / Social Media / AI / Browser / Notification / Retry Workers (BullMQ)
  * - Timezone Cron Scheduler Worker
  *
- * Gracefully degrades when external Redis or Temporal servers are not running locally,
- * reporting exact dependency state rather than faking active daemon connections.
+ * Gracefully stands by when external Redis or Temporal servers are not configured locally.
  */
-export async function startWorkerFleet(): Promise<{ handles: WorkerRuntimeHandle[] }> {
+export async function startWorkerFleet(): Promise<{ handles: WorkerRuntimeHandle[]; fleet: readonly string[] }> {
   const handles: WorkerRuntimeHandle[] = [];
   const temporalAddress = process.env.TEMPORAL_ADDRESS;
   const redisUrl = process.env.REDIS_URL;
@@ -22,17 +32,54 @@ export async function startWorkerFleet(): Promise<{ handles: WorkerRuntimeHandle
   logSafe('info', 'worker-boot', 'Initializing LWflow background worker fleet', [], {
     temporalConfigured: Boolean(temporalAddress),
     redisConfigured: Boolean(redisUrl),
+    fleetCount: REGISTERED_WORKER_FLEET.length,
   });
 
-  if (!temporalAddress && !redisUrl) {
+  if (redisUrl) {
+    const connection = new IORedis(redisUrl, { maxRetriesPerRequest: null, lazyConnect: true });
+    const nodeWorker = new Worker(
+      WORKER_QUEUE_NAMES.NODE,
+      async (job) => processNodeJob(job.data),
+      { connection: connection as never },
+    );
+    const integrationWorker = new Worker(
+      WORKER_QUEUE_NAMES.INTEGRATION,
+      async (job) => evaluateIntegrationTokenHealth(job.data),
+      { connection: connection as never },
+    );
+    const socialWorker = new Worker(
+      WORKER_QUEUE_NAMES.SOCIAL,
+      async (job) => processSocialPublishJob(job.data),
+      { connection: connection as never },
+    );
+    const aiWorker = new Worker(
+      WORKER_QUEUE_NAMES.AI,
+      async (job) => processAiWorkerJob(job.data),
+      { connection: connection as never },
+    );
+    const browserWorker = new Worker(
+      WORKER_QUEUE_NAMES.BROWSER,
+      async (job) => processBrowserJob(job.data),
+      { connection: connection as never },
+    );
+
+    const bullWorkers = [nodeWorker, integrationWorker, socialWorker, aiWorker, browserWorker];
+    handles.push({
+      name: 'bullmq-worker-pool',
+      stop: async () => {
+        await Promise.all(bullWorkers.map((w) => w.close()));
+        await connection.quit().catch(() => undefined);
+      },
+    });
+  } else {
     logSafe(
       'warn',
       'worker-boot',
-      'TEMPORAL_ADDRESS and REDIS_URL are unset; workers standing by cleanly until external infrastructure is configured.',
+      'REDIS_URL is unset; BullMQ workers standing by cleanly until Redis is configured.',
     );
   }
 
-  return { handles };
+  return { handles, fleet: REGISTERED_WORKER_FLEET };
 }
 
 if (require.main === module) {

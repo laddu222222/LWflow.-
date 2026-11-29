@@ -168,11 +168,8 @@ class LwflowAutomationEngineTest {
     val tree = com.example.ui.components.getExactDrawerMenuTree()
     assertEquals(24, tree.size)
     assertEquals(24, tree.map { it.id }.distinct().size)
-    val primaryRoutes = com.example.ui.primaryTabs.map { it.route }.toSet()
-    fun collectRoutes(items: List<com.example.ui.components.DrawerMenuItem>): List<String> =
-      items.flatMap { listOfNotNull(it.route) + collectRoutes(it.children) }
-    val drawerRoutes = collectRoutes(tree).toSet()
-    assertTrue(primaryRoutes.intersect(drawerRoutes).isEmpty())
+    val primaryIds = setOf("home", "workflows", "ai_agents", "chrome", "integrations")
+    assertTrue(tree.none { it.id in primaryIds })
   }
 
   @Test

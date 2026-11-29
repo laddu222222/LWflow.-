@@ -1,4 +1,4 @@
-import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Inject, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { defaultNodeRegistry } from '@lwflow/node-sdk';
 import {
   validateWorkflowGraph,
@@ -7,7 +7,8 @@ import {
 } from '@lwflow/workflow-schema';
 import type { WorkflowLifecycleStatus } from '@lwflow/shared-types';
 import { createId, sha256Hex } from '@lwflow/utilities';
-import { DataStoreService, type WorkflowEntity, type WorkflowVersionEntity } from '../../database/store.service';
+import { DataStoreService, type WorkflowEntity, type WorkflowFolderEntity, type WorkflowVersionEntity } from '../../database/store.service';
+import { PrismaPersistenceService } from '../../database/prisma-persistence.service';
 
 export interface WorkflowTemplateSummary {
   id: string;
@@ -56,13 +57,16 @@ const BUILTIN_TEMPLATES: WorkflowTemplateSummary[] = [
 
 @Injectable()
 export class WorkflowsService {
-  constructor(@Inject(DataStoreService) private readonly store: DataStoreService) {}
+  constructor(
+    @Inject(DataStoreService) private readonly store: DataStoreService,
+    @Optional() @Inject(PrismaPersistenceService) private readonly prisma?: PrismaPersistenceService,
+  ) {}
 
   listWorkflows(
     workspaceId: string,
-    filters?: { status?: string; search?: string; favorite?: boolean; folderId?: string },
+    filters?: { status?: string; search?: string; favorite?: boolean; folderId?: string; page?: number; pageSize?: number },
   ) {
-    return Array.from(this.store.workflows.values())
+    const items = Array.from(this.store.workflows.values())
       .filter((w) => w.workspaceId === workspaceId)
       .filter((w) => !filters?.status || w.status === filters.status)
       .filter((w) => filters?.favorite === undefined || w.isFavorite === filters.favorite)
@@ -74,6 +78,80 @@ export class WorkflowsService {
       })
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
       .map((w) => this.hydrateWorkflow(w));
+
+    if (filters?.page && filters?.pageSize) {
+      const start = Math.max(0, (filters.page - 1) * filters.pageSize);
+      return items.slice(start, start + filters.pageSize);
+    }
+    return items;
+  }
+
+  // ==================== FOLDERS CRUD ====================
+  listFolders(workspaceId: string) {
+    return Array.from(this.store.folders.values())
+      .filter((f) => f.workspaceId === workspaceId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  createFolder(workspaceId: string, actorUserId: string, name: string) {
+    const clean = name.trim();
+    if (!clean) throw new BadRequestException('Folder name cannot be empty.');
+    const duplicate = Array.from(this.store.folders.values()).find(
+      (f) => f.workspaceId === workspaceId && f.name.toLowerCase() === clean.toLowerCase(),
+    );
+    if (duplicate) throw new BadRequestException(`Folder "${clean}" already exists.`);
+    const id = createId('fld');
+    const folder: WorkflowFolderEntity = {
+      id,
+      workspaceId,
+      name: clean,
+      createdAt: new Date(),
+    };
+    this.store.folders.set(id, folder);
+    this.store.recordAudit({
+      workspaceId,
+      actorUserId,
+      action: 'workflow_folder.created',
+      resourceType: 'workflow_folder',
+      resourceId: id,
+      metadata: { name: clean },
+    });
+    return folder;
+  }
+
+  renameFolder(workspaceId: string, folderId: string, actorUserId: string, name: string) {
+    const folder = this.store.folders.get(folderId);
+    if (!folder || folder.workspaceId !== workspaceId) throw new NotFoundException('Folder not found.');
+    folder.name = name.trim();
+    this.store.recordAudit({
+      workspaceId,
+      actorUserId,
+      action: 'workflow_folder.renamed',
+      resourceType: 'workflow_folder',
+      resourceId: folderId,
+      metadata: { name: folder.name },
+    });
+    return folder;
+  }
+
+  deleteFolder(workspaceId: string, folderId: string, actorUserId: string) {
+    const folder = this.store.folders.get(folderId);
+    if (!folder || folder.workspaceId !== workspaceId) throw new NotFoundException('Folder not found.');
+    for (const wf of this.store.workflows.values()) {
+      if (wf.workspaceId === workspaceId && wf.folderId === folderId) {
+        wf.folderId = null;
+      }
+    }
+    this.store.folders.delete(folderId);
+    this.store.recordAudit({
+      workspaceId,
+      actorUserId,
+      action: 'workflow_folder.deleted',
+      resourceType: 'workflow_folder',
+      resourceId: folderId,
+      metadata: { name: folder.name },
+    });
+    return { deleted: true, folderId };
   }
 
   getWorkflow(workspaceId: string, workflowId: string) {
@@ -131,6 +209,17 @@ export class WorkflowsService {
 
     this.store.workflowVersions.set(verId, version);
     this.store.workflows.set(wfId, wf);
+    void this.prisma?.persistWorkflowRecord(wf);
+    void this.prisma?.persistWorkflowVersionRecord({
+      id: version.id,
+      workflowId: version.workflowId,
+      versionNumber: version.versionNumber,
+      changelog: version.changelog,
+      graphJson: { nodes: version.nodes, connections: version.connections },
+      checksum: version.checksum,
+      isPublished: version.isPublished,
+      createdById: version.createdById,
+    });
     this.store.recordAudit({
       workspaceId: input.workspaceId,
       actorUserId: input.actorUserId,
@@ -190,7 +279,7 @@ export class WorkflowsService {
     }
     if (patch.status !== undefined) {
       wf.status = patch.status;
-      if (patch.status === 'archived') wf.archivedAt = new Date();
+      wf.archivedAt = patch.status === 'archived' ? new Date() : null;
     }
 
     // Create immutable version whenever graph changes or explicitly requested
@@ -212,9 +301,20 @@ export class WorkflowsService {
       this.store.workflowVersions.set(newVerId, ver);
       wf.currentVersionNo = nextVersionNo;
       wf.activeVersionId = newVerId;
+      void this.prisma?.persistWorkflowVersionRecord({
+        id: ver.id,
+        workflowId: ver.workflowId,
+        versionNumber: ver.versionNumber,
+        changelog: ver.changelog,
+        graphJson: { nodes: ver.nodes, connections: ver.connections },
+        checksum: ver.checksum,
+        isPublished: ver.isPublished,
+        createdById: ver.createdById,
+      });
     }
 
     wf.updatedAt = new Date();
+    void this.prisma?.persistWorkflowRecord(wf);
     this.store.recordAudit({
       workspaceId,
       actorUserId,
@@ -225,6 +325,21 @@ export class WorkflowsService {
     });
 
     return this.hydrateWorkflow(wf);
+  }
+
+  archiveWorkflow(workspaceId: string, workflowId: string, actorUserId: string) {
+    return this.updateWorkflow(workspaceId, workflowId, actorUserId, { status: 'archived' });
+  }
+
+  restoreWorkflow(workspaceId: string, workflowId: string, actorUserId: string) {
+    return this.updateWorkflow(workspaceId, workflowId, actorUserId, { status: 'draft' });
+  }
+
+  toggleFavorite(workspaceId: string, workflowId: string, actorUserId: string, isFavorite?: boolean) {
+    const wf = this.getWorkflow(workspaceId, workflowId);
+    return this.updateWorkflow(workspaceId, workflowId, actorUserId, {
+      isFavorite: isFavorite ?? !wf.isFavorite,
+    });
   }
 
   duplicateWorkflow(workspaceId: string, workflowId: string, actorUserId: string) {
@@ -293,6 +408,7 @@ export class WorkflowsService {
     wf.currentVersionNo = newVerNo;
     wf.activeVersionId = newVerId;
     wf.updatedAt = new Date();
+    void this.prisma?.persistWorkflowRecord(wf);
     this.store.recordAudit({
       workspaceId,
       actorUserId,

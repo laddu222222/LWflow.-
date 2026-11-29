@@ -1,9 +1,11 @@
-import { Injectable, Inject, NotFoundException, BadRequestException, OnModuleInit } from '@nestjs/common';
+import { Injectable, Inject, NotFoundException, BadRequestException, OnModuleInit, Optional } from '@nestjs/common';
 import { executeWorkflowGraph } from '@lwflow/execution-engine';
 import { defaultNodeRegistry } from '@lwflow/node-sdk';
 import { validateWorkflowGraph } from '@lwflow/workflow-schema';
 import { createId } from '@lwflow/utilities';
+import { telemetry } from '../../common/telemetry';
 import { DataStoreService, type ExecutionEntity } from '../../database/store.service';
+import { PrismaPersistenceService } from '../../database/prisma-persistence.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import { ApprovalsService } from '../approvals/approvals.service';
 import { AiService } from '../ai/ai.service';
@@ -17,6 +19,7 @@ export class ExecutionsService implements OnModuleInit {
     @Inject(CredentialsService) private readonly credentials: CredentialsService,
     @Inject(ApprovalsService) private readonly approvals: ApprovalsService,
     @Inject(AiService) private readonly ai: AiService,
+    @Optional() @Inject(PrismaPersistenceService) private readonly prisma?: PrismaPersistenceService,
   ) {}
 
   onModuleInit() {
@@ -25,12 +28,17 @@ export class ExecutionsService implements OnModuleInit {
     });
   }
 
-  listExecutions(workspaceId: string, status?: string, workflowId?: string) {
-    return Array.from(this.store.executions.values())
+  listExecutions(workspaceId: string, status?: string, workflowId?: string, page?: number, pageSize?: number) {
+    const items = Array.from(this.store.executions.values())
       .filter((e) => e.workspaceId === workspaceId)
       .filter((e) => !status || e.status === status)
       .filter((e) => !workflowId || e.workflowId === workflowId)
       .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
+    if (page && pageSize) {
+      const start = Math.max(0, (page - 1) * pageSize);
+      return items.slice(start, start + pageSize);
+    }
+    return items;
   }
 
   getExecution(workspaceId: string, executionId: string) {
@@ -326,6 +334,8 @@ export class ExecutionsService implements OnModuleInit {
     if (res.status !== 'WAITING_APPROVAL') {
       entity.finishedAt = new Date();
     }
+    telemetry.recordExecutionOutcome(entity.status);
+    void this.prisma?.persistExecutionRecord(entity);
   }
 
   private recordExecutionNotification(exec: ExecutionEntity, userId: string) {

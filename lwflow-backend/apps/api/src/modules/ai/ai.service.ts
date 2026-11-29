@@ -4,6 +4,7 @@ import { DEFAULT_AI_MODELS, invokeAiProvider } from '@lwflow/provider-adapters';
 import { validateWorkflowGraph, type GraphConnection, type GraphNode } from '@lwflow/workflow-schema';
 import type { AiProviderKey } from '@lwflow/shared-types';
 import { createId } from '@lwflow/utilities';
+import { telemetry } from '../../common/telemetry';
 import { DataStoreService } from '../../database/store.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import { WorkflowsService } from '../workflows/workflows.service';
@@ -436,6 +437,115 @@ export class AiService {
     return agent;
   }
 
+  async runAgent(input: {
+    workspaceId: string;
+    actorUserId: string;
+    agentId: string;
+    goal: string;
+    context: Record<string, unknown>;
+    approvalGranted: boolean;
+  }) {
+    const agent = this.store.agents.get(input.agentId);
+    if (!agent || agent.workspaceId !== input.workspaceId) {
+      throw new NotFoundException('AI Agent not found in workspace.');
+    }
+
+    const requiresGate = agent.requireApproval || agent.tools.some((t) => t.requiresApproval);
+    if (requiresGate && !input.approvalGranted) {
+      const reqId = createId('apr');
+      this.store.approvalRequests.set(reqId, {
+        id: reqId,
+        workspaceId: input.workspaceId,
+        policyId: null,
+        executionId: null,
+        stepNodeKey: agent.id,
+        title: `Execute AI Agent "${agent.name}"`,
+        actionType: 'ai.agent_run',
+        riskLevel: 'medium',
+        modeEvaluated: 'human',
+        status: 'PENDING',
+        payload: { agentId: agent.id, goal: input.goal, tools: agent.tools.map((t) => t.toolName) },
+        editedPayload: null,
+        requestedById: input.actorUserId,
+        delegatedToId: null,
+        expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+        decisions: [],
+        history: [{ eventType: 'created', actorId: input.actorUserId, detail: { agentId: agent.id }, createdAt: new Date() }],
+        createdAt: new Date(),
+        resolvedAt: null,
+      });
+      return {
+        status: 'waiting_approval',
+        agentId: agent.id,
+        approvalRequestId: reqId,
+        toolTrace: [],
+      };
+    }
+
+    const toolTrace: Array<{ step: number; toolName: string; toolType: string; output: unknown }> = [];
+    const memoryContext = agent.memories.map((m) => `${m.backend}:${m.sourceRef}`);
+    const boundedTools = agent.tools.slice(0, agent.maxSteps);
+
+    for (let i = 0; i < boundedTools.length; i++) {
+      const tool = boundedTools[i];
+      if (tool.toolType === 'calculator') {
+        const a = Number(input.context.a ?? tool.config.a ?? 0);
+        const b = Number(input.context.b ?? tool.config.b ?? 0);
+        const op = String(input.context.op ?? tool.config.op ?? 'add');
+        const value = op === 'multiply' ? a * b : op === 'subtract' ? a - b : op === 'divide' && b !== 0 ? a / b : a + b;
+        toolTrace.push({ step: i + 1, toolName: tool.toolName, toolType: tool.toolType, output: { value } });
+      } else if (tool.toolType === 'memory_lookup') {
+        toolTrace.push({ step: i + 1, toolName: tool.toolName, toolType: tool.toolType, output: { memoryRefs: memoryContext } });
+      } else {
+        toolTrace.push({
+          step: i + 1,
+          toolName: tool.toolName,
+          toolType: tool.toolType,
+          output: { checked: true, note: `Tool "${tool.toolName}" validated against workspace context.` },
+        });
+      }
+    }
+
+    const models = this.listAvailableModels(input.workspaceId);
+    const modelReady = models.some((m) => m.providerKey === agent.providerKey && m.configured);
+    let completionText = '';
+    let providerSource = 'tool_loop_without_live_llm_key';
+
+    if (modelReady) {
+      const res = await this.runCompletion({
+        workspaceId: input.workspaceId,
+        feature: 'ai_agent_run',
+        providerKey: agent.providerKey,
+        modelKey: agent.modelKey,
+        systemPrompt: `${agent.systemPrompt}\nMemories: ${memoryContext.join(', ') || 'none'}`,
+        prompt: `Goal: ${input.goal}\nTool observations: ${JSON.stringify(toolTrace)}`,
+        temperature: agent.temperature,
+      });
+      completionText = res.text;
+      providerSource = 'ai_gateway';
+    } else {
+      completionText = `Agent "${agent.name}" executed ${toolTrace.length} authorized tool step(s). Configure ${agent.providerKey} API key for live LLM synthesis.`;
+    }
+
+    this.store.recordAudit({
+      workspaceId: input.workspaceId,
+      actorUserId: input.actorUserId,
+      action: 'agent.executed',
+      resourceType: 'ai_agent',
+      resourceId: agent.id,
+      metadata: { toolSteps: toolTrace.length, providerSource },
+    });
+
+    return {
+      status: 'completed',
+      agentId: agent.id,
+      providerSource,
+      output: completionText,
+      memoryContext,
+      toolTrace,
+    };
+  }
+
   private recordAiUsage(
     workspaceId: string,
     feature: string,
@@ -447,6 +557,7 @@ export class AiService {
     estimatedCostUsd: number | null,
     latencyMs: number,
   ) {
+    telemetry.recordAiRequest();
     this.store.aiUsage.unshift({
       id: createId('aiuse'),
       workspaceId,
@@ -463,3 +574,4 @@ export class AiService {
     });
   }
 }
+

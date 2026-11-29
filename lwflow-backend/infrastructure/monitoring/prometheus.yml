@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: lwflow-api
+    metrics_path: /api/v1/analytics/metrics
+    params:
+      format: [prometheus]
+    static_configs:
+      - targets: ['api:3000']
