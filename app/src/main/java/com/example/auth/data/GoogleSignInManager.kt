@@ -84,13 +84,24 @@ class GoogleSignInManager(private val context: Context) {
       return GoogleCredentialResult.Failure("Another Google sign-in request is still finishing. Please wait a moment and retry.")
     }
     return try {
-      // Try standard CredentialManager GetGoogleIdOption first for seamless account sheet;
-      // fall back to GetSignInWithGoogleOption if needed.
-      val option =
-        GetSignInWithGoogleOption.Builder(serverClientId = clientId)
-          .build()
-      val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-      val response = manager.getCredential(activity, request)
+      // Primary: explicit Sign in with Google flow via Web OAuth client ID (default_web_client_id).
+      val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+      val primaryRequest = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+      val response =
+        try {
+          manager.getCredential(activity, primaryRequest)
+        } catch (primaryNoCred: NoCredentialException) {
+          // Account-picker fallback: request all Google accounts on device without pre-filtering.
+          Log.d(TAG, "Primary Google sign-in returned NoCredentialException; trying account-picker fallback.")
+          val pickerOption =
+            GetGoogleIdOption.Builder()
+              .setFilterByAuthorizedAccounts(false)
+              .setServerClientId(clientId)
+              .setAutoSelectEnabled(false)
+              .build()
+          val fallbackRequest = GetCredentialRequest.Builder().addCredentialOption(pickerOption).build()
+          manager.getCredential(activity, fallbackRequest)
+        }
       extractGoogleToken(response.credential)
     } catch (e: CancellationException) {
       throw e
@@ -109,7 +120,7 @@ class GoogleSignInManager(private val context: Context) {
       }
     } catch (e: NoCredentialException) {
       val detail = e.errorMessage?.toString() ?: e.localizedMessage
-      Log.w(TAG, "No credential returned: type=${e.type} detail=$detail")
+      Log.w(TAG, "No credential returned after fallback: type=${e.type} detail=$detail")
       GoogleCredentialResult.Failure(
         "NoCredentialException: ${detail ?: "No Google account available or verify SHA-1 / OAuth Web Client ID."}"
       )

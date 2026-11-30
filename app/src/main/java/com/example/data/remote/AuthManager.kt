@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "Auth"
 
-private fun isPlaceholderFirebaseOptions(options: FirebaseOptions): Boolean {
+internal fun isPlaceholderFirebaseOptions(options: FirebaseOptions): Boolean {
   val projectId = options.projectId.orEmpty().trim()
   val apiKey = options.apiKey.trim()
   val appId = options.applicationId.trim()
