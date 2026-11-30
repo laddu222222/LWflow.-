@@ -192,7 +192,7 @@ jobs:
                       "client_type": 1,
                       "android_info": {
                         "package_name": "com.aistudio.lwflow.k7m4xp",
-                        "certificate_hash": "38662b763e9e0cbd7fd33770ce98b2e6ed71a012"
+                        "certificate_hash": "6cff22b155e13232cdc4ca29b06d6e0e68cf5c00"
                       }
                     },
                     {
