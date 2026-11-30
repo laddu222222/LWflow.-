@@ -29,7 +29,7 @@ data class LwflowThemePreset(
 object LwflowThemeCatalog {
   val presets: List<LwflowThemePreset> =
     listOf(
-      LwflowThemePreset("signature_lwflow", "Signature LWflow", "Signature", 0xFF4F46E5, 0xFF059669, 0xFF7C3AED),
+      LwflowThemePreset("signature_lwflow", "Signature LWflow", "Signature", 0xFF8B5CF6, 0xFF22D3EE, 0xFF3B82F6),
       LwflowThemePreset("aurora_glass", "Aurora Glass", "Glass", 0xFF0EA5E9, 0xFF10B981, 0xFF8B5CF6),
       LwflowThemePreset("arctic_glass", "Arctic Glass", "Glass", 0xFF0284C7, 0xFF0D9488, 0xFF6366F1),
       LwflowThemePreset("emerald_glass", "Emerald Glass", "Glass", 0xFF059669, 0xFF0284C7, 0xFF14B8A6),
@@ -220,10 +220,10 @@ val LwflowShapes = buildLwflowShapes(14)
 
 @Composable
 fun LWflowTheme(
-  darkTheme: Boolean = isSystemInDarkTheme(),
+  darkTheme: Boolean = true,
   themePresetId: String = "signature_lwflow",
-  fontChoice: AppFontChoice = AppFontChoice.PLUS_JAKARTA_SANS,
-  cornerRadiusDp: Int = 14,
+  fontChoice: AppFontChoice = AppFontChoice.INTER,
+  cornerRadiusDp: Int = 16,
   dynamicColor: Boolean = false,
   content: @Composable () -> Unit,
 ) {

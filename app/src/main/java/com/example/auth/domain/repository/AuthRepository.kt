@@ -14,6 +14,16 @@ interface AuthRepository {
 
   suspend fun signInWithGoogle(activity: Activity?): AuthUiState
 
+  suspend fun signInWithEmail(
+    email: String,
+    password: String,
+    createAccountIfMissing: Boolean = false,
+  ): AuthUiState =
+    AuthUiState.AuthenticationFailed(
+      "Email/Password sign-in is unavailable in this repository.",
+      isRetryable = false,
+    )
+
   suspend fun refreshSessionIfNeeded(): Result<AuthSession>
 
   suspend fun signOut(): AuthUiState

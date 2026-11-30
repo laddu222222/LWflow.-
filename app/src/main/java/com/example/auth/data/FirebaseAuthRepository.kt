@@ -16,6 +16,9 @@ import com.example.data.remote.safeFirebaseAuth
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.CancellationException
@@ -91,16 +94,14 @@ class FirebaseAuthRepository(
         return@withLock validateAndRestoreUser(currentUser)
       }
 
-      if (googleSignInManager.hasValidOAuthClientConfig()) {
-        when (val silent = googleSignInManager.trySilentSignIn()) {
-          is GoogleCredentialResult.Success -> {
-            return@withLock completeFirebaseCredentialSignIn(auth, silent.idToken)
-          }
-          else -> Unit
-        }
+      // Check existing persisted local mode cleanly without forcing Google One-Tap popup on launch
+      val persisted = sessionManager.readPersistedSession()
+      if (persisted?.isLocalSandbox == true) {
+        val sandbox = sessionManager.saveLocalSandboxSession()
+        _authState.value = AuthUiState.Authenticated(sandbox)
+        return@withLock AuthUiState.Authenticated(sandbox)
       }
 
-      sessionManager.clearSession()
       _authState.value = AuthUiState.SignedOut
       AuthUiState.SignedOut
     }
@@ -158,20 +159,98 @@ class FirebaseAuthRepository(
       }
     }
 
+  override suspend fun signInWithEmail(
+    email: String,
+    password: String,
+    createAccountIfMissing: Boolean,
+  ): AuthUiState =
+    authMutex.withLock {
+      val cleanEmail = email.trim()
+      if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+        val err = AuthUiState.AuthenticationFailed("Enter a valid email address.", isRetryable = true)
+        _authState.value = err
+        return@withLock err
+      }
+      if (password.length < 6) {
+        val err = AuthUiState.AuthenticationFailed("Password must be at least 6 characters.", isRetryable = true)
+        _authState.value = err
+        return@withLock err
+      }
+      val auth = firebaseAuth
+      if (auth == null) {
+        val err =
+          AuthUiState.AuthenticationFailed(
+            "Firebase Authentication is not configured (missing or placeholder google-services.json).",
+            isRetryable = false,
+          )
+        _authState.value = err
+        return@withLock err
+      }
+      val isOnline = runCatching { connectivityObserver.isOnline.first() }.getOrDefault(true)
+      if (!isOnline) {
+        val offline = AuthUiState.NetworkUnavailable("No internet connection detected. Reconnect to sign in.")
+        _authState.value = offline
+        return@withLock offline
+      }
+
+      _authState.value = AuthUiState.Authenticating
+      try {
+        val result =
+          if (createAccountIfMissing) {
+            auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+          } else {
+            auth.signInWithEmailAndPassword(cleanEmail, password).await()
+          }
+        val user =
+          result.user
+            ?: run {
+              val err = AuthUiState.AuthenticationFailed("Firebase returned no authenticated user.")
+              _authState.value = err
+              return@withLock err
+            }
+        finalizeAuthenticatedFirebaseUser(user)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: FirebaseNetworkException) {
+        val netState = AuthUiState.NetworkUnavailable("Network unavailable while signing in.")
+        _authState.value = netState
+        netState
+      } catch (e: FirebaseAuthInvalidUserException) {
+        val err = AuthUiState.AuthenticationFailed("No account found for $cleanEmail. Toggle 'Create Account' to register.")
+        _authState.value = err
+        err
+      } catch (e: FirebaseAuthInvalidCredentialsException) {
+        val err = AuthUiState.AuthenticationFailed("Incorrect email or password.")
+        _authState.value = err
+        err
+      } catch (e: FirebaseAuthUserCollisionException) {
+        val err = AuthUiState.AuthenticationFailed("An account already exists for $cleanEmail. Switch to Sign In.")
+        _authState.value = err
+        err
+      } catch (e: FirebaseAuthException) {
+        val err = AuthUiState.AuthenticationFailed(e.localizedMessage ?: "Sign-in rejected (${e.errorCode}).")
+        _authState.value = err
+        err
+      } catch (e: Exception) {
+        val err = AuthUiState.AuthenticationFailed(e.localizedMessage ?: "Email sign-in failed unexpectedly.")
+        _authState.value = err
+        err
+      }
+    }
+
   override suspend fun refreshSessionIfNeeded(): Result<AuthSession> {
     val auth = firebaseAuth
     val currentUser = auth?.currentUser
     if (currentUser == null) {
-      handleSessionExpired("Your session is no longer active. Please sign in again.")
       return Result.failure(IllegalStateException("Not authenticated"))
     }
     val persistedWs = sessionManager.readPersistedSession()?.activeWorkspaceId ?: "ws_default"
     val refreshed = sessionManager.refreshFirebaseSessionIfNeeded(currentUser, persistedWs, forceRefresh = false)
-    if (refreshed.isFailure) {
-      handleSessionExpired("Session token refresh failed. Please reauthenticate with Google.")
-    } else {
+    if (refreshed.isSuccess) {
       val session = refreshed.getOrThrow()
       _authState.value = AuthUiState.Authenticated(session)
+    } else {
+      handleSessionExpired("Session token refresh failed. Please sign in again.")
     }
     return refreshed
   }
@@ -222,34 +301,7 @@ class FirebaseAuthRepository(
             _authState.value = err
             return err
           }
-
-      _authState.value = AuthUiState.CreatingAccount
-      runCatching {
-        withTimeoutOrNull(8_000L) {
-          automationRepository.ensureOperatorAndDefaultWorkspace(user).onFailure { err ->
-            Log.w(TAG, "Workspace provisioning returned failure: ${err.localizedMessage}")
-          }
-        }
-      }.onFailure { err ->
-        if (err is CancellationException) throw err
-        Log.w(TAG, "Workspace provisioning skipped: ${err.javaClass.simpleName}")
-      }
-
-      _authState.value = AuthUiState.LoadingWorkspace
-      val persistedWs = sessionManager.readPersistedSession()?.activeWorkspaceId ?: "ws_default"
-      val sessionRes = sessionManager.refreshFirebaseSessionIfNeeded(user, persistedWs, forceRefresh = false)
-      sessionRes.fold(
-        onSuccess = { session ->
-          _authState.value = AuthUiState.Authenticated(session)
-          AuthUiState.Authenticated(session)
-        },
-        onFailure = { err ->
-          val failState =
-            AuthUiState.AuthenticationFailed(err.localizedMessage ?: "Failed to verify session token.")
-          _authState.value = failState
-          failState
-        },
-      )
+      finalizeAuthenticatedFirebaseUser(user)
     } catch (e: CancellationException) {
       throw e
     } catch (_: FirebaseNetworkException) {
@@ -271,11 +323,40 @@ class FirebaseAuthRepository(
     }
   }
 
+  private suspend fun finalizeAuthenticatedFirebaseUser(user: FirebaseUser): AuthUiState {
+    _authState.value = AuthUiState.CreatingAccount
+    runCatching {
+      withTimeoutOrNull(8_000L) {
+        automationRepository.ensureOperatorAndDefaultWorkspace(user).onFailure { err ->
+          Log.w(TAG, "Workspace provisioning returned failure: ${err.localizedMessage}")
+        }
+      }
+    }.onFailure { err ->
+      if (err is CancellationException) throw err
+      Log.w(TAG, "Workspace provisioning skipped: ${err.javaClass.simpleName}")
+    }
+
+    _authState.value = AuthUiState.LoadingWorkspace
+    val persistedWs = sessionManager.readPersistedSession()?.activeWorkspaceId ?: "ws_default"
+    val sessionRes = sessionManager.refreshFirebaseSessionIfNeeded(user, persistedWs, forceRefresh = false)
+    return sessionRes.fold(
+      onSuccess = { session ->
+        _authState.value = AuthUiState.Authenticated(session)
+        AuthUiState.Authenticated(session)
+      },
+      onFailure = { err ->
+        val failState =
+          AuthUiState.AuthenticationFailed(err.localizedMessage ?: "Failed to verify session token.")
+        _authState.value = failState
+        failState
+      },
+    )
+  }
+
   private suspend fun validateAndRestoreUser(user: FirebaseUser): AuthUiState {
     val persistedWs = sessionManager.readPersistedSession()?.activeWorkspaceId ?: "ws_default"
     val isOnline = runCatching { connectivityObserver.isOnline.first() }.getOrDefault(true)
     if (!isOnline) {
-      // Allow offline restoration of an existing verified Firebase user if not expired
       val cached = sessionManager.readPersistedSession()
       if (cached != null && cached.uid == user.uid && !sessionManager.isSessionExpired(cached.expiresAtEpochMs)) {
         val session =
@@ -306,7 +387,6 @@ class FirebaseAuthRepository(
       return AuthUiState.SignedOut
     }
 
-    // Ensure profile & workspace exist on subsequent sign-ins without creating duplicates or blocking login
     runCatching {
       withTimeoutOrNull(8_000L) {
         automationRepository.ensureOperatorAndDefaultWorkspace(user)

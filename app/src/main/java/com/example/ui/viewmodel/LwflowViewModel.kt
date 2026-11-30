@@ -10,6 +10,7 @@ import com.example.data.local.RecentSearchEntity
 import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.AutomationRepository
 import com.example.data.remote.McpDiscoveryResult
+import com.example.data.security.AndroidKeystoreVault
 import com.example.domain.engine.AiConversationMessage
 import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.engine.AiWorkflowGenerator
@@ -17,12 +18,22 @@ import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
 import com.example.domain.engine.WorkflowEngine
 import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiPreferencesState
+import com.example.domain.model.AiProviderConnection
 import com.example.domain.model.AiProviderType
+import com.example.domain.model.AiUsageStats
+import com.example.domain.model.ApprovalPolicyConfig
+import com.example.domain.model.ApprovalRequestStatus
+import com.example.domain.model.BrowserTaskPlan
+import com.example.domain.model.BrowserTaskStep
+import com.example.domain.model.ChromeBookmarkItem
+import com.example.domain.model.ChromeHistoryItem
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.CustomIntegration
 import com.example.domain.model.DashboardMetrics
 import com.example.domain.model.HttpExecutionPreview
 import com.example.domain.model.McpServerConnection
+import com.example.domain.model.PendingApprovalRequest
 import com.example.domain.model.ThemePreference
 import com.example.domain.model.UiState
 import com.example.domain.model.UserProfile
@@ -194,6 +205,80 @@ class LwflowViewModel(
   private val _isDiagnosingError = MutableStateFlow(false)
   val isDiagnosingError: StateFlow<Boolean> = _isDiagnosingError.asStateFlow()
 
+  private val vault by lazy { AndroidKeystoreVault(appContext) }
+
+  private val _pendingApprovals = MutableStateFlow<List<PendingApprovalRequest>>(emptyList())
+  val pendingApprovals: StateFlow<List<PendingApprovalRequest>> = _pendingApprovals.asStateFlow()
+
+  private val _aiChatMessages =
+    MutableStateFlow<List<AiConversationMessage>>(
+      listOf(
+        AiConversationMessage(
+          isUser = false,
+          text = "Hi! I am your LWflow AI Chat assistant. Ask about workflow logic, HTTPS/Webhook nodes, MCP servers, approval gates, or debugging errors.",
+        )
+      )
+    )
+  val aiChatMessages: StateFlow<List<AiConversationMessage>> = _aiChatMessages.asStateFlow()
+
+  private val _isSendingAiChat = MutableStateFlow(false)
+  val isSendingAiChat: StateFlow<Boolean> = _isSendingAiChat.asStateFlow()
+
+  private val _probingAiProviderId = MutableStateFlow<String?>(null)
+  val probingAiProviderId: StateFlow<String?> = _probingAiProviderId.asStateFlow()
+
+  private val _testingSingleNodeId = MutableStateFlow<String?>(null)
+  val testingSingleNodeId: StateFlow<String?> = _testingSingleNodeId.asStateFlow()
+
+  private val _browserTaskPlan = MutableStateFlow<BrowserTaskPlan?>(null)
+  val browserTaskPlan: StateFlow<BrowserTaskPlan?> = _browserTaskPlan.asStateFlow()
+
+  val approvalPolicy: StateFlow<ApprovalPolicyConfig> =
+    preferences.approvalRulesRaw
+      .map { ApprovalPolicyConfig.fromJsonString(it) }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ApprovalPolicyConfig())
+
+  val aiProviders: StateFlow<List<AiProviderConnection>> =
+    preferences.aiProvidersRaw
+      .map { AiProviderConnection.parseList(it) }
+      .stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        AiProviderConnection.defaultCatalog(),
+      )
+
+  val aiUsageStats: StateFlow<AiUsageStats> =
+    preferences.aiUsageRaw
+      .map { AiUsageStats.fromJsonString(it) }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AiUsageStats())
+
+  val aiPreferences: StateFlow<AiPreferencesState> =
+    combine(
+      preferences.aiDefaultModelId,
+      preferences.aiFallbackModelId,
+      preferences.aiStreamingEnabled,
+      preferences.aiPrivacyMode,
+      preferences.aiAutoSuggest,
+    ) { defModel, fallback, stream, privacy, autoSuggest ->
+      AiPreferencesState(
+        defaultModelId = defModel,
+        fallbackModelId = fallback,
+        streamingEnabled = stream,
+        privacyRedactionEnabled = privacy,
+        inlineAutoSuggest = autoSuggest,
+      )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AiPreferencesState())
+
+  val chromeBookmarks: StateFlow<List<ChromeBookmarkItem>> =
+    preferences.chromeBookmarksRaw
+      .map { ChromeBookmarkItem.parseList(it) }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ChromeBookmarkItem.defaults())
+
+  val chromeHistory: StateFlow<List<ChromeHistoryItem>> =
+    preferences.chromeHistoryRaw
+      .map { ChromeHistoryItem.parseList(it) }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
   val recentSearches: StateFlow<List<String>> =
     localDao.observeRecentSearches()
       .map { rows -> rows.map { it.query } }
@@ -203,7 +288,7 @@ class LwflowViewModel(
     preferences.themePreference.stateIn(
       viewModelScope,
       SharingStarted.WhileSubscribed(5000L),
-      ThemePreference.SYSTEM,
+      ThemePreference.DARK,
     )
 
   val themePresetId: StateFlow<String> =
@@ -217,14 +302,14 @@ class LwflowViewModel(
     preferences.fontChoice.stateIn(
       viewModelScope,
       SharingStarted.WhileSubscribed(5000L),
-      AppFontChoice.PLUS_JAKARTA_SANS,
+      AppFontChoice.INTER,
     )
 
   val cornerRadiusDp: StateFlow<Int> =
     preferences.cornerRadiusDp.stateIn(
       viewModelScope,
       SharingStarted.WhileSubscribed(5000L),
-      14,
+      16,
     )
 
   val favoriteWorkflowIds: StateFlow<Set<String>> =
@@ -825,6 +910,129 @@ class LwflowViewModel(
     }
   }
 
+  fun openWorkflowEditorFocusedOnNode(workflow: WorkflowDocument, focusNodeId: String?) {
+    val parsedNodes = workflow.parsedNodes()
+    val parsedEdges = workflow.parsedConnections()
+    val validFocus = focusNodeId?.takeIf { id -> parsedNodes.any { it.id == id } } ?: parsedNodes.firstOrNull()?.id
+    _editorState.value =
+      WorkflowEditorState(
+        workflowId = workflow.workflowId,
+        workspaceId = workflow.workspaceId,
+        name = workflow.name,
+        description = workflow.description.orEmpty(),
+        status = workflow.parsedStatus(),
+        version = workflow.version,
+        nodes = parsedNodes,
+        connections = parsedEdges,
+        selectedNodeId = validFocus,
+        validationResult = WorkflowEngine.validateWorkflow(parsedNodes, parsedEdges),
+        isDirty = false,
+      )
+  }
+
+  fun duplicateEditorNode(nodeId: String) {
+    _editorState.update { state ->
+      val original = state.nodes.firstOrNull { it.id == nodeId } ?: return@update state
+      val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val newNodeId = "node_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+      val copyNode =
+        original.copy(
+          id = newNodeId,
+          label = "${original.label} Copy",
+          posX = (original.posX + 48f).coerceIn(0f, 3000f),
+          posY = (original.posY + 72f).coerceIn(0f, 3000f),
+          lastTestOutput = "",
+          lastTestError = "",
+        )
+      val nextNodes = state.nodes + copyNode
+      state.copy(
+        nodes = nextNodes,
+        selectedNodeId = newNodeId,
+        validationResult = WorkflowEngine.validateWorkflow(nextNodes, state.connections),
+        isDirty = true,
+        undoStack = (state.undoStack + prev).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+    _snackbarMessage.value = "Duplicated selected node"
+  }
+
+  fun autoLayoutEditorNodes() {
+    _editorState.update { state ->
+      if (state.nodes.isEmpty()) return@update state
+      val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val arranged = WorkflowEngine.autoLayoutNodes(state.nodes, state.connections)
+      state.copy(
+        nodes = arranged,
+        isDirty = true,
+        undoStack = (state.undoStack + prev).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+    _snackbarMessage.value = "Auto-arranged nodes on canvas"
+  }
+
+  fun testSingleEditorNode(
+    node: WorkflowNode,
+    sampleInputJson: String = "{}",
+    onResult: (AutomationRepository.SingleNodeTestResult) -> Unit = {},
+  ) {
+    if (_testingSingleNodeId.value != null) return
+    viewModelScope.launch {
+      _testingSingleNodeId.value = node.id
+      try {
+        val result = repository.runSingleNodeTestPreview(node, sampleInputJson)
+        _editorState.update { state ->
+          val updated =
+            state.nodes.map { n ->
+              if (n.id == node.id) {
+                n.copy(
+                  lastTestOutput = if (result.succeeded) result.outputPreview else "",
+                  lastTestError = result.errorMessage.orEmpty(),
+                )
+              } else {
+                n
+              }
+            }
+          state.copy(nodes = updated)
+        }
+        onResult(result)
+        _snackbarMessage.value =
+          if (result.succeeded) "Node '${node.label}' passed (${result.durationMs}ms)"
+          else result.errorMessage ?: "Node '${node.label}' test failed"
+      } finally {
+        _testingSingleNodeId.value = null
+      }
+    }
+  }
+
+  fun suggestNodeFieldWithAi(
+    node: WorkflowNode,
+    fieldName: String,
+    currentValue: String,
+    onSuggested: (AiWorkflowGenerator.AiFieldSuggestion) -> Unit,
+  ) {
+    viewModelScope.launch {
+      val started = System.currentTimeMillis()
+      val modelId = aiPreferences.value.defaultModelId
+      val suggestion =
+        AiWorkflowGenerator.generateAiFieldSuggestion(
+          context = appContext,
+          node = node,
+          fieldName = fieldName,
+          currentValue = currentValue,
+          modelChoice = modelId,
+        )
+      recordAiUsage(
+        modelId = modelId,
+        featureName = "AI Field Assistant",
+        succeeded = suggestion.suggestedValue.isNotBlank(),
+        latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+      )
+      onSuggested(suggestion)
+    }
+  }
+
   fun runCurrentWorkflowTestPreview(onExecutionCreated: (String) -> Unit) {
     val current = _editorState.value
     if (current.isTesting) return
@@ -847,17 +1055,23 @@ class LwflowViewModel(
           nodeCount = current.nodes.size,
         )
       val result =
-        repository.runWorkflowTestPreview(
+        repository.runWorkflowTestPreviewWithApproval(
           userId = currentUserId,
           workflow = wfDoc,
           nodes = current.nodes,
           connections = current.connections,
+          policy = approvalPolicy.value,
         )
       _editorState.update { it.copy(isTesting = false) }
       result.fold(
-        onSuccess = { exec ->
-          _snackbarMessage.value = "Test preview ${exec.parsedStatus().label.lowercase()}"
-          onExecutionCreated(exec.executionId)
+        onSuccess = { outcome ->
+          if (outcome.pendingApproval != null) {
+            _pendingApprovals.update { listOf(outcome.pendingApproval) + it }
+            _snackbarMessage.value = "Paused at Approval Gate: ${outcome.pendingApproval.nodeLabel}"
+          } else {
+            _snackbarMessage.value = "Test preview ${outcome.execution.parsedStatus().label.lowercase()}"
+          }
+          onExecutionCreated(outcome.execution.executionId)
         },
         onFailure = { err ->
           _snackbarMessage.value = err.localizedMessage ?: "Test preview failed"
@@ -1315,10 +1529,17 @@ class LwflowViewModel(
     if (_isEnhancingPrompt.value) return
     _isEnhancingPrompt.value = true
     viewModelScope.launch {
+      val started = System.currentTimeMillis()
       try {
         val enhanced = AiWorkflowGenerator.enhancePromptWithAi(appContext, clean, modelChoice)
         _enhancedPrompt.value = enhanced
         _snackbarMessage.value = enhanced.sourceNote
+        recordAiUsage(
+          modelId = AiWorkflowGenerator.resolveGeminiModelId(modelChoice),
+          featureName = "Prompt Enhancer",
+          succeeded = enhanced.structuredPrompt.isNotBlank(),
+          latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+        )
       } finally {
         _isEnhancingPrompt.value = false
       }
@@ -1342,6 +1563,7 @@ class LwflowViewModel(
     _isGeneratingWorkflow.value = true
 
     viewModelScope.launch {
+      val started = System.currentTimeMillis()
       try {
         val snapshot = (dashboardState.value as? UiState.Success)?.data
         val connections = snapshot?.connections.orEmpty()
@@ -1353,6 +1575,12 @@ class LwflowViewModel(
             connectedAccounts = connections,
             attachments = attachments,
           )
+        recordAiUsage(
+          modelId = AiWorkflowGenerator.resolveGeminiModelId(model),
+          featureName = "AI Workflow Creator",
+          succeeded = proposal.nodes.isNotEmpty(),
+          latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+        )
         val summaryText =
           buildString {
             append("Generated '${proposal.title}' (${proposal.nodes.size} steps • ${proposal.sourceNote}).")
@@ -1426,9 +1654,16 @@ class LwflowViewModel(
 
     _isDiagnosingError.value = true
     viewModelScope.launch {
+      val started = System.currentTimeMillis()
       try {
         val diagnosis = AiWorkflowGenerator.diagnoseExecutionWithAi(appContext, exec, wf)
         _aiErrorDiagnosis.value = diagnosis
+        recordAiUsage(
+          modelId = "gemini-3.8-flash",
+          featureName = "AI Execution Assistant",
+          succeeded = true,
+          latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+        )
       } finally {
         _isDiagnosingError.value = false
       }
@@ -1599,5 +1834,320 @@ class LwflowViewModel(
       }
     }
   }
+
+  // ---- Approvals Center (Human / Auto / Conditional) ----
+
+  fun setApprovalPolicy(policy: ApprovalPolicyConfig) {
+    viewModelScope.launch {
+      preferences.saveApprovalRulesRaw(policy.toJsonString())
+      _snackbarMessage.value = "Approval policy updated to ${policy.mode.label}"
+    }
+  }
+
+  fun resolveApprovalRequest(requestId: String, approve: Boolean) {
+    val target = _pendingApprovals.value.firstOrNull { it.id == requestId } ?: return
+    _pendingApprovals.update { list ->
+      list.map { item ->
+        if (item.id == requestId) {
+          item.copy(status = if (approve) ApprovalRequestStatus.APPROVED else ApprovalRequestStatus.REJECTED)
+        } else {
+          item
+        }
+      }
+    }
+    if (!approve) {
+      _snackbarMessage.value = "Rejected '${target.nodeLabel}'"
+      return
+    }
+    val snapshot = (dashboardState.value as? UiState.Success)?.data
+    val wf = snapshot?.workflows?.firstOrNull { it.workflowId == target.workflowId }
+    val nodes = wf?.parsedNodes() ?: _editorState.value.nodes
+    val edges = wf?.parsedConnections() ?: _editorState.value.connections
+    val doc =
+      wf
+        ?: WorkflowDocument(
+          workflowId = target.workflowId,
+          workspaceId = snapshot?.activeWorkspace?.workspaceId ?: "ws_default",
+          name = target.workflowName,
+          status = WorkflowStatus.DRAFT.wireValue,
+        )
+    viewModelScope.launch {
+      val res =
+        repository.runWorkflowTestPreviewWithApproval(
+          userId = currentUserId,
+          workflow = doc,
+          nodes = nodes,
+          connections = edges,
+          policy = approvalPolicy.value,
+          approvedNodeIds = setOf(target.nodeId),
+        )
+      res.fold(
+        onSuccess = { outcome ->
+          if (outcome.pendingApproval != null) {
+            _pendingApprovals.update { listOf(outcome.pendingApproval) + it }
+            _snackbarMessage.value = "Approved '${target.nodeLabel}', paused on '${outcome.pendingApproval.nodeLabel}'"
+          } else {
+            _snackbarMessage.value = "Approved & completed '${target.workflowName}'"
+          }
+        },
+        onFailure = { err ->
+          _snackbarMessage.value = err.localizedMessage ?: "Failed resuming workflow"
+        },
+      )
+    }
+  }
+
+  // ---- AI Chat, Providers, Usage & Preferences ----
+
+  private fun recordAiUsage(
+    modelId: String,
+    featureName: String,
+    succeeded: Boolean,
+    latencyMs: Long,
+  ) {
+    viewModelScope.launch {
+      val updated = aiUsageStats.value.record(modelId, featureName, succeeded, latencyMs)
+      preferences.saveAiUsageRaw(updated.toJsonString())
+    }
+  }
+
+  fun sendAiChatMessage(prompt: String, modelChoice: String = aiPreferences.value.defaultModelId) {
+    val clean = prompt.trim()
+    if (clean.isBlank() || _isSendingAiChat.value) return
+    val historyPairs = _aiChatMessages.value.map { it.isUser to it.text }
+    _aiChatMessages.update { it + AiConversationMessage(isUser = true, text = clean) }
+    _isSendingAiChat.value = true
+
+    viewModelScope.launch {
+      val started = System.currentTimeMillis()
+      try {
+        val result =
+          AiWorkflowGenerator.answerAutomationChat(
+            context = appContext,
+            userPrompt = clean,
+            history = historyPairs,
+            modelChoice = modelChoice,
+          )
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        result.fold(
+          onSuccess = { reply ->
+            _aiChatMessages.update { it + AiConversationMessage(isUser = false, text = reply) }
+            recordAiUsage(modelChoice, "AI Chat", true, elapsed)
+          },
+          onFailure = { err ->
+            val msg = err.localizedMessage ?: "Unable to reach Gemini AI Chat."
+            _aiChatMessages.update {
+              it + AiConversationMessage(isUser = false, text = msg, isError = true)
+            }
+            recordAiUsage(modelChoice, "AI Chat", false, elapsed)
+          },
+        )
+      } finally {
+        _isSendingAiChat.value = false
+      }
+    }
+  }
+
+  fun clearAiChat() {
+    _aiChatMessages.value =
+      listOf(
+        AiConversationMessage(
+          isUser = false,
+          text = "Started a fresh AI Chat thread. Ask about workflow logic, nodes, or debugging.",
+        )
+      )
+  }
+
+  fun updateAiPreferences(state: AiPreferencesState) {
+    viewModelScope.launch {
+      preferences.setAiPreferences(
+        defaultModelId = state.defaultModelId,
+        fallbackModelId = state.fallbackModelId,
+        streaming = state.streamingEnabled,
+        privacyMode = state.privacyRedactionEnabled,
+        autoSuggest = state.inlineAutoSuggest,
+      )
+      _snackbarMessage.value = "AI preferences saved"
+    }
+  }
+
+  fun saveAndTestAiProvider(
+    providerId: String,
+    endpointUrl: String,
+    selectedModel: String,
+    rawApiKey: String,
+  ) {
+    if (_probingAiProviderId.value != null) return
+    viewModelScope.launch {
+      _probingAiProviderId.value = providerId
+      try {
+        val secretAlias = "ai_provider_$providerId"
+        val cleanKey = rawApiKey.trim()
+        if (cleanKey.isNotEmpty()) {
+          vault.storeSecret(secretAlias, cleanKey)
+        }
+        val activeKey = cleanKey.ifEmpty { vault.readSecret(secretAlias).orEmpty() }
+        val probe =
+          AiWorkflowGenerator.testProviderEndpoint(
+            context = appContext,
+            providerId = providerId,
+            endpointUrl = endpointUrl,
+            apiKey = activeKey,
+          )
+        val currentList = aiProviders.value
+        val updated =
+          currentList.map { item ->
+            if (item.providerId == providerId) {
+              item.copy(
+                endpointUrl = endpointUrl.trim().ifBlank { item.endpointUrl },
+                selectedModel = selectedModel.ifBlank { item.selectedModel },
+                hasKey = activeKey.isNotBlank(),
+                maskedKeyHint = if (activeKey.isNotBlank()) AndroidKeystoreVault.maskSecret(activeKey) else "",
+                verified = probe.ok,
+                lastStatusNote = probe.message,
+                lastCheckedEpochMs = System.currentTimeMillis(),
+              )
+            } else {
+              item
+            }
+          }
+        preferences.saveAiProvidersRaw(AiProviderConnection.serializeList(updated))
+        _snackbarMessage.value =
+          if (probe.ok) "${providerId.uppercase()} connected: ${probe.message}"
+          else "${providerId.uppercase()} check: ${probe.message}"
+      } finally {
+        _probingAiProviderId.value = null
+      }
+    }
+  }
+
+  fun disconnectAiProvider(providerId: String) {
+    viewModelScope.launch {
+      vault.deleteSecret("ai_provider_$providerId")
+      val updated =
+        aiProviders.value.map { item ->
+          if (item.providerId == providerId) {
+            item.copy(
+              hasKey = false,
+              maskedKeyHint = "",
+              verified = false,
+              lastStatusNote = "Disconnected",
+              lastCheckedEpochMs = System.currentTimeMillis(),
+            )
+          } else {
+            item
+          }
+        }
+      preferences.saveAiProvidersRaw(AiProviderConnection.serializeList(updated))
+      _snackbarMessage.value = "Removed key & disconnected $providerId"
+    }
+  }
+
+  // ---- Chrome Bookmarks, History & Browser Automation Plan ----
+
+  fun recordChromeVisit(title: String, url: String) {
+    val cleanUrl = url.trim()
+    if (cleanUrl.isBlank() || cleanUrl == "about:newtab") return
+    viewModelScope.launch {
+      val current = chromeHistory.value.filterNot { it.url == cleanUrl }
+      val next = listOf(ChromeHistoryItem(title = title.ifBlank { cleanUrl }, url = cleanUrl)) + current
+      preferences.saveChromeHistoryRaw(ChromeHistoryItem.serializeList(next.take(40)))
+    }
+  }
+
+  fun addChromeBookmark(title: String, url: String) {
+    val cleanUrl = url.trim()
+    if (cleanUrl.isBlank() || cleanUrl == "about:newtab") return
+    viewModelScope.launch {
+      val current = chromeBookmarks.value.filterNot { it.url == cleanUrl }
+      val next = listOf(ChromeBookmarkItem(title = title.ifBlank { cleanUrl }, url = cleanUrl)) + current
+      preferences.saveChromeBookmarksRaw(ChromeBookmarkItem.serializeList(next.take(30)))
+      _snackbarMessage.value = "Bookmarked ${title.ifBlank { cleanUrl }}"
+    }
+  }
+
+  fun removeChromeBookmark(url: String) {
+    viewModelScope.launch {
+      val next = chromeBookmarks.value.filterNot { it.url == url }
+      preferences.saveChromeBookmarksRaw(ChromeBookmarkItem.serializeList(next))
+    }
+  }
+
+  fun clearChromeBrowsingData() {
+    viewModelScope.launch {
+      preferences.saveChromeHistoryRaw("[]")
+      _snackbarMessage.value = "Cleared Chrome browsing history"
+    }
+  }
+
+  fun generateBrowserTaskPlan(goal: String, targetUrl: String) {
+    val cleanGoal = goal.trim()
+    if (cleanGoal.isBlank()) {
+      _snackbarMessage.value = "Describe a browser task goal first"
+      return
+    }
+    val lower = cleanGoal.lowercase()
+    val requiresSubmitGuardrail =
+      lower.contains("submit") ||
+        lower.contains("post") ||
+        lower.contains("buy") ||
+        lower.contains("delete") ||
+        lower.contains("send") ||
+        lower.contains("form")
+    val steps =
+      listOf(
+        BrowserTaskStep("step_nav", "Navigate & Verify HTTPS", "Load $targetUrl cleanly", requiresConfirmation = false),
+        BrowserTaskStep("step_dom", "Inspect Page DOM", "Extract headings, links & interactive elements", requiresConfirmation = false),
+        BrowserTaskStep(
+          "step_act",
+          if (requiresSubmitGuardrail) "Guarded Interactive Action" else "Extract Structured Summary",
+          cleanGoal,
+          requiresConfirmation = requiresSubmitGuardrail,
+        ),
+        BrowserTaskStep("step_snap", "Capture Screenshot & Output", "Record bitmap snapshot & JSON relay preview", requiresConfirmation = false),
+      )
+    _browserTaskPlan.value =
+      BrowserTaskPlan(
+        goal = cleanGoal,
+        targetUrl = targetUrl,
+        steps = steps,
+        isRunning = true,
+        isPaused = false,
+      )
+  }
+
+  fun togglePauseBrowserPlan() {
+    _browserTaskPlan.update { plan -> plan?.copy(isPaused = !plan.isPaused) }
+  }
+
+  fun stopBrowserPlan() {
+    _browserTaskPlan.value = null
+  }
+
+  fun markBrowserStepDone(stepId: String) {
+    _browserTaskPlan.update { plan ->
+      plan?.copy(
+        steps =
+          plan.steps.map { step ->
+            if (step.id == stepId) step.copy(status = "completed") else step
+          }
+      )
+    }
+  }
+
+  fun triggerCloudSync(backendUrl: String, workspaceId: String) {
+    viewModelScope.launch {
+      val res = repository.syncWorkspaceIfSignedIn(backendUrl, workspaceId)
+      res.fold(
+        onSuccess = { snap ->
+          _snackbarMessage.value = "Cloud synced (${snap.storageDetail})"
+        },
+        onFailure = { err ->
+          _snackbarMessage.value = err.localizedMessage ?: "Cloud sync unavailable"
+        },
+      )
+    }
+  }
 }
+
 

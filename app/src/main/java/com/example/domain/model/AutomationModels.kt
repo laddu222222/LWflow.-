@@ -197,6 +197,11 @@ data class WorkflowNode(
   val posX: Float = 80f,
   val posY: Float = 80f,
   val validationError: String? = null,
+  val timeoutMs: Int = 30000,
+  val retryCount: Int = 0,
+  val continueOnError: Boolean = false,
+  val lastTestOutput: String = "",
+  val lastTestError: String = "",
 ) {
   fun toFirestoreMap(): Map<String, Any> =
     mapOf(
@@ -209,6 +214,9 @@ data class WorkflowNode(
       "payloadTemplate" to payloadTemplate.take(1000),
       "posX" to posX.toDouble(),
       "posY" to posY.toDouble(),
+      "timeoutMs" to timeoutMs,
+      "retryCount" to retryCount,
+      "continueOnError" to continueOnError,
     )
 
   companion object {
@@ -223,6 +231,9 @@ data class WorkflowNode(
         payloadTemplate = (raw["payloadTemplate"] as? String).orEmpty().ifBlank { "{}" },
         posX = (raw["posX"] as? Number)?.toFloat() ?: 80f,
         posY = (raw["posY"] as? Number)?.toFloat() ?: 80f,
+        timeoutMs = (raw["timeoutMs"] as? Number)?.toInt() ?: 30000,
+        retryCount = (raw["retryCount"] as? Number)?.toInt() ?: 0,
+        continueOnError = (raw["continueOnError"] as? Boolean) ?: false,
       )
   }
 }

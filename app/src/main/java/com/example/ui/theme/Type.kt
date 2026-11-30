@@ -9,6 +9,13 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.AppFontChoice
 
+val InterFontFamily = FontFamily(
+  Font(R.font.inter, FontWeight.Normal),
+  Font(R.font.inter, FontWeight.Medium),
+  Font(R.font.inter, FontWeight.SemiBold),
+  Font(R.font.inter, FontWeight.Bold),
+)
+
 val DisplayFontFamily = FontFamily(
   Font(R.font.space_grotesk, FontWeight.Normal),
   Font(R.font.space_grotesk, FontWeight.Medium),
@@ -28,9 +35,10 @@ val MonoFontFamily = FontFamily(
   Font(R.font.jetbrains_mono, FontWeight.Medium),
 )
 
-fun buildLwflowTypography(fontChoice: AppFontChoice = AppFontChoice.PLUS_JAKARTA_SANS): Typography {
+fun buildLwflowTypography(fontChoice: AppFontChoice = AppFontChoice.INTER): Typography {
   val primaryBody =
     when (fontChoice) {
+      AppFontChoice.INTER -> InterFontFamily
       AppFontChoice.PLUS_JAKARTA_SANS -> BodyFontFamily
       AppFontChoice.SPACE_GROTESK -> DisplayFontFamily
       AppFontChoice.JETBRAINS_MONO -> MonoFontFamily
@@ -38,6 +46,7 @@ fun buildLwflowTypography(fontChoice: AppFontChoice = AppFontChoice.PLUS_JAKARTA
     }
   val displayFamily =
     when (fontChoice) {
+      AppFontChoice.INTER -> InterFontFamily
       AppFontChoice.PLUS_JAKARTA_SANS -> DisplayFontFamily
       AppFontChoice.SPACE_GROTESK -> DisplayFontFamily
       AppFontChoice.JETBRAINS_MONO -> MonoFontFamily
@@ -123,7 +132,7 @@ fun buildLwflowTypography(fontChoice: AppFontChoice = AppFontChoice.PLUS_JAKARTA
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.3.sp,
+        letterSpacing = 0.25.sp,
       ),
     labelSmall =
       TextStyle(
@@ -131,7 +140,7 @@ fun buildLwflowTypography(fontChoice: AppFontChoice = AppFontChoice.PLUS_JAKARTA
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 0.4.sp,
+        letterSpacing = 0.35.sp,
       ),
   )
 }

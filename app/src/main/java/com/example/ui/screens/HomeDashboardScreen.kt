@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +24,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Approval
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoAwesomeMosaic
 import androidx.compose.material.icons.filled.CheckCircle
@@ -41,10 +46,8 @@ import androidx.compose.material.icons.filled.Webhook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -64,22 +67,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.auth.domain.model.AuthUser
 import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.UiState
+import com.example.domain.model.WorkflowDocument
 import com.example.domain.model.WorkflowExecution
 import com.example.domain.model.WorkflowStatus
 import com.example.domain.model.Workspace
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorStateCard
+import com.example.ui.components.LoadingSkeletonCard
 import com.example.ui.components.LwflowBrandMark
+import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.MetricTile
 import com.example.ui.components.OfflineStatusBanner
 import com.example.ui.components.PillTone
+import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.pillTone
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
@@ -101,6 +113,12 @@ fun HomeDashboardScreen(
   onSwitchWorkspace: (String) -> Unit,
   onMarkNotificationsRead: () -> Unit,
   onOpenExecutions: () -> Unit = {},
+  onOpenProfile: () -> Unit = {},
+  onOpenWorkflow: (WorkflowDocument) -> Unit = { onOpenWorkflows() },
+  onOpenApprovals: () -> Unit = {},
+  pendingApprovalsCount: Int = 0,
+  signedInUser: AuthUser? = null,
+  isSignedIn: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   var showWorkspacePicker by remember { mutableStateOf(false) }
@@ -110,13 +128,11 @@ fun HomeDashboardScreen(
     val snapshot = (dashboardState as? UiState.Success)?.data
     val unreadCount = snapshot?.notifications?.count { it.unread } ?: 0
 
-    // Note per Master Prompt 5.3: Home header opens drawer via hamburger icon;
-    // do not put a separate Settings gear in Home header since Settings is in drawer.
     TopAppBar(
       navigationIcon = {
         IconButton(
           onClick = onOpenDrawer,
-          modifier = Modifier.testTag("home_drawer_button"),
+          modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("home_drawer_button"),
         ) {
           Icon(Icons.Default.Menu, contentDescription = "Open navigation drawer")
         }
@@ -135,8 +151,10 @@ fun HomeDashboardScreen(
             )
             Text(
               text =
-                snapshot?.activeWorkspace?.let { "${it.environmentLabel.uppercase()} • ${it.role}" }
-                  ?: "Automation Workspace",
+                snapshot?.activeWorkspace?.let {
+                  val mode = if (isSignedIn) "CLOUD" else it.environmentLabel.uppercase()
+                  "$mode • ${it.role}"
+                } ?: "Automation Workspace",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.primary,
             )
@@ -147,19 +165,19 @@ fun HomeDashboardScreen(
         if (snapshot != null) {
           IconButton(
             onClick = { showWorkspacePicker = true },
-            modifier = Modifier.testTag("switch_workspace_button"),
+            modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("switch_workspace_button"),
           ) {
             Icon(Icons.Default.SwapHoriz, contentDescription = "Switch workspace")
           }
           IconButton(
             onClick = onOpenExecutions,
-            modifier = Modifier.testTag("home_executions_button"),
+            modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("home_executions_button"),
           ) {
             Icon(Icons.Default.History, contentDescription = "Execution logs")
           }
           IconButton(
             onClick = { showNotificationsSheet = true },
-            modifier = Modifier.testTag("notifications_button"),
+            modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("notifications_button"),
           ) {
             BadgedBox(
               badge = {
@@ -172,14 +190,54 @@ fun HomeDashboardScreen(
             }
           }
         }
+        IconButton(
+          onClick = onOpenProfile,
+          modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("home_profile_button"),
+        ) {
+          val photo = signedInUser?.photoUrl
+          if (isSignedIn && !photo.isNullOrBlank()) {
+            AsyncImage(
+              model = photo,
+              contentDescription = "Account & Cloud Sync",
+              contentScale = ContentScale.Crop,
+              modifier =
+                Modifier.size(30.dp)
+                  .clip(CircleShape)
+                  .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape),
+            )
+          } else {
+            Box(
+              modifier =
+                Modifier.size(30.dp)
+                  .clip(CircleShape)
+                  .background(
+                    if (isSignedIn) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    else MaterialTheme.colorScheme.surfaceVariant
+                  ),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                Icons.Default.AccountCircle,
+                contentDescription = if (isSignedIn) "Signed in account" else "Guest account / Sign In",
+                tint = if (isSignedIn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+          }
+        }
       },
-      colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+      colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
     )
 
     when (dashboardState) {
       is UiState.Loading -> {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          CircularProgressIndicator()
+        Column(
+          modifier = Modifier.fillMaxSize().padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          LoadingSkeletonCard()
+          LoadingSkeletonCard()
+          LoadingSkeletonCard()
         }
       }
       is UiState.Error -> {
@@ -210,19 +268,32 @@ fun HomeDashboardScreen(
             }
 
             item {
-              Card(
+              LwflowGlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                highlightBorder = true,
               ) {
                 Column(modifier = Modifier.padding(18.dp)) {
-                  val operatorName = data.profile?.displayName?.ifBlank { fallbackDisplayName } ?: fallbackDisplayName
-                  Text(
-                    text = "Control Center • $operatorName",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                  Spacer(Modifier.height(4.dp))
+                  val operatorName =
+                    signedInUser?.displayName?.takeIf { isSignedIn && it.isNotBlank() }
+                      ?: data.profile?.displayName?.ifBlank { fallbackDisplayName }
+                      ?: fallbackDisplayName
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "Control Center • $operatorName",
+                      style = MaterialTheme.typography.labelLarge,
+                      color = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.weight(1f),
+                    )
+                    StatusPill(
+                      label = if (isSignedIn) "Cloud Synced" else "Guest Mode",
+                      tone = if (isSignedIn) PillTone.SUCCESS else PillTone.NEUTRAL,
+                    )
+                  }
+                  Spacer(Modifier.height(6.dp))
                   Text(
                     text = "${data.metrics.activeWorkflows} active automations • $draftCount draft(s) in ${data.activeWorkspace.name}",
                     style = MaterialTheme.typography.titleLarge,
@@ -230,14 +301,14 @@ fun HomeDashboardScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                   )
                   Spacer(Modifier.height(14.dp))
-                  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
+                  Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    PrimaryGradientButton(
                       onClick = { onNewWorkflow(data.activeWorkspace.workspaceId) },
-                      modifier = Modifier.weight(1f).height(48.dp).testTag("home_new_workflow_button"),
+                      modifier = Modifier.weight(1f).testTag("home_new_workflow_button"),
                     ) {
                       Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                       Spacer(Modifier.width(6.dp))
-                      Text("Create Workflow")
+                      Text("Create Workflow", fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
                       onClick = onOpenAiAgents,
@@ -245,8 +316,45 @@ fun HomeDashboardScreen(
                     ) {
                       Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                       Spacer(Modifier.width(6.dp))
-                      Text("Describe with AI")
+                      Text("Describe AI")
                     }
+                  }
+                }
+              }
+            }
+
+            if (pendingApprovalsCount > 0) {
+              item {
+                LwflowGlassCard(
+                  modifier = Modifier.fillMaxWidth().testTag("home_pending_approvals_card"),
+                  highlightBorder = true,
+                  onClick = onOpenApprovals,
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(10.dp),
+                      modifier = Modifier.weight(1f),
+                    ) {
+                      Icon(Icons.Default.Approval, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                      Column {
+                        Text(
+                          text = "$pendingApprovalsCount Approval(s) Pending",
+                          style = MaterialTheme.typography.titleSmall,
+                          fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                          text = "Tap to review & resume paused workflow steps.",
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      }
+                    }
+                    StatusPill(label = "Review", tone = PillTone.WARNING)
                   }
                 }
               }
@@ -290,7 +398,7 @@ fun HomeDashboardScreen(
               }
             }
 
-            // Quick Actions (Section 5.2)
+            // Quick Actions
             item {
               Text(
                 text = "Quick Actions & Modules",
@@ -318,11 +426,11 @@ fun HomeDashboardScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                   QuickActionTile(
-                    title = "View Errors",
-                    subtitle = "${data.metrics.failedExecutions} recent issue(s)",
-                    icon = Icons.Default.ErrorOutline,
-                    onClick = onOpenExecutions,
-                    modifier = Modifier.weight(1f).testTag("quick_view_errors"),
+                    title = "Approvals Gate",
+                    subtitle = "$pendingApprovalsCount pending",
+                    icon = Icons.Default.Approval,
+                    onClick = onOpenApprovals,
+                    modifier = Modifier.weight(1f).testTag("quick_approvals"),
                   )
                   QuickActionTile(
                     title = "MCP Servers",
@@ -341,11 +449,11 @@ fun HomeDashboardScreen(
                     modifier = Modifier.weight(1f).testTag("quick_custom_api"),
                   )
                   QuickActionTile(
-                    title = "AI & Agents",
-                    subtitle = "${data.aiAgents.size} agent(s)",
-                    icon = Icons.Default.AutoAwesome,
-                    onClick = onOpenAiAgents,
-                    modifier = Modifier.weight(1f).testTag("quick_ai_agents"),
+                    title = "View Errors",
+                    subtitle = "${data.metrics.failedExecutions} recent issue(s)",
+                    icon = Icons.Default.ErrorOutline,
+                    onClick = onOpenExecutions,
+                    modifier = Modifier.weight(1f).testTag("quick_view_errors"),
                   )
                 }
               }
@@ -353,10 +461,7 @@ fun HomeDashboardScreen(
 
             // Integrations & Service Status Summary
             item {
-              Card(
-                modifier = Modifier.fillMaxWidth(),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-              ) {
+              LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                   Text("Platform Health & Integrations", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                   FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -399,19 +504,18 @@ fun HomeDashboardScreen(
                 }
               }
               items(recentEdited, key = { "recent_${it.workflowId}" }) { wf ->
-                Card(
-                  onClick = onOpenWorkflows,
+                LwflowGlassCard(
+                  onClick = { onOpenWorkflow(wf) },
                   modifier = Modifier.fillMaxWidth(),
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                   Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
                     Column(modifier = Modifier.weight(1f)) {
                       Text(wf.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                      Text("${wf.nodeCount} step(s) • v${wf.version}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      Text("${wf.nodeCount} step(s) • v${wf.version} • Tap to edit", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     StatusPill(label = wf.parsedStatus().label, tone = wf.parsedStatus().pillTone())
                   }
@@ -550,7 +654,7 @@ fun HomeDashboardScreen(
               }
               if (data.notifications.isEmpty()) {
                 Text(
-                  text = "No alerts yet. Failed execution previews and system diagnostics appear here.",
+                  text = "No alerts yet. Failed execution previews and approval checkpoints appear here.",
                   style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -559,15 +663,17 @@ fun HomeDashboardScreen(
                   val targetExecId = alert.targetRoute?.removePrefix("execution/")?.takeIf {
                     alert.targetRoute.startsWith("execution/") && it.isNotBlank()
                   }
+                  val isApprovalAlert = alert.targetRoute == "approvals"
                   Card(
                     onClick = {
-                      if (targetExecId != null) {
-                        if (unreadCount > 0) onMarkNotificationsRead()
-                        showNotificationsSheet = false
-                        onOpenExecutionDetail(targetExecId)
+                      if (unreadCount > 0) onMarkNotificationsRead()
+                      showNotificationsSheet = false
+                      when {
+                        targetExecId != null -> onOpenExecutionDetail(targetExecId)
+                        isApprovalAlert -> onOpenApprovals()
                       }
                     },
-                    enabled = targetExecId != null,
+                    enabled = targetExecId != null || isApprovalAlert,
                     modifier = Modifier.fillMaxWidth(),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                   ) {
@@ -589,14 +695,6 @@ fun HomeDashboardScreen(
                       }
                       Spacer(Modifier.height(2.dp))
                       Text(alert.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                      if (targetExecId != null) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                          text = "Tap to inspect execution trace",
-                          style = MaterialTheme.typography.labelSmall,
-                          color = MaterialTheme.colorScheme.primary,
-                        )
-                      }
                     }
                   }
                 }
@@ -646,11 +744,9 @@ fun ExecutionSummaryRow(
 ) {
   val status = exec.parsedStatus()
   val mode = exec.parsedMode()
-  Card(
+  LwflowGlassCard(
     onClick = onClick,
     modifier = modifier.fillMaxWidth().testTag("execution_row_${exec.executionId}"),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(14.dp),

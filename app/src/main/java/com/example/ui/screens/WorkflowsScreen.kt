@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -39,9 +41,8 @@ import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -56,6 +57,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,12 +76,15 @@ import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.UiState
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowDocument
+import com.example.domain.model.WorkflowExecution
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
 import com.example.domain.model.WorkflowStatus
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.JsonCodeBlock
+import com.example.ui.components.LoadingSkeletonCard
+import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
 import com.example.ui.components.pillTone
@@ -93,6 +99,12 @@ private enum class WorkflowFilterMode(val label: String) {
   FAVORITES("Favorites"),
   ARCHIVED("Archived"),
   TEMPLATES("Templates"),
+}
+
+private enum class WorkflowSortMode(val label: String) {
+  RECENT("Recently Updated"),
+  ALPHABETICAL("A–Z"),
+  NODE_COUNT("Node Count"),
 }
 
 private data class StarterBlueprint(
@@ -193,9 +205,12 @@ fun WorkflowsScreen(
 ) {
   var searchQuery by remember { mutableStateOf("") }
   var selectedFilter by remember { mutableStateOf(WorkflowFilterMode.ALL) }
+  var sortMode by remember { mutableStateOf(WorkflowSortMode.RECENT) }
+  var showSortMenu by remember { mutableStateOf(false) }
   var deleteTarget by remember { mutableStateOf<WorkflowDocument?>(null) }
   var folderTarget by remember { mutableStateOf<WorkflowDocument?>(null) }
   var exportTarget by remember { mutableStateOf<WorkflowDocument?>(null) }
+  var versionInfoTarget by remember { mutableStateOf<WorkflowDocument?>(null) }
   var showImportDialog by remember { mutableStateOf(false) }
   var showTemplatesSheet by remember { mutableStateOf(false) }
 
@@ -208,12 +223,33 @@ fun WorkflowsScreen(
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    containerColor = Color.Transparent,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     topBar = {
       TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         title = { Text("Workflows", fontWeight = FontWeight.Bold) },
         actions = {
           val wsId = (dashboardState as? UiState.Success)?.data?.activeWorkspace?.workspaceId
+          Box {
+            IconButton(
+              onClick = { showSortMenu = true },
+              modifier = Modifier.testTag("workflows_sort_button"),
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort workflows")
+            }
+            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+              WorkflowSortMode.entries.forEach { mode ->
+                DropdownMenuItem(
+                  text = { Text("${if (sortMode == mode) "✓ " else ""}${mode.label}") },
+                  onClick = {
+                    sortMode = mode
+                    showSortMenu = false
+                  },
+                )
+              }
+            }
+          }
           if (wsId != null) {
             IconButton(
               onClick = { showImportDialog = true },
@@ -238,7 +274,7 @@ fun WorkflowsScreen(
       if (wsId != null) {
         FloatingActionButton(
           onClick = { onCreateBlankWorkflow(wsId) },
-          modifier = Modifier.testTag("fab_new_workflow"),
+          modifier = Modifier.padding(bottom = 84.dp).testTag("fab_new_workflow"),
         ) {
           Icon(Icons.Default.Add, contentDescription = "Create workflow")
         }
@@ -247,8 +283,12 @@ fun WorkflowsScreen(
   ) { innerPadding ->
     when (dashboardState) {
       is UiState.Loading -> {
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
-          CircularProgressIndicator()
+        LazyColumn(
+          modifier = Modifier.fillMaxSize().padding(innerPadding),
+          contentPadding = PaddingValues(16.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          items(4) { LoadingSkeletonCard(height = 112.dp) }
         }
       }
       is UiState.Error -> {
@@ -258,6 +298,12 @@ fun WorkflowsScreen(
       }
       is UiState.Success -> {
         val data = dashboardState.data
+        val latestExecByWorkflow =
+          remember(data.executions) {
+            data.executions.groupBy { it.workflowId }.mapValues { (_, list) ->
+              list.maxByOrNull { it.startedAt?.seconds ?: 0L }
+            }
+          }
         val failedWorkflowIds =
           remember(data.executions) {
             data.executions.filter { it.parsedStatus() == ExecutionStatus.FAILED }.map { it.workflowId }.toSet()
@@ -274,35 +320,41 @@ fun WorkflowsScreen(
           }
 
         val filtered =
-          remember(data.workflows, searchQuery, selectedFilter, favoriteWorkflowIds, attentionWorkflowIds, workflowFolders) {
+          remember(data.workflows, searchQuery, selectedFilter, sortMode, favoriteWorkflowIds, attentionWorkflowIds, workflowFolders) {
             val q = searchQuery.trim().lowercase()
-            data.workflows.filter { wf ->
-              val filterOk =
-                when (selectedFilter) {
-                  WorkflowFilterMode.ALL -> wf.parsedStatus() != WorkflowStatus.ARCHIVED
-                  WorkflowFilterMode.ACTIVE -> wf.parsedStatus() == WorkflowStatus.ACTIVE
-                  WorkflowFilterMode.DRAFT -> wf.parsedStatus() == WorkflowStatus.DRAFT
-                  WorkflowFilterMode.NEEDS_ATTENTION -> wf.workflowId in attentionWorkflowIds
-                  WorkflowFilterMode.INACTIVE -> wf.parsedStatus() == WorkflowStatus.INACTIVE
-                  WorkflowFilterMode.FAVORITES -> wf.workflowId in favoriteWorkflowIds
-                  WorkflowFilterMode.ARCHIVED -> wf.parsedStatus() == WorkflowStatus.ARCHIVED
-                  WorkflowFilterMode.TEMPLATES -> false
-                }
-              val folderLabel = workflowFolders[wf.workflowId].orEmpty().lowercase()
-              val queryOk =
-                q.isEmpty() ||
-                  wf.name.lowercase().contains(q) ||
-                  wf.description.orEmpty().lowercase().contains(q) ||
-                  wf.triggerType.lowercase().contains(q) ||
-                  folderLabel.contains(q)
-              filterOk && queryOk
+            val list =
+              data.workflows.filter { wf ->
+                val filterOk =
+                  when (selectedFilter) {
+                    WorkflowFilterMode.ALL -> wf.parsedStatus() != WorkflowStatus.ARCHIVED
+                    WorkflowFilterMode.ACTIVE -> wf.parsedStatus() == WorkflowStatus.ACTIVE
+                    WorkflowFilterMode.DRAFT -> wf.parsedStatus() == WorkflowStatus.DRAFT
+                    WorkflowFilterMode.NEEDS_ATTENTION -> wf.workflowId in attentionWorkflowIds
+                    WorkflowFilterMode.INACTIVE -> wf.parsedStatus() == WorkflowStatus.INACTIVE
+                    WorkflowFilterMode.FAVORITES -> wf.workflowId in favoriteWorkflowIds
+                    WorkflowFilterMode.ARCHIVED -> wf.parsedStatus() == WorkflowStatus.ARCHIVED
+                    WorkflowFilterMode.TEMPLATES -> false
+                  }
+                val folderLabel = workflowFolders[wf.workflowId].orEmpty().lowercase()
+                val queryOk =
+                  q.isEmpty() ||
+                    wf.name.lowercase().contains(q) ||
+                    wf.description.orEmpty().lowercase().contains(q) ||
+                    wf.triggerType.lowercase().contains(q) ||
+                    folderLabel.contains(q)
+                filterOk && queryOk
+              }
+            when (sortMode) {
+              WorkflowSortMode.RECENT -> list.sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+              WorkflowSortMode.ALPHABETICAL -> list.sortedBy { it.name.lowercase() }
+              WorkflowSortMode.NODE_COUNT -> list.sortedByDescending { it.nodeCount }
             }
           }
 
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 148.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             item {
@@ -405,6 +457,7 @@ fun WorkflowsScreen(
               items(filtered, key = { it.workflowId }) { wf ->
                 WorkflowCard(
                   workflow = wf,
+                  latestExecution = latestExecByWorkflow[wf.workflowId],
                   isFavorite = wf.workflowId in favoriteWorkflowIds,
                   needsAttention = wf.workflowId in attentionWorkflowIds,
                   folderName = workflowFolders[wf.workflowId],
@@ -413,6 +466,7 @@ fun WorkflowsScreen(
                   onToggleFavorite = { onToggleFavorite(wf.workflowId) },
                   onRequestFolder = { folderTarget = wf },
                   onRequestExport = { exportTarget = wf },
+                  onVersionInfo = { versionInfoTarget = wf },
                   onDuplicate = { onDuplicate(wf) },
                   onArchive = { onArchive(wf) },
                   onRestore = { onRestore(wf) },
@@ -493,6 +547,34 @@ fun WorkflowsScreen(
     )
   }
 
+  versionInfoTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { versionInfoTarget = null },
+      title = { Text("Workflow Version Info") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(target.name, fontWeight = FontWeight.Bold)
+          Text("Workflow ID: ${target.workflowId}", style = MaterialTheme.typography.bodySmall)
+          Text("Version: v${target.version}", style = MaterialTheme.typography.bodySmall)
+          Text("Status: ${target.parsedStatus().label}", style = MaterialTheme.typography.bodySmall)
+          Text("Trigger: ${WorkflowNodeType.fromWire(target.triggerType).label}", style = MaterialTheme.typography.bodySmall)
+          Text("Nodes: ${target.nodeCount} • Connections: ${target.parsedConnections().size}", style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            versionInfoTarget = null
+            onOpenWorkflow(target)
+          }
+        ) { Text("Open in Editor") }
+      },
+      dismissButton = {
+        TextButton(onClick = { versionInfoTarget = null }) { Text("Close") }
+      },
+    )
+  }
+
   if (showImportDialog) {
     val wsId = (dashboardState as? UiState.Success)?.data?.activeWorkspace?.workspaceId
     var jsonInput by remember { mutableStateOf("") }
@@ -562,10 +644,7 @@ private fun TemplateBlueprintCard(
   isCreatingStarter: Boolean,
   onUse: () -> Unit,
 ) {
-  Card(
-    modifier = Modifier.fillMaxWidth(),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-  ) {
+  LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       StatusPill(label = template.category, tone = PillTone.PRIMARY)
       Text(template.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -590,6 +669,7 @@ private fun TemplateBlueprintCard(
 @Composable
 private fun WorkflowCard(
   workflow: WorkflowDocument,
+  latestExecution: WorkflowExecution?,
   isFavorite: Boolean,
   needsAttention: Boolean,
   folderName: String?,
@@ -598,17 +678,17 @@ private fun WorkflowCard(
   onToggleFavorite: () -> Unit,
   onRequestFolder: () -> Unit,
   onRequestExport: () -> Unit,
+  onVersionInfo: () -> Unit,
   onDuplicate: () -> Unit,
   onArchive: () -> Unit,
   onRestore: () -> Unit,
   onRequestDelete: () -> Unit,
 ) {
   val status = workflow.parsedStatus()
-  Card(
+  LwflowGlassCard(
     onClick = onOpen,
+    highlightBorder = status == WorkflowStatus.ACTIVE,
     modifier = Modifier.fillMaxWidth().testTag("workflow_card_${workflow.workflowId}"),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
   ) {
     Column(modifier = Modifier.padding(16.dp)) {
       Row(
@@ -616,9 +696,17 @@ private fun WorkflowCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f),
+        ) {
           StatusPill(label = status.label, tone = status.pillTone())
           StatusPill(label = "v${workflow.version} • ${workflow.nodeCount} nodes", tone = PillTone.NEUTRAL)
+          latestExecution?.let { exec ->
+            val execStatus = exec.parsedStatus()
+            StatusPill(label = execStatus.label, tone = execStatus.pillTone())
+          }
           if (needsAttention) {
             StatusPill(label = "Attention", tone = PillTone.ERROR)
           }
@@ -675,28 +763,34 @@ private fun WorkflowCard(
           text = "Trigger: ${WorkflowNodeType.fromWire(workflow.triggerType).label}",
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.weight(1f),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(onClick = onVersionInfo) {
+            Icon(Icons.Default.Info, contentDescription = "Workflow version info", modifier = Modifier.size(18.dp))
+          }
           IconButton(onClick = onRequestFolder) {
-            Icon(Icons.Default.DriveFileMove, contentDescription = "Move to folder", modifier = Modifier.size(19.dp))
+            Icon(Icons.Default.DriveFileMove, contentDescription = "Move to folder", modifier = Modifier.size(18.dp))
           }
           IconButton(onClick = onRequestExport) {
-            Icon(Icons.Default.Code, contentDescription = "Export JSON", modifier = Modifier.size(19.dp))
+            Icon(Icons.Default.Code, contentDescription = "Export JSON", modifier = Modifier.size(18.dp))
           }
           IconButton(onClick = onDuplicate) {
-            Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate workflow", modifier = Modifier.size(19.dp))
+            Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate workflow", modifier = Modifier.size(18.dp))
           }
           if (status == WorkflowStatus.ARCHIVED) {
             IconButton(onClick = onRestore) {
-              Icon(Icons.Default.Unarchive, contentDescription = "Restore workflow", modifier = Modifier.size(19.dp))
+              Icon(Icons.Default.Unarchive, contentDescription = "Restore workflow", modifier = Modifier.size(18.dp))
             }
           } else {
             IconButton(onClick = onArchive) {
-              Icon(Icons.Default.Archive, contentDescription = "Archive workflow", modifier = Modifier.size(19.dp))
+              Icon(Icons.Default.Archive, contentDescription = "Archive workflow", modifier = Modifier.size(18.dp))
             }
           }
           IconButton(onClick = onRequestDelete) {
-            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete workflow", modifier = Modifier.size(19.dp))
+            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete workflow", modifier = Modifier.size(18.dp))
           }
         }
       }

@@ -5,9 +5,12 @@ import com.example.data.local.CachedWorkflowEntity
 import com.example.data.local.LwflowLocalDao
 import com.example.data.local.NotificationAlertEntity
 import com.example.data.security.AndroidKeystoreVault
+import com.example.domain.engine.ApprovalCheckOutcome
 import com.example.domain.engine.WorkflowEngine
 import com.example.domain.model.AiAgentConfig
 import com.example.domain.model.AiProviderType
+import com.example.domain.model.ApprovalPolicyConfig
+import com.example.domain.model.ApprovalRequestStatus
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.CustomIntegration
 import com.example.domain.model.ExecutionMode
@@ -16,6 +19,7 @@ import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.HttpExecutionPreview
 import com.example.domain.model.McpServerConnection
 import com.example.domain.model.McpServerStatus
+import com.example.domain.model.PendingApprovalRequest
 import com.example.domain.model.UserProfile
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowDocument
@@ -1074,12 +1078,110 @@ class AutomationRepository(
     return aiResult
   }
 
-  suspend fun runWorkflowTestPreview(
+  data class SingleNodeTestResult(
+    val succeeded: Boolean,
+    val outputPreview: String,
+    val durationMs: Long,
+    val errorMessage: String? = null,
+  )
+
+  data class WorkflowTestRunOutcome(
+    val execution: WorkflowExecution,
+    val pendingApproval: PendingApprovalRequest? = null,
+  )
+
+  suspend fun runSingleNodeTestPreview(
+    node: WorkflowNode,
+    sampleInputJson: String = "{}",
+  ): SingleNodeTestResult {
+    val startedAt = System.currentTimeMillis()
+    val contextValues =
+      mutableMapOf(
+        "n1" to sampleInputJson.ifBlank { "{}" },
+        "input" to sampleInputJson.ifBlank { "{}" },
+        "status" to "ok",
+      )
+    return when (node.type) {
+      WorkflowNodeType.ACTION_HTTP -> {
+        val url = WorkflowEngine.resolveExpressions(node.endpointOrExpression, contextValues)
+        val body = WorkflowEngine.resolveExpressions(node.payloadTemplate, contextValues)
+        val method =
+          listOf("POST", "PUT", "PATCH", "DELETE", "GET")
+            .firstOrNull { node.configSummary.trim().uppercase().startsWith(it) }
+            ?: if (body.trim().let { it.isNotEmpty() && it != "{}" }) "POST" else "GET"
+        if (url.isBlank()) {
+          SingleNodeTestResult(
+            succeeded = false,
+            outputPreview = "",
+            durationMs = 1L,
+            errorMessage = "Configure an HTTPS URL in the Setup tab before testing.",
+          )
+        } else {
+          val resp =
+            httpClient.executeHttpRequest(
+              url = url,
+              method = method,
+              headersRaw = "Accept: application/json",
+              bodyPayload = body,
+            )
+          SingleNodeTestResult(
+            succeeded = resp.succeeded,
+            outputPreview = "HTTP $method ${resp.statusCode} (${resp.durationMs}ms)\n${resp.responseBody.take(1200)}",
+            durationMs = resp.durationMs,
+            errorMessage = resp.errorMessage,
+          )
+        }
+      }
+      WorkflowNodeType.AI_MODEL,
+      WorkflowNodeType.AI_AGENT -> {
+        val prompt =
+          WorkflowEngine.resolveExpressions(
+            node.configSummary.ifBlank { node.payloadTemplate }.ifBlank { "Summarize: {{ \$json.input }}" },
+            contextValues,
+          )
+        val modelId =
+          node.endpointOrExpression.trim().takeIf { it.startsWith("gemini") } ?: "gemini-3.8-flash"
+        val res = aiExecutor.runPrompt(modelId, "You are an LWflow workflow node step.", prompt, 0.3)
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        SingleNodeTestResult(
+          succeeded = res.isSuccess,
+          outputPreview = res.getOrNull().orEmpty(),
+          durationMs = elapsed,
+          errorMessage = res.exceptionOrNull()?.localizedMessage,
+        )
+      }
+      WorkflowNodeType.LOGIC_IF,
+      WorkflowNodeType.DATA_FILTER -> {
+        val matched = WorkflowEngine.evaluateCondition(node.endpointOrExpression, contextValues)
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        SingleNodeTestResult(
+          succeeded = true,
+          outputPreview = "{\"matched\": $matched, \"expression\": \"${node.endpointOrExpression.ifBlank { "default true" }}\"}",
+          durationMs = elapsed,
+        )
+      }
+      else -> {
+        val resolved = WorkflowEngine.resolveExpressions(node.payloadTemplate, contextValues)
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        SingleNodeTestResult(
+          succeeded = true,
+          outputPreview =
+            if (resolved.isNotBlank() && resolved != "{}") resolved
+            else "{\"node\": \"${node.label}\", \"type\": \"${node.type.wireValue}\", \"status\": \"ready\"}",
+          durationMs = elapsed,
+        )
+      }
+    }
+  }
+
+  suspend fun runWorkflowTestPreviewWithApproval(
     userId: String,
     workflow: WorkflowDocument,
     nodes: List<WorkflowNode>,
     connections: List<WorkflowConnection>,
-  ): Result<WorkflowExecution> {
+    policy: ApprovalPolicyConfig = ApprovalPolicyConfig(),
+    approvedNodeIds: Set<String> = emptySet(),
+  ): Result<WorkflowTestRunOutcome> {
     val ordered = WorkflowEngine.topologicalOrder(nodes, connections)
     val execId = "exec_${UUID.randomUUID().toString().replace("-", "").take(14)}"
     val startedAt = System.currentTimeMillis()
@@ -1088,12 +1190,45 @@ class AutomationRepository(
     val incomingEdgesByTarget = connections.groupBy { it.targetId }
     val activeEdgeIds = mutableSetOf<String>()
     var failureSummary: String? = null
+    var pendingApproval: PendingApprovalRequest? = null
 
     for (node in ordered.take(50)) {
       val incoming = incomingEdgesByTarget[node.id].orEmpty()
       if (!node.type.isTrigger && incoming.isNotEmpty() && incoming.none { it.id in activeEdgeIds }) {
         continue
       }
+
+      if (node.id !in approvedNodeIds) {
+        when (val decision = WorkflowEngine.evaluateApprovalDecision(node, policy, contextValues)) {
+          is ApprovalCheckOutcome.RequiresHumanApproval -> {
+            stepResults +=
+              ExecutionNodeResult(
+                nodeId = node.id,
+                nodeLabel = node.label,
+                nodeType = node.type.wireValue,
+                status = ExecutionStatus.WAITING.wireValue,
+                durationMs = 0L,
+                outputPreview = decision.reason,
+              )
+            pendingApproval =
+              PendingApprovalRequest(
+                id = "apr_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                executionId = execId,
+                workflowId = workflow.workflowId,
+                workflowName = workflow.name,
+                nodeId = node.id,
+                nodeLabel = node.label,
+                actionSummary = "${node.type.label}: ${node.configSummary.ifBlank { node.endpointOrExpression }}",
+                payloadPreview = node.payloadTemplate.take(300),
+                policyReason = decision.reason,
+                status = ApprovalRequestStatus.PENDING,
+              )
+            break
+          }
+          is ApprovalCheckOutcome.AutoApproved -> Unit
+        }
+      }
+
       val stepStart = System.currentTimeMillis()
       var selectedBranch: String? = null
       val outcome: ExecutionNodeResult =
@@ -1206,7 +1341,12 @@ class AutomationRepository(
     }
 
     val totalDuration = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-    val finalStatus = if (failureSummary == null) ExecutionStatus.SUCCEEDED else ExecutionStatus.FAILED
+    val finalStatus =
+      when {
+        pendingApproval != null -> ExecutionStatus.WAITING
+        failureSummary == null -> ExecutionStatus.SUCCEEDED
+        else -> ExecutionStatus.FAILED
+      }
     val saved =
       recordExecution(
         userId = userId,
@@ -1218,7 +1358,7 @@ class AutomationRepository(
         status = finalStatus,
         mode = ExecutionMode.TEST_PREVIEW,
         durationMs = totalDuration,
-        errorSummary = failureSummary,
+        errorSummary = pendingApproval?.policyReason ?: failureSummary,
         nodeResults = stepResults,
       )
 
@@ -1235,9 +1375,80 @@ class AutomationRepository(
           unread = true,
         )
       )
+    } else if (pendingApproval != null) {
+      localDao.upsertNotification(
+        NotificationAlertEntity(
+          id = "notif_apr_$execId",
+          userId = userId,
+          title = "Approval required: ${workflow.name}",
+          message = pendingApproval.policyReason.take(220),
+          severity = "warning",
+          targetRoute = "approvals",
+          createdAtEpochMs = System.currentTimeMillis(),
+          unread = true,
+        )
+      )
     }
 
-    return saved
+    return saved.map { WorkflowTestRunOutcome(execution = it, pendingApproval = pendingApproval) }
+  }
+
+  suspend fun runWorkflowTestPreview(
+    userId: String,
+    workflow: WorkflowDocument,
+    nodes: List<WorkflowNode>,
+    connections: List<WorkflowConnection>,
+  ): Result<WorkflowExecution> =
+    runWorkflowTestPreviewWithApproval(
+      userId = userId,
+      workflow = workflow,
+      nodes = nodes,
+      connections = connections,
+      policy = ApprovalPolicyConfig(mode = com.example.domain.model.ApprovalMode.AUTO, autoApproveReadOnly = true, pauseOnMutations = false, autoApproveTrustedHttps = true),
+      approvedNodeIds = nodes.map { it.id }.toSet(),
+    ).map { it.execution }
+
+  suspend fun syncWorkspaceIfSignedIn(
+    backendUrl: String,
+    workspaceId: String,
+  ): Result<BackendHealthSnapshot> {
+    val activeUser = auth?.currentUser
+      ?: return Result.failure(IllegalStateException("Running in Guest/Local mode. Sign in to enable cloud sync."))
+    if (backendUrl.isBlank()) {
+      return Result.success(
+        BackendHealthSnapshot(
+          reachable = true,
+          status = "firestore_synced",
+          storageDetail = "Firebase Firestore (${activeUser.uid.take(8)})",
+          redisDetail = "in_app",
+          temporalDetail = "ready",
+        )
+      )
+    }
+    val idToken =
+      runCatching { activeUser.getIdToken(false).await()?.token }.getOrNull()
+        ?: return Result.failure(IllegalStateException("Could not obtain Bearer ID token for signed-in operator."))
+    val backendClient = LwflowBackendClient()
+    val res =
+      backendClient.getJson(
+        baseUrl = backendUrl,
+        apiPath = "/health/ready",
+        bearerToken = idToken,
+        workspaceId = workspaceId,
+      )
+    return if (res.ok) {
+      Result.success(
+        BackendHealthSnapshot(
+          reachable = true,
+          status = "synced",
+          storageDetail = "lwflow-backend",
+          redisDetail = "connected",
+          temporalDetail = "ready",
+        )
+      )
+    } else {
+      Result.failure(IllegalStateException(res.errorMessage ?: "Backend sync HTTP ${res.statusCode}"))
+    }
   }
 
   private suspend fun recordExecution(

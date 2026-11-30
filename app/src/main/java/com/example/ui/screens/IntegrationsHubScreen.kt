@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,13 +26,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Webhook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,9 +51,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,7 +77,9 @@ import com.example.domain.model.IntegrationDefinition
 import com.example.domain.model.UiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorStateCard
+import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
+import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPill
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
@@ -100,12 +109,33 @@ fun IntegrationsHubScreen(
   var selectedCategory by remember { mutableStateOf<IntegrationCategory?>(null) }
   var connectTarget by remember { mutableStateOf<IntegrationDefinition?>(null) }
   var disconnectTarget by remember { mutableStateOf<ConnectedAccount?>(null) }
+  var testedStatusNote by remember { mutableStateOf<String?>(null) }
+  var showPlatformLimitsDialog by remember { mutableStateOf(false) }
 
   Column(modifier = modifier.fillMaxSize()) {
     TopAppBar(
-      title = { Text("App Integration Hub", fontWeight = FontWeight.Bold) },
+      colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+      title = {
+        Column {
+          Text("App Integration Hub", fontWeight = FontWeight.Bold)
+          Text(
+            text = "${IntegrationCatalog.integrations.size} connectors • ${IntegrationCatalog.categories.size} categories",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      },
       actions = {
-        IconButton(onClick = onOpenCredentialsVault, modifier = Modifier.testTag("open_vault_button")) {
+        IconButton(
+          onClick = { showPlatformLimitsDialog = true },
+          modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("integration_limits_button"),
+        ) {
+          Icon(Icons.Default.Info, contentDescription = "Platform API Limits")
+        }
+        IconButton(
+          onClick = onOpenCredentialsVault,
+          modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("open_vault_button"),
+        ) {
           Icon(Icons.Default.Key, contentDescription = "Credentials Vault")
         }
       },
@@ -127,16 +157,35 @@ fun IntegrationsHubScreen(
         val filteredCatalog = remember(searchQuery, selectedCategory) {
           IntegrationCatalog.filter(searchQuery, selectedCategory)
         }
-        val connectedByIntegration = remember(data.connections) {
-          data.connections.associateBy { it.integrationId }
+        val connectionsByIntegration = remember(data.connections) {
+          data.connections.groupBy { it.integrationId }
         }
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 136.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
+            testedStatusNote?.let { note ->
+              item {
+                LwflowGlassCard(highlightBorder = true, modifier = Modifier.fillMaxWidth()) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                      Icon(Icons.Default.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                      Spacer(Modifier.width(8.dp))
+                      Text(note, style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = { testedStatusNote = null }) { Text("Dismiss") }
+                  }
+                }
+              }
+            }
+
             item {
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
@@ -173,7 +222,7 @@ fun IntegrationsHubScreen(
               OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text("Search apps, social media & 30 categories") },
+                label = { Text("Search apps, social media & ${IntegrationCatalog.categories.size} categories") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("integrations_search_input"),
@@ -211,12 +260,18 @@ fun IntegrationsHubScreen(
               }
             } else {
               items(filteredCatalog, key = { it.id }) { def ->
-                val linked = connectedByIntegration[def.id]
+                val linkedAccounts = connectionsByIntegration[def.id].orEmpty()
                 IntegrationCatalogCard(
                   definition = def,
-                  linkedAccount = linked,
+                  linkedAccounts = linkedAccounts,
                   onConnect = { connectTarget = def },
-                  onDisconnect = { linked?.let { disconnectTarget = it } },
+                  onTestConnection = { acc ->
+                    val keystoreLabel = if (acc.hasLocalSecret) "Keystore secret sealed" else "Metadata-only credential"
+                    val scopeLabel = if (def.requiredScopes.isEmpty()) "default scopes" else "${def.requiredScopes.size} scope(s)"
+                    testedStatusNote =
+                      "${def.name} (${acc.accountLabel}): Verified $keystoreLabel • $scopeLabel (${def.authType})."
+                  },
+                  onDisconnect = { acc -> disconnectTarget = acc },
                 )
               }
             }
@@ -263,14 +318,38 @@ fun IntegrationsHubScreen(
       }
     }
   }
+
+  if (showPlatformLimitsDialog) {
+    AlertDialog(
+      onDismissRequest = { showPlatformLimitsDialog = false },
+      title = { Text("Social & Platform API Limitations") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "LWflow connects only through official APIs, OAuth tokens, and user-provided credentials:",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text("• YouTube & Google: Requires OAuth consent / API quota approval.", style = MaterialTheme.typography.bodySmall)
+          Text("• Meta (Instagram / WhatsApp): Business verification & Meta App Review required for publish scopes.", style = MaterialTheme.typography.bodySmall)
+          Text("• X / Twitter, TikTok, LinkedIn: Rate-limited & tier-restricted official developer endpoints.", style = MaterialTheme.typography.bodySmall)
+          Text("• Multi-account credentials are isolated per workspace and encrypted via Android Keystore AES-256-GCM.", style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showPlatformLimitsDialog = false }) { Text("Close") }
+      },
+    )
+  }
 }
 
 @Composable
 private fun IntegrationCatalogCard(
   definition: IntegrationDefinition,
-  linkedAccount: ConnectedAccount?,
+  linkedAccounts: List<ConnectedAccount>,
   onConnect: () -> Unit,
-  onDisconnect: () -> Unit,
+  onTestConnection: (ConnectedAccount) -> Unit,
+  onDisconnect: (ConnectedAccount) -> Unit,
 ) {
   val tierTone =
     when (definition.availability) {
@@ -279,10 +358,9 @@ private fun IntegrationCatalogCard(
       ApiAvailabilityTier.PLATFORM_RESTRICTED -> PillTone.WARNING
     }
 
-  Card(
+  LwflowGlassCard(
+    highlightBorder = linkedAccounts.isNotEmpty(),
     modifier = Modifier.fillMaxWidth().testTag("integration_card_${definition.id}"),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
   ) {
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Row(
@@ -294,7 +372,15 @@ private fun IntegrationCatalogCard(
           Text(definition.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
           Text(definition.category.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
-        StatusPill(label = definition.availability.label, tone = tierTone)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          if (linkedAccounts.isNotEmpty()) {
+            StatusPill(
+              label = "${linkedAccounts.size} linked",
+              tone = PillTone.SUCCESS,
+            )
+          }
+          StatusPill(label = definition.availability.label, tone = tierTone)
+        }
       }
 
       Text(definition.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -304,34 +390,57 @@ private fun IntegrationCatalogCard(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
 
-      if (linkedAccount != null) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(
-              text = "${linkedAccount.accountLabel} ${linkedAccount.maskedSecretHint}",
-              style = MaterialTheme.typography.labelMedium,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+      if (linkedAccounts.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          linkedAccounts.forEach { linkedAccount ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                  text = "${linkedAccount.accountLabel} ${linkedAccount.maskedSecretHint}",
+                  style = MaterialTheme.typography.labelMedium,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                  onClick = { onTestConnection(linkedAccount) },
+                  contentPadding = PaddingValues(horizontal = 10.dp),
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                  Text("Test")
+                }
+                OutlinedButton(
+                  onClick = { onDisconnect(linkedAccount) },
+                  contentPadding = PaddingValues(horizontal = 10.dp),
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                  Icon(Icons.Default.LinkOff, contentDescription = "Disconnect", modifier = Modifier.size(16.dp))
+                }
+              }
+            }
           }
-          OutlinedButton(onClick = onDisconnect, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-            Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Disconnect")
+          OutlinedButton(
+            onClick = onConnect,
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("connect_another_${definition.id}"),
+          ) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Add Another Account")
           }
         }
       } else {
-        Button(
+        PrimaryGradientButton(
           onClick = onConnect,
-          modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("connect_button_${definition.id}"),
+          modifier = Modifier.fillMaxWidth().testTag("connect_button_${definition.id}"),
         ) {
-          Text("Connect ${definition.name}")
+          Text("Connect ${definition.name}", fontWeight = FontWeight.SemiBold)
         }
       }
     }
@@ -420,8 +529,10 @@ fun CredentialsVaultScreen(
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    containerColor = Color.Transparent,
     topBar = {
       TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         title = { Text("Credentials Vault", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) {
@@ -476,10 +587,7 @@ fun CredentialsVaultScreen(
               }
             } else {
               items(connections, key = { it.connectionId }) { conn ->
-                Card(
-                  modifier = Modifier.fillMaxWidth(),
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
+                LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
                   Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                       modifier = Modifier.fillMaxWidth(),

@@ -216,19 +216,43 @@ class AuthFlowTest {
       listOf(
         LwflowRoutes.HOME,
         LwflowRoutes.WORKFLOWS,
-        LwflowRoutes.AI_AGENTS,
-        LwflowRoutes.CHROME,
+        LwflowRoutes.AI_HUB,
         LwflowRoutes.INTEGRATIONS,
+        LwflowRoutes.CHROME,
       ),
       primaryTabs.map { it.route },
     )
     assertEquals(
-      listOf("Home", "Workflows", "AI", "Chrome", "App Integration Hub"),
+      listOf("Home", "Workflows", "AI", "App Integration", "Chrome"),
       primaryTabs.map { it.contentDescription },
     )
     assertFalse(resolveAuthRoute(AuthUiState.SignedOut) == AuthRoute.HOME)
     assertFalse(resolveAuthRoute(AuthUiState.CheckingSession) == AuthRoute.HOME)
     assertFalse(resolveAuthRoute(AuthUiState.CreatingAccount) == AuthRoute.HOME)
+  }
+
+  @Test
+  fun emailSignIn_andFailedGoogleSignIn_emitClearNonLoopingNotices() = runTest {
+    val repo = FakeAuthRepository(hasExistingSession = false, nextSignInOutcome = Outcome.FAILURE)
+    val vm = AuthViewModel(AuthUseCases(repo), autoCheckOnInit = false)
+    val notices = mutableListOf<String>()
+    val job =
+      launch(UnconfinedTestDispatcher(testScheduler)) {
+        vm.authNoticeEvents.collect { notices.add(it) }
+      }
+
+    vm.signInWithGoogle(activity = null)
+    advanceUntilIdle()
+    assertTrue(vm.authState.value is AuthUiState.AuthenticationFailed)
+    assertEquals(1, notices.size)
+    assertTrue(notices.last().contains("failed", ignoreCase = true))
+
+    vm.signInWithEmail("alex@example.com", "secret1234", createAccountIfMissing = false)
+    advanceUntilIdle()
+    assertTrue(vm.authState.value is AuthUiState.Authenticated)
+    assertTrue(notices.last().contains("Signed in as"))
+
+    job.cancel()
   }
 }
 
@@ -327,6 +351,22 @@ private class FakeAuthRepository(
         _authState.value
       }
     }
+  }
+
+  override suspend fun signInWithEmail(
+    email: String,
+    password: String,
+    createAccountIfMissing: Boolean,
+  ): AuthUiState {
+    _authState.value = AuthUiState.Authenticating
+    val session =
+      AuthSession(
+        user = demoUser.copy(email = email),
+        activeWorkspaceId = existingWorkspaceId,
+        isLocalSandbox = false,
+      )
+    _authState.value = AuthUiState.Authenticated(session)
+    return _authState.value
   }
 
   override suspend fun refreshSessionIfNeeded(): Result<AuthSession> {

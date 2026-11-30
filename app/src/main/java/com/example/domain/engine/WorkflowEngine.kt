@@ -1,5 +1,7 @@
 package com.example.domain.engine
 
+import com.example.domain.model.ApprovalMode
+import com.example.domain.model.ApprovalPolicyConfig
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.DashboardMetrics
 import com.example.domain.model.ExecutionStatus
@@ -13,6 +15,11 @@ import com.example.domain.model.WorkflowValidationIssue
 import com.example.domain.model.WorkflowValidationResult
 import com.example.domain.model.WorkflowExecution
 import java.util.Calendar
+
+sealed interface ApprovalCheckOutcome {
+  data object AutoApproved : ApprovalCheckOutcome
+  data class RequiresHumanApproval(val reason: String) : ApprovalCheckOutcome
+}
 
 object WorkflowEngine {
   fun validateWorkflow(
@@ -155,6 +162,92 @@ object WorkflowEngine {
     }
     nodes.filter { it.id !in seen }.forEach { ordered += it }
     return ordered
+  }
+
+  /**
+   * Computes tidy layered node coordinates (left-to-right topological columns) for Canvas Auto-Layout.
+   */
+  fun autoLayoutNodes(
+    nodes: List<WorkflowNode>,
+    connections: List<WorkflowConnection>,
+  ): List<WorkflowNode> {
+    if (nodes.isEmpty()) return emptyList()
+    val ordered = topologicalOrder(nodes, connections)
+    val layerById = mutableMapOf<String, Int>()
+    val incomingByTarget = connections.groupBy { it.targetId }.mapValues { entry -> entry.value.map { it.sourceId } }
+    for (node in ordered) {
+      val parents = incomingByTarget[node.id].orEmpty()
+      val layer = if (parents.isEmpty()) 0 else (parents.maxOfOrNull { layerById[it] ?: 0 } ?: 0) + 1
+      layerById[node.id] = layer
+    }
+    val rowCounterByLayer = mutableMapOf<Int, Int>()
+    return nodes.map { node ->
+      val layer = layerById[node.id] ?: 0
+      val row = rowCounterByLayer[layer] ?: 0
+      rowCounterByLayer[layer] = row + 1
+      node.copy(
+        posX = 72f + layer * 230f,
+        posY = 96f + row * 165f,
+      )
+    }
+  }
+
+  /**
+   * Evaluates Human / Auto / Conditional approval policies cleanly before external side effects.
+   */
+  fun evaluateApprovalDecision(
+    node: WorkflowNode,
+    policy: ApprovalPolicyConfig,
+    runtimeValues: Map<String, String> = emptyMap(),
+  ): ApprovalCheckOutcome {
+    val isSideEffectNode =
+      node.type == WorkflowNodeType.ACTION_APP ||
+        node.type == WorkflowNodeType.MCP_TOOL ||
+        node.type == WorkflowNodeType.AI_AGENT ||
+        (node.type == WorkflowNodeType.ACTION_HTTP &&
+          !node.configSummary.trim().uppercase().startsWith("GET") &&
+          node.payloadTemplate.trim().let { it.isNotEmpty() && it != "{}" })
+
+    if (!isSideEffectNode) return ApprovalCheckOutcome.AutoApproved
+
+    return when (policy.mode) {
+      ApprovalMode.HUMAN ->
+        ApprovalCheckOutcome.RequiresHumanApproval(
+          "Human Approval policy requires review before executing '${node.label}'."
+        )
+      ApprovalMode.AUTO -> {
+        val method = node.configSummary.trim().uppercase()
+        val isReadOnlyHttp = node.type == WorkflowNodeType.ACTION_HTTP && method.startsWith("GET")
+        val isTrustedHttps = node.endpointOrExpression.trim().startsWith("https://")
+        when {
+          isReadOnlyHttp && policy.autoApproveReadOnly -> ApprovalCheckOutcome.AutoApproved
+          !policy.pauseOnMutations && (!isTrustedHttps || policy.autoApproveTrustedHttps) ->
+            ApprovalCheckOutcome.AutoApproved
+          node.type == WorkflowNodeType.ACTION_HTTP && policy.autoApproveTrustedHttps && isTrustedHttps ->
+            ApprovalCheckOutcome.AutoApproved
+          else ->
+            ApprovalCheckOutcome.RequiresHumanApproval(
+              "Auto Approval escalated mutating step '${node.label}' (${node.type.label}) for safety review."
+            )
+        }
+      }
+      ApprovalMode.CONDITIONAL -> {
+        val values =
+          runtimeValues +
+            mapOf(
+              "nodeType" to node.type.wireValue,
+              "label" to node.label,
+              "risk" to if (node.type == WorkflowNodeType.ACTION_HTTP && node.configSummary.trim().uppercase().startsWith("GET")) "low" else "medium",
+            )
+        if (evaluateCondition(policy.conditionalExpression, values)) {
+          ApprovalCheckOutcome.AutoApproved
+        } else {
+          ApprovalCheckOutcome.RequiresHumanApproval(
+            "Conditional rule '${policy.conditionalExpression}' was not satisfied for '${node.label}'."
+          )
+        }
+      }
+    }
   }
 
   private val jsonTokenRegex = Regex("""\{\{\s*\${'$'}json\.([a-zA-Z0-9_-]+)\s*\}\}""")

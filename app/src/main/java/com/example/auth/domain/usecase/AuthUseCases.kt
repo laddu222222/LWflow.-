@@ -14,6 +14,14 @@ class SignInWithGoogleUseCase(private val repository: AuthRepository) {
   suspend operator fun invoke(activity: Activity?): AuthUiState = repository.signInWithGoogle(activity)
 }
 
+class SignInWithEmailUseCase(private val repository: AuthRepository) {
+  suspend operator fun invoke(
+    email: String,
+    password: String,
+    createAccountIfMissing: Boolean = false,
+  ): AuthUiState = repository.signInWithEmail(email, password, createAccountIfMissing)
+}
+
 class RefreshSessionUseCase(private val repository: AuthRepository) {
   suspend operator fun invoke(): Result<AuthSession> = repository.refreshSessionIfNeeded()
 }
@@ -38,6 +46,7 @@ class AuthUseCases(
   val firebaseConfigError: String? get() = repository.firebaseConfigError
   val checkSession = CheckSessionUseCase(repository)
   val signInWithGoogle = SignInWithGoogleUseCase(repository)
+  val signInWithEmail = SignInWithEmailUseCase(repository)
   val refreshSession = RefreshSessionUseCase(repository)
   val signOut = SignOutUseCase(repository)
   val enterLocalSandbox = EnterLocalSandboxUseCase(repository)

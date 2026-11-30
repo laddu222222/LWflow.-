@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -32,10 +33,13 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -53,6 +57,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,6 +68,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -75,12 +82,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.data.remote.AutomationRepository
+import com.example.domain.engine.AiWorkflowGenerator
+import com.example.domain.model.NodeCatalogItem
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
 import com.example.domain.model.WorkflowStatus
+import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
+import com.example.ui.components.isDarkSurfaceTheme
 import com.example.ui.components.pillTone
 import com.example.ui.viewmodel.WorkflowEditorState
 import kotlin.math.roundToInt
@@ -93,8 +105,11 @@ fun WorkflowEditorScreen(
   onUpdateMetadata: (name: String, description: String) -> Unit,
   onSelectNode: (String?) -> Unit,
   onAddNode: (WorkflowNodeType) -> Unit,
+  onAddCatalogNode: ((NodeCatalogItem) -> Unit)? = null,
   onUpdateNode: (WorkflowNode) -> Unit,
   onDeleteNode: (String) -> Unit,
+  onDuplicateNode: (String) -> Unit = {},
+  onAutoLayout: () -> Unit = {},
   onAddConnection: (sourceId: String, targetId: String, branchLabel: String) -> Unit,
   onRemoveConnection: (String) -> Unit,
   onUndo: () -> Unit,
@@ -104,6 +119,9 @@ fun WorkflowEditorScreen(
   onToggleActivate: () -> Unit,
   onRunTestPreview: () -> Unit,
   onMoveNode: (nodeId: String, posX: Float, posY: Float) -> Unit = { _, _, _ -> },
+  testingNodeId: String? = null,
+  onTestSingleNode: (WorkflowNode, String, (AutomationRepository.SingleNodeTestResult) -> Unit) -> Unit = { _, _, _ -> },
+  onSuggestNodeField: (WorkflowNode, String, String, (AiWorkflowGenerator.AiFieldSuggestion) -> Unit) -> Unit = { _, _, _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   var showAddNodeSheet by remember { mutableStateOf(false) }
@@ -124,8 +142,10 @@ fun WorkflowEditorScreen(
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    containerColor = Color.Transparent,
     topBar = {
       TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         title = {
           Column {
             Text(
@@ -164,7 +184,15 @@ fun WorkflowEditorScreen(
       )
     },
     bottomBar = {
-      Surface(tonalElevation = 3.dp, shadowElevation = 4.dp) {
+      val barBg =
+        if (isDarkSurfaceTheme()) Color(0xEB0B1228)
+        else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+      Surface(
+        color = barBg,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+      ) {
         Row(
           modifier =
             Modifier.fillMaxWidth()
@@ -219,6 +247,7 @@ fun WorkflowEditorScreen(
         Row(
           modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
           FilterChip(
             selected = !canvasMode,
@@ -232,6 +261,19 @@ fun WorkflowEditorScreen(
             label = { Text("Canvas") },
             leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp)) },
           )
+          if (canvasMode) {
+            FilterChip(
+              selected = false,
+              onClick = {
+                onAutoLayout()
+                zoomScale = 1f
+                panOffset = Offset.Zero
+              },
+              label = { Text("Auto-Layout") },
+              leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
+              modifier = Modifier.testTag("canvas_auto_layout_button"),
+            )
+          }
         }
         TextButton(
           onClick = onToggleActivate,
@@ -389,21 +431,71 @@ fun WorkflowEditorScreen(
             }
           }
 
-          OutlinedButton(
-            onClick = {
-              val minX = editorState.nodes.minOfOrNull { it.posX } ?: 80f
-              val minY = editorState.nodes.minOfOrNull { it.posY } ?: 120f
-              zoomScale = 1f
-              panOffset =
-                with(density) {
-                  Offset(-(minX - 24f).dp.toPx(), -(minY - 24f).dp.toPx())
+          // Compact Canvas Minimap
+          if (editorState.nodes.isNotEmpty()) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).size(width = 116.dp, height = 74.dp),
+            ) {
+              val primaryC = MaterialTheme.colorScheme.primary
+              val secondaryC = MaterialTheme.colorScheme.secondary
+              Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                val maxX = (editorState.nodes.maxOfOrNull { it.posX + 180f } ?: 600f).coerceAtLeast(400f)
+                val maxY = (editorState.nodes.maxOfOrNull { it.posY + 90f } ?: 320f).coerceAtLeast(240f)
+                val sx = size.width / maxX
+                val sy = size.height / maxY
+                editorState.nodes.forEach { n ->
+                  val isSel = n.id == editorState.selectedNodeId
+                  drawRect(
+                    color = if (isSel) secondaryC else primaryC.copy(alpha = 0.72f),
+                    topLeft = Offset(n.posX * sx, n.posY * sy),
+                    size = Size((140f * sx).coerceAtLeast(6f), (52f * sy).coerceAtLeast(4f)),
+                  )
                 }
-            },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).defaultMinSize(minHeight = 48.dp),
+              }
+            }
+          }
+
+          // Zoom + Fit Controls
+          Row(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            Icon(Icons.Default.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Fit")
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { zoomScale = (zoomScale - 0.15f).coerceIn(0.55f, 1.8f) }) {
+                  Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out")
+                }
+                Text("${(zoomScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
+                IconButton(onClick = { zoomScale = (zoomScale + 0.15f).coerceIn(0.55f, 1.8f) }) {
+                  Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in")
+                }
+              }
+            }
+
+            OutlinedButton(
+              onClick = {
+                val minX = editorState.nodes.minOfOrNull { it.posX } ?: 80f
+                val minY = editorState.nodes.minOfOrNull { it.posY } ?: 120f
+                zoomScale = 1f
+                panOffset =
+                  with(density) {
+                    Offset(-(minX - 24f).dp.toPx(), -(minY - 24f).dp.toPx())
+                  }
+              },
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+              Icon(Icons.Default.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Fit")
+            }
           }
         }
       } else {
@@ -434,33 +526,37 @@ fun WorkflowEditorScreen(
           }
 
           item {
-            Text(
-              text = "Pipeline Nodes (${editorState.nodes.size}) • Tap node to inspect or link",
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Pipeline Nodes (${editorState.nodes.size}) • Tap to inspect",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+              )
+              TextButton(
+                onClick = onAutoLayout,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+              ) {
+                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Auto-Layout")
+              }
+            }
           }
 
           items(editorState.nodes, key = { it.id }) { node ->
             val selected = node.id == editorState.selectedNodeId
             val outgoingCount = editorState.connections.count { it.sourceId == node.id }
-            Card(
+            LwflowGlassCard(
               onClick = {
                 onSelectNode(node.id)
                 inspectedNode = node
               },
+              highlightBorder = selected,
               modifier = Modifier.fillMaxWidth().testTag("editor_node_card_${node.id}"),
-              colors =
-                CardDefaults.cardColors(
-                  containerColor =
-                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                    else MaterialTheme.colorScheme.surface
-                ),
-              border =
-                BorderStroke(
-                  width = if (selected) 2.dp else 1.dp,
-                  color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                ),
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -500,6 +596,14 @@ fun WorkflowEditorScreen(
         onAddNode(type)
         showAddNodeSheet = false
       },
+      onAddCatalogItem = { item ->
+        if (onAddCatalogNode != null) {
+          onAddCatalogNode(item)
+        } else {
+          onAddNode(item.nodeType)
+        }
+        showAddNodeSheet = false
+      },
     )
   }
 
@@ -510,11 +614,15 @@ fun WorkflowEditorScreen(
         node = liveNode,
         allNodes = editorState.nodes,
         connections = editorState.connections,
+        testingNodeId = testingNodeId,
         onDismiss = { inspectedNode = null },
         onSaveNode = onUpdateNode,
         onDeleteNode = onDeleteNode,
+        onDuplicateNode = onDuplicateNode,
         onAddConnection = onAddConnection,
         onRemoveConnection = onRemoveConnection,
+        onTestSingleNode = onTestSingleNode,
+        onSuggestNodeField = onSuggestNodeField,
       )
     }
   }

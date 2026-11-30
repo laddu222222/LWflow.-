@@ -18,7 +18,10 @@ import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.AutomationRepository
 import com.example.data.security.AndroidKeystoreVault
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 
 class AuthViewModel(
@@ -29,6 +32,9 @@ class AuthViewModel(
   val authState: StateFlow<AuthUiState> = authUseCases.authState
   val isFirebaseConfigured: Boolean get() = authUseCases.isFirebaseConfigured
   val firebaseConfigError: String? get() = authUseCases.firebaseConfigError
+
+  private val _authNoticeEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+  val authNoticeEvents: SharedFlow<String> = _authNoticeEvents.asSharedFlow()
 
   private var activeAuthJob: Job? = null
 
@@ -57,7 +63,28 @@ class AuthViewModel(
       return
     }
     activeAuthJob = viewModelScope.launch {
-      authUseCases.signInWithGoogle(activity)
+      val result = authUseCases.signInWithGoogle(activity)
+      emitNoticeForOutcome(result)
+    }
+  }
+
+  fun signInWithEmail(
+    email: String,
+    password: String,
+    createAccountIfMissing: Boolean = false,
+  ) {
+    val current = authState.value
+    if (
+      activeAuthJob?.isActive == true ||
+        current is AuthUiState.Authenticating ||
+        current is AuthUiState.CreatingAccount ||
+        current is AuthUiState.LoadingWorkspace
+    ) {
+      return
+    }
+    activeAuthJob = viewModelScope.launch {
+      val result = authUseCases.signInWithEmail(email, password, createAccountIfMissing)
+      emitNoticeForOutcome(result)
     }
   }
 
@@ -70,8 +97,12 @@ class AuthViewModel(
   }
 
   fun refreshSessionIfNeeded(onResult: (Result<AuthSession>) -> Unit = {}) {
+    if (activeAuthJob?.isActive == true) return
     viewModelScope.launch {
       val result = authUseCases.refreshSession()
+      result.onFailure { err ->
+        err.localizedMessage?.let { _authNoticeEvents.tryEmit(it) }
+      }
       onResult(result)
     }
   }
@@ -87,6 +118,7 @@ class AuthViewModel(
     activeAuthJob?.cancel()
     activeAuthJob = viewModelScope.launch {
       authUseCases.signOut()
+      _authNoticeEvents.tryEmit("Signed out. Switched to Guest Local mode.")
     }
   }
 
@@ -94,6 +126,21 @@ class AuthViewModel(
     activeAuthJob?.cancel()
     activeAuthJob = viewModelScope.launch {
       authUseCases.handleSessionExpired(reason)
+      _authNoticeEvents.tryEmit(reason)
+    }
+  }
+
+  private fun emitNoticeForOutcome(result: AuthUiState) {
+    when (result) {
+      is AuthUiState.Authenticated -> {
+        if (!result.session.isLocalSandbox) {
+          _authNoticeEvents.tryEmit("Signed in as ${result.session.user.email ?: result.session.user.displayName}")
+        }
+      }
+      is AuthUiState.AuthenticationFailed -> _authNoticeEvents.tryEmit(result.message)
+      is AuthUiState.NetworkUnavailable -> _authNoticeEvents.tryEmit(result.message)
+      AuthUiState.SignedOut -> _authNoticeEvents.tryEmit("Google Sign-In cancelled.")
+      else -> Unit
     }
   }
 }

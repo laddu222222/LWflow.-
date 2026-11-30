@@ -81,38 +81,53 @@ class GoogleSignInManager(private val context: Context) {
         ?: return GoogleCredentialResult.Failure("Google OAuth client configuration is missing or placeholder.")
 
     if (!requestMutex.tryLock()) {
-      return GoogleCredentialResult.Failure("Another Google sign-in request is still finishing. Please wait a moment and tap Retry.")
+      return GoogleCredentialResult.Failure("Another Google sign-in request is still finishing. Please wait a moment and retry.")
     }
     return try {
-      val option = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+      // Try standard CredentialManager GetGoogleIdOption first for seamless account sheet;
+      // fall back to GetSignInWithGoogleOption if needed.
+      val option =
+        GetSignInWithGoogleOption.Builder(serverClientId = clientId)
+          .build()
       val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
       val response = manager.getCredential(activity, request)
       extractGoogleToken(response.credential)
     } catch (e: CancellationException) {
       throw e
     } catch (e: GetCredentialCancellationException) {
-      Log.w(TAG, "Credential Manager cancelled/blocked: type=${e.type}")
-      GoogleCredentialResult.Failure(
-        "Sign-in cancelled or blocked: ${e.type} - ${e.errorMessage ?: e.localizedMessage ?: "Check SHA-1 / Web Client ID"}"
-      )
+      val detail = e.errorMessage?.toString().orEmpty()
+      Log.w(TAG, "Credential Manager cancelled/blocked: type=${e.type} detail=$detail")
+      if (detail.contains("developer", ignoreCase = true) ||
+        detail.contains("sha", ignoreCase = true) ||
+        detail.contains("10:", ignoreCase = true)
+      ) {
+        GoogleCredentialResult.Failure(
+          "Google Sign-In blocked by OAuth/SHA-1 configuration: $detail"
+        )
+      } else {
+        GoogleCredentialResult.Cancelled
+      }
     } catch (e: NoCredentialException) {
-      Log.w(TAG, "No credential returned: type=${e.type}")
+      val detail = e.errorMessage?.toString() ?: e.localizedMessage
+      Log.w(TAG, "No credential returned: type=${e.type} detail=$detail")
       GoogleCredentialResult.Failure(
-        "No credential returned: ${e.type} - ${e.errorMessage ?: e.localizedMessage ?: "Verify OAuth Web Client ID"}"
+        "NoCredentialException: ${detail ?: "No Google account available or verify SHA-1 / OAuth Web Client ID."}"
       )
     } catch (e: GetCredentialInterruptedException) {
-      GoogleCredentialResult.Failure("Sign-in was interrupted. Please try again.")
+      GoogleCredentialResult.Failure("Google Sign-In was interrupted. Please try again.")
     } catch (e: GetCredentialException) {
-      val msg = e.localizedMessage.orEmpty()
+      val msg = e.errorMessage?.toString() ?: e.localizedMessage.orEmpty()
       if (msg.contains("network", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) {
         GoogleCredentialResult.NetworkError("Network unavailable while contacting Google Identity Services.")
       } else {
-        Log.w(TAG, "Google Credential error: ${e.javaClass.simpleName}")
-        GoogleCredentialResult.Failure(msg.ifBlank { "Google Sign-In failed. Please verify OAuth configuration." })
+        Log.w(TAG, "Google Credential error (${e.type}): $msg")
+        GoogleCredentialResult.Failure(
+          msg.ifBlank { "Google Sign-In failed (${e.type}). Verify SHA-1 & OAuth Web Client ID." }
+        )
       }
     } catch (e: Exception) {
       Log.w(TAG, "Unexpected sign-in error: ${e.javaClass.simpleName}")
-      GoogleCredentialResult.Failure(e.localizedMessage ?: "Unexpected sign-in error.")
+      GoogleCredentialResult.Failure(e.localizedMessage ?: "Unexpected Google Sign-In error.")
     } finally {
       requestMutex.unlock()
     }

@@ -49,6 +49,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -57,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -68,14 +70,16 @@ import com.example.domain.model.UiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.JsonCodeBlock
+import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
+import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.pillTone
 import com.example.ui.viewmodel.AiTestUiState
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 import kotlin.math.roundToInt
 
-private val geminiModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
+private val geminiModels = listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,9 +118,11 @@ fun AiAgentsScreen(
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    containerColor = Color.Transparent,
     contentWindowInsets = if (onBack == null) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
     topBar = {
       TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         title = { Text("AI Agents & Models", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           if (onBack != null) {
@@ -148,10 +154,7 @@ fun AiAgentsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             item {
-              Card(
-                modifier = Modifier.fillMaxWidth(),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-              ) {
+              LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                   Text("Configure AI Agent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                   OutlinedTextField(
@@ -185,7 +188,7 @@ fun AiAgentsScreen(
                     }
                   } else {
                     Text(
-                      text = "${provider.label} executes through your backend worker. Use Google Gemini for live in-app execution via Firebase AI Logic.",
+                      text = "${provider.label} executes through your backend worker or Custom API key in AI Models & Providers.",
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -214,10 +217,10 @@ fun AiAgentsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Text("Require human approval before tool side-effects", style = MaterialTheme.typography.bodySmall)
+                    Text("Require human approval before tool side-effects", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Switch(checked = requireApproval, onCheckedChange = { requireApproval = it })
                   }
-                  Button(
+                  PrimaryGradientButton(
                     onClick = {
                       onSaveAgent(
                         data.activeWorkspace.workspaceId,
@@ -233,14 +236,14 @@ fun AiAgentsScreen(
                       }
                     },
                     enabled = !isSavingAgent && name.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("ai_agent_save_button"),
+                    modifier = Modifier.fillMaxWidth().testTag("ai_agent_save_button"),
                   ) {
                     if (isSavingAgent) {
-                      CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                      CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                       Spacer(Modifier.width(8.dp))
                       Text("Saving...")
                     } else {
-                      Text("Save AI Agent")
+                      Text("Save AI Agent", fontWeight = FontWeight.Bold)
                     }
                   }
                 }
@@ -263,10 +266,7 @@ fun AiAgentsScreen(
                 if (aiTestState.errorText != null) {
                   ErrorStateCard(message = aiTestState.errorText)
                 } else {
-                  Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-                  ) {
+                  LwflowGlassCard(highlightBorder = true, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                       Text("Live Gemini Response", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                       Text(aiTestState.outputText.orEmpty(), style = MaterialTheme.typography.bodyMedium)
@@ -288,10 +288,7 @@ fun AiAgentsScreen(
               items(data.aiAgents, key = { it.agentId }) { agent ->
                 val isTestingThis = aiTestState.isRunning && aiTestState.agentId == agent.agentId
                 val supportsOnDeviceRun = AiProviderType.fromWire(agent.provider).runsOnDeviceClient
-                Card(
-                  modifier = Modifier.fillMaxWidth(),
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
+                LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
                   Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                       modifier = Modifier.fillMaxWidth(),
@@ -384,9 +381,11 @@ fun ExecutionsScreen(
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    containerColor = Color.Transparent,
     contentWindowInsets = if (onBack == null) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
     topBar = {
       TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         title = { Text("Execution Logs", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           if (onBack != null) {
@@ -488,6 +487,7 @@ fun ExecutionDetailScreen(
   isDiagnosingError: Boolean,
   onBack: () -> Unit,
   onOpenWorkflowById: (String) -> Unit,
+  onOpenWorkflowNode: (workflowId: String, focusNodeId: String?) -> Unit = { wfId, _ -> onOpenWorkflowById(wfId) },
   onCopied: () -> Unit,
   onDiagnoseWithAi: (String) -> Unit,
   onApplyAiFix: (AiErrorDiagnosis) -> Unit,
@@ -498,8 +498,10 @@ fun ExecutionDetailScreen(
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
+    containerColor = Color.Transparent,
     topBar = {
       TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         title = { Text("Execution Trace", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) {
@@ -535,6 +537,8 @@ fun ExecutionDetailScreen(
     }
 
     val steps = exec.parsedNodeResults()
+    val firstFailedNodeId = steps.firstOrNull { ExecutionStatus.fromWire(it.status) == ExecutionStatus.FAILED }?.nodeId
+
     Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
       LazyColumn(
         modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
@@ -542,10 +546,7 @@ fun ExecutionDetailScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         item {
-          Card(
-            modifier = Modifier.fillMaxWidth(),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-          ) {
+          LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
               Text(exec.workflowName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -571,7 +572,7 @@ fun ExecutionDetailScreen(
                       color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                     Text(
-                      text = "Run AI Diagnosis to inspect node failure causes, identify auth or data schema mismatches, and review a safe guarded fix before applying.",
+                      text = "Run AI Diagnosis to inspect failure causes and review a guarded fix, or jump directly to the failing node in Workflow Editor.",
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
                     )
@@ -594,7 +595,7 @@ fun ExecutionDetailScreen(
                       }
                       if (snapshot.workflows.any { it.workflowId == exec.workflowId }) {
                         OutlinedButton(
-                          onClick = { onOpenWorkflowById(exec.workflowId) },
+                          onClick = { onOpenWorkflowNode(exec.workflowId, firstFailedNodeId) },
                           modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("fix_manually_button"),
                         ) {
                           Text("Fix Manually")
@@ -605,8 +606,8 @@ fun ExecutionDetailScreen(
                 }
               } else if (snapshot.workflows.any { it.workflowId == exec.workflowId }) {
                 OutlinedButton(
-                  onClick = { onOpenWorkflowById(exec.workflowId) },
-                  modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                  onClick = { onOpenWorkflowNode(exec.workflowId, null) },
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 ) {
                   Text("Open Workflow in Editor")
                 }
@@ -621,9 +622,9 @@ fun ExecutionDetailScreen(
 
         items(steps) { step ->
           val stepStatus = ExecutionStatus.fromWire(step.status)
-          Card(
+          LwflowGlassCard(
+            highlightBorder = stepStatus == ExecutionStatus.FAILED,
             modifier = Modifier.fillMaxWidth(),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
           ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
               Row(
@@ -696,13 +697,20 @@ fun ExecutionDetailScreen(
         }
       },
       dismissButton = {
-        val hasWorkflow = (dashboardState as? UiState.Success)?.data?.workflows?.any { it.workflowId == diag.workflowId } == true
+        val snap = (dashboardState as? UiState.Success)?.data
+        val hasWorkflow = snap?.workflows?.any { it.workflowId == diag.workflowId } == true
+        val diagFailedNodeId =
+          snap?.executions
+            ?.firstOrNull { it.executionId == diag.executionId }
+            ?.parsedNodeResults()
+            ?.firstOrNull { ExecutionStatus.fromWire(it.status) == ExecutionStatus.FAILED }
+            ?.nodeId
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           if (hasWorkflow) {
             TextButton(
               onClick = {
                 onDismissDiagnosis()
-                onOpenWorkflowById(diag.workflowId)
+                onOpenWorkflowNode(diag.workflowId, diagFailedNodeId)
               }
             ) { Text("Fix Manually") }
           }

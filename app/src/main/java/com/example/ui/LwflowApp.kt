@@ -1,11 +1,14 @@
 package com.example.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -21,8 +24,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -40,12 +42,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.ui.components.LWflowNavigationDrawer
-import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -62,8 +63,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.auth.domain.model.AuthSession
-import com.example.auth.domain.model.AuthUser
 import com.example.auth.domain.model.AuthUiState
+import com.example.auth.domain.model.AuthUser
 import com.example.auth.presentation.AuthContainer
 import com.example.auth.presentation.AuthViewModel
 import com.example.data.local.AppFontChoice
@@ -72,10 +73,23 @@ import com.example.data.local.LwflowDatabase
 import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.AutomationRepository
 import com.example.data.remote.safeFirebaseAuth
+import com.example.domain.model.ApprovalRequestStatus
 import com.example.domain.model.ThemePreference
 import com.example.domain.model.UiState
 import com.example.domain.model.WorkflowStatus
+import com.example.ui.components.FloatingGlassBottomBar
+import com.example.ui.components.LWflowNavigationDrawer
+import com.example.ui.components.LwflowGlassCanvas
+import com.example.ui.screens.AiAgentsScreen
+import com.example.ui.screens.AiChatScreen
+import com.example.ui.screens.AiExecutionAssistantScreen
+import com.example.ui.screens.AiFieldAssistantScreen
+import com.example.ui.screens.AiModelsProvidersScreen
+import com.example.ui.screens.AiPreferencesScreen
+import com.example.ui.screens.AiUsageAnalyticsScreen
 import com.example.ui.screens.AiWorkflowCreatorScreen
+import com.example.ui.screens.AiWorkspaceHubScreen
+import com.example.ui.screens.ApprovalsCenterScreen
 import com.example.ui.screens.ChromeAutomationScreen
 import com.example.ui.screens.CredentialsVaultScreen
 import com.example.ui.screens.CustomIntegrationsScreen
@@ -85,6 +99,7 @@ import com.example.ui.screens.ExecutionsScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.IntegrationsHubScreen
 import com.example.ui.screens.McpHubScreen
+import com.example.ui.screens.PromptEnhancerScreen
 import com.example.ui.screens.SupportAndInfoScreen
 import com.example.ui.screens.TeamAndGovernanceScreen
 import com.example.ui.screens.ThemeStudioScreen
@@ -93,13 +108,26 @@ import com.example.ui.screens.WorkflowsScreen
 import com.example.ui.screens.WorkspaceProfileScreen
 import com.example.ui.theme.LWflowTheme
 import com.example.ui.viewmodel.LwflowViewModel
+import kotlinx.coroutines.launch
 
 object LwflowRoutes {
   const val HOME = "home"
   const val WORKFLOWS = "workflows"
-  const val AI_AGENTS = "ai_agents"
-  const val CHROME = "chrome"
+  const val AI_HUB = "ai_hub"
   const val INTEGRATIONS = "integrations"
+  const val CHROME = "chrome"
+
+  const val AI_CREATOR = "ai_creator"
+  const val AI_CHAT = "ai_chat"
+  const val AI_PROMPT_ENHANCER = "ai_prompt_enhancer"
+  const val AI_EXECUTION_ASSISTANT = "ai_execution_assistant"
+  const val AI_FIELD_ASSISTANT = "ai_field_assistant"
+  const val AI_MODELS = "ai_models"
+  const val AI_USAGE = "ai_usage"
+  const val AI_PREFERENCES = "ai_preferences"
+  const val AI_AGENTS = "ai_agents"
+
+  const val APPROVALS = "approvals"
   const val EXECUTIONS = "executions"
   const val WORKSPACE = "workspace"
   const val WORKFLOW_EDITOR = "workflow_editor"
@@ -123,29 +151,36 @@ data class PrimaryTab(
   val unselectedIcon: ImageVector,
 )
 
-// Five main authenticated LWflow destinations in exact order:
-// 1. Home, 2. Workflows, 3. AI, 4. Chrome, 5. App Integration Hub
+// Five main LWflow destinations in exact required order:
+// 1. Home, 2. Workflows, 3. AI, 4. App Integration, 5. Chrome
 val primaryTabs =
   listOf(
     PrimaryTab(LwflowRoutes.HOME, "Home", "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
     PrimaryTab(LwflowRoutes.WORKFLOWS, "Workflows", "Workflows", Icons.Filled.AccountTree, Icons.Outlined.AccountTree),
-    PrimaryTab(LwflowRoutes.AI_AGENTS, "AI", "AI", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
+    PrimaryTab(LwflowRoutes.AI_HUB, "AI", "AI", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
+    PrimaryTab(LwflowRoutes.INTEGRATIONS, "Apps", "App Integration", Icons.Filled.Extension, Icons.Outlined.Extension),
     PrimaryTab(LwflowRoutes.CHROME, "Chrome", "Chrome", Icons.Filled.Language, Icons.Outlined.Language),
-    PrimaryTab(LwflowRoutes.INTEGRATIONS, "Apps", "App Integration Hub", Icons.Filled.Extension, Icons.Outlined.Extension),
   )
+
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
 
 @Composable
 fun LwflowAppRoot() {
   val context = LocalContext.current
   val prefs = remember(context) { UserPreferencesDataStore(context.applicationContext) }
   val themePref by
-    prefs.themePreference.collectAsStateWithLifecycle(initialValue = ThemePreference.SYSTEM)
+    prefs.themePreference.collectAsStateWithLifecycle(initialValue = ThemePreference.DARK)
   val themePresetId by
     prefs.themePresetId.collectAsStateWithLifecycle(initialValue = "signature_lwflow")
   val fontChoice by
-    prefs.fontChoice.collectAsStateWithLifecycle(initialValue = AppFontChoice.PLUS_JAKARTA_SANS)
+    prefs.fontChoice.collectAsStateWithLifecycle(initialValue = AppFontChoice.INTER)
   val cornerRadiusDp by
-    prefs.cornerRadiusDp.collectAsStateWithLifecycle(initialValue = 14)
+    prefs.cornerRadiusDp.collectAsStateWithLifecycle(initialValue = 16)
 
   val isDark =
     when (themePref) {
@@ -155,6 +190,14 @@ fun LwflowAppRoot() {
     }
 
   val authViewModel: AuthViewModel = viewModel(factory = AuthContainer.viewModelFactory())
+  val authState by authViewModel.authState.collectAsStateWithLifecycle()
+  var pendingAuthNotice by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(authViewModel) {
+    authViewModel.authNoticeEvents.collect { notice ->
+      pendingAuthNotice = notice
+    }
+  }
 
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner) {
@@ -170,18 +213,23 @@ fun LwflowAppRoot() {
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  val defaultSession = remember {
+  val guestSession = remember {
     AuthSession(
-      user = AuthUser(
-        uid = "user_default_operator",
-        displayName = "LWflow Operator",
-        email = "operator@lwflow.local",
-        photoUrl = null,
-      ),
+      user =
+        AuthUser(
+          uid = "user_default_operator",
+          displayName = "LWflow Operator",
+          email = "Guest Local Mode",
+          photoUrl = null,
+        ),
       activeWorkspaceId = "ws_default",
       isLocalSandbox = true,
     )
   }
+
+  // Never block launch on auth; Guest Local mode is immediately active and optional Google/Email Sign-In swaps smoothly.
+  val activeSession: AuthSession =
+    (authState as? AuthUiState.Authenticated)?.session ?: guestSession
 
   LWflowTheme(
     darkTheme = isDark,
@@ -189,22 +237,39 @@ fun LwflowAppRoot() {
     fontChoice = fontChoice,
     cornerRadiusDp = cornerRadiusDp,
   ) {
-    key(defaultSession.user.uid) {
-      AuthenticatedAutomationShell(
-        session = defaultSession,
+    key(activeSession.user.uid) {
+      LwflowMainShell(
+        session = activeSession,
+        authState = authState,
+        isFirebaseConfigured = authViewModel.isFirebaseConfigured,
+        pendingAuthNotice = pendingAuthNotice,
+        onConsumeAuthNotice = { pendingAuthNotice = null },
+        onSignInWithGoogle = { authViewModel.signInWithGoogle(context.findActivity()) },
+        onSignInWithEmail = { email, password, createMissing ->
+          authViewModel.signInWithEmail(email, password, createMissing)
+        },
+        onSignOut = { authViewModel.signOut() },
       )
     }
   }
 }
 
 @Composable
-private fun AuthenticatedAutomationShell(
+private fun LwflowMainShell(
   session: AuthSession,
+  authState: AuthUiState,
+  isFirebaseConfigured: Boolean,
+  pendingAuthNotice: String?,
+  onConsumeAuthNotice: () -> Unit,
+  onSignInWithGoogle: () -> Unit,
+  onSignInWithEmail: (email: String, password: String, createAccountIfMissing: Boolean) -> Unit,
+  onSignOut: () -> Unit,
 ) {
   val context = LocalContext.current
-  val firebaseUser = remember(context, session.user.uid) {
-    if (session.isLocalSandbox) null else safeFirebaseAuth(context)?.currentUser
-  }
+  val firebaseUser =
+    remember(context, session.user.uid, session.isLocalSandbox) {
+      if (session.isLocalSandbox) null else safeFirebaseAuth(context)?.currentUser
+    }
   val effectiveUid = session.user.uid
 
   val viewModel: LwflowViewModel =
@@ -245,6 +310,18 @@ private fun AuthenticatedAutomationShell(
   val isEnhancingPrompt by viewModel.isEnhancingPrompt.collectAsStateWithLifecycle()
   val aiErrorDiagnosis by viewModel.aiErrorDiagnosis.collectAsStateWithLifecycle()
   val isDiagnosingError by viewModel.isDiagnosingError.collectAsStateWithLifecycle()
+  val approvalPolicy by viewModel.approvalPolicy.collectAsStateWithLifecycle()
+  val pendingApprovals by viewModel.pendingApprovals.collectAsStateWithLifecycle()
+  val aiProviders by viewModel.aiProviders.collectAsStateWithLifecycle()
+  val aiUsageStats by viewModel.aiUsageStats.collectAsStateWithLifecycle()
+  val aiPreferences by viewModel.aiPreferences.collectAsStateWithLifecycle()
+  val aiChatMessages by viewModel.aiChatMessages.collectAsStateWithLifecycle()
+  val isSendingAiChat by viewModel.isSendingAiChat.collectAsStateWithLifecycle()
+  val probingAiProviderId by viewModel.probingAiProviderId.collectAsStateWithLifecycle()
+  val testingSingleNodeId by viewModel.testingSingleNodeId.collectAsStateWithLifecycle()
+  val chromeBookmarks by viewModel.chromeBookmarks.collectAsStateWithLifecycle()
+  val chromeHistory by viewModel.chromeHistory.collectAsStateWithLifecycle()
+  val browserTaskPlan by viewModel.browserTaskPlan.collectAsStateWithLifecycle()
   val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
   val themePresetId by viewModel.themePresetId.collectAsStateWithLifecycle()
   val fontChoice by viewModel.fontChoice.collectAsStateWithLifecycle()
@@ -257,12 +334,19 @@ private fun AuthenticatedAutomationShell(
   val failureAlertsEnabled by viewModel.failureAlertsEnabled.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
   var openTemplatesRequested by remember { mutableStateOf(false) }
+  var pendingCreatorDraftPrompt by remember { mutableStateOf("") }
 
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(snackbarMessage) {
     if (snackbarMessage != null) {
       snackbarHostState.showSnackbar(snackbarMessage!!)
       viewModel.dismissSnackbar()
+    }
+  }
+  LaunchedEffect(pendingAuthNotice) {
+    if (pendingAuthNotice != null) {
+      snackbarHostState.showSnackbar(pendingAuthNotice)
+      onConsumeAuthNotice()
     }
   }
 
@@ -282,12 +366,14 @@ private fun AuthenticatedAutomationShell(
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
 
-  androidx.activity.compose.BackHandler(enabled = drawerState.isOpen) {
+  BackHandler(enabled = drawerState.isOpen) {
     scope.launch { drawerState.close() }
   }
 
   val activeWsName =
-    (dashboardState as? UiState.Success)?.data?.activeWorkspace?.name ?: "Default Workspace"
+    (dashboardState as? UiState.Success)?.data?.activeWorkspace?.name ?: "Primary Workspace"
+  val pendingCount =
+    pendingApprovals.count { it.status == ApprovalRequestStatus.PENDING }
 
   LWflowNavigationDrawer(
     drawerState = drawerState,
@@ -305,367 +391,541 @@ private fun AuthenticatedAutomationShell(
     },
     onResetOrSignOut = {
       scope.launch { drawerState.close() }
-      viewModel.resetThemeDefaults()
+      if (!session.isLocalSandbox) {
+        onSignOut()
+      } else {
+        viewModel.resetThemeDefaults()
+      }
       navigateTab(LwflowRoutes.HOME)
     },
   ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-      val useRail = maxWidth >= 840.dp
+    LwflowGlassCanvas {
+      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 840.dp
 
-      Scaffold(
-        snackbarHost = {
-          val editorBarPad = if (currentRoute == LwflowRoutes.WORKFLOW_EDITOR) 76.dp else 0.dp
-          val hostModifier =
-            if (showPrimaryChrome) Modifier
-            else Modifier.navigationBarsPadding().padding(bottom = editorBarPad)
-          SnackbarHost(snackbarHostState, modifier = hostModifier)
-        },
-        contentWindowInsets = if (showPrimaryChrome) WindowInsets.navigationBars else WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-          if (showPrimaryChrome && !useRail) {
-            NavigationBar(windowInsets = WindowInsets.navigationBars) {
-              primaryTabs.forEach { tab ->
-                val selected = currentRoute == tab.route
-                NavigationBarItem(
-                  selected = selected,
-                  onClick = { navigateTab(tab.route) },
-                  icon = {
-                    Icon(
-                      imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                      contentDescription = tab.contentDescription,
-                    )
-                  },
-                  label = { Text(tab.label, maxLines = 1) },
-                  modifier = Modifier.testTag("nav_tab_${tab.route}"),
-                )
+        Scaffold(
+          containerColor = Color.Transparent,
+          snackbarHost = {
+            val extraBottomPad =
+              when {
+                showPrimaryChrome && !useRail -> 92.dp
+                currentRoute == LwflowRoutes.WORKFLOW_EDITOR -> 76.dp
+                else -> 0.dp
+              }
+            val hostModifier =
+              if (showPrimaryChrome && !useRail) {
+                Modifier.navigationBarsPadding().padding(bottom = extraBottomPad)
+              } else if (!showPrimaryChrome) {
+                Modifier.navigationBarsPadding().padding(bottom = extraBottomPad)
+              } else {
+                Modifier
+              }
+            SnackbarHost(snackbarHostState, modifier = hostModifier)
+          },
+          contentWindowInsets = WindowInsets(0, 0, 0, 0),
+          bottomBar = {
+            if (showPrimaryChrome && !useRail) {
+              FloatingGlassBottomBar(
+                tabs = primaryTabs,
+                currentRoute = currentRoute,
+                onSelectTab = ::navigateTab,
+              )
+            }
+          },
+        ) { _ ->
+          Row(modifier = Modifier.fillMaxSize()) {
+            if (showPrimaryChrome && useRail) {
+              NavigationRail(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)) {
+                primaryTabs.forEach { tab ->
+                  val selected = currentRoute == tab.route
+                  NavigationRailItem(
+                    selected = selected,
+                    onClick = { navigateTab(tab.route) },
+                    icon = {
+                      Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = tab.contentDescription,
+                      )
+                    },
+                    label = { Text(tab.label, maxLines = 1) },
+                    modifier = Modifier.testTag("rail_tab_${tab.route}"),
+                  )
+                }
               }
             }
-          }
-        },
-      ) { innerPadding ->
-      Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-        if (showPrimaryChrome && useRail) {
-          NavigationRail {
-            primaryTabs.forEach { tab ->
-              val selected = currentRoute == tab.route
-              NavigationRailItem(
-                selected = selected,
-                onClick = { navigateTab(tab.route) },
-                icon = {
-                  Icon(
-                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                    contentDescription = tab.contentDescription,
+
+            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+              NavHost(
+                navController = navController,
+                startDestination = LwflowRoutes.HOME,
+              ) {
+                composable(LwflowRoutes.HOME) {
+                  HomeDashboardScreen(
+                    dashboardState = dashboardState,
+                    fallbackDisplayName = session.user.displayName,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onNewWorkflow = { wsId ->
+                      viewModel.openNewWorkflowEditor(wsId)
+                      navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                    },
+                    onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                    onOpenTemplates = {
+                      openTemplatesRequested = true
+                      navigateTab(LwflowRoutes.WORKFLOWS)
+                    },
+                    onOpenIntegrations = { navigateTab(LwflowRoutes.INTEGRATIONS) },
+                    onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
+                    onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
+                    onOpenAiAgents = { navigateTab(LwflowRoutes.AI_HUB) },
+                    onOpenExecutionDetail = { execId ->
+                      navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
+                    },
+                    onSwitchWorkspace = viewModel::switchWorkspace,
+                    onMarkNotificationsRead = viewModel::markAllNotificationsRead,
+                    onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
+                    onOpenProfile = { navController.navigate(LwflowRoutes.WORKSPACE) { launchSingleTop = true } },
+                    onOpenWorkflow = { wf ->
+                      viewModel.openExistingWorkflowEditor(wf)
+                      navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                    },
+                    onOpenApprovals = { navController.navigate(LwflowRoutes.APPROVALS) { launchSingleTop = true } },
+                    pendingApprovalsCount = pendingCount,
+                    signedInUser = session.user.takeIf { !session.isLocalSandbox },
+                    isSignedIn = !session.isLocalSandbox,
                   )
-                },
-                label = { Text(tab.label, maxLines = 1) },
-                modifier = Modifier.testTag("rail_tab_${tab.route}"),
-              )
-            }
-          }
-        }
+                }
 
-        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-          NavHost(
-            navController = navController,
-            startDestination = LwflowRoutes.HOME,
-          ) {
-            composable(LwflowRoutes.HOME) {
-              HomeDashboardScreen(
-                dashboardState = dashboardState,
-                fallbackDisplayName = session.user.displayName,
-                onOpenDrawer = { scope.launch { drawerState.open() } },
-                onNewWorkflow = { wsId ->
-                  viewModel.openNewWorkflowEditor(wsId)
-                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
-                },
-                onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
-                onOpenTemplates = {
-                  openTemplatesRequested = true
-                  navigateTab(LwflowRoutes.WORKFLOWS)
-                },
-                onOpenIntegrations = { navigateTab(LwflowRoutes.INTEGRATIONS) },
-                onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
-                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
-                onOpenAiAgents = { navigateTab(LwflowRoutes.AI_AGENTS) },
-                onOpenExecutionDetail = { execId ->
-                  navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
-                },
-                onSwitchWorkspace = viewModel::switchWorkspace,
-                onMarkNotificationsRead = viewModel::markAllNotificationsRead,
-                onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
-              )
-            }
+                composable(LwflowRoutes.WORKFLOWS) {
+                  WorkflowsScreen(
+                    dashboardState = dashboardState,
+                    favoriteWorkflowIds = favoriteWorkflowIds,
+                    workflowFolders = workflowFolders,
+                    initialShowTemplates = openTemplatesRequested,
+                    onConsumeTemplatesTrigger = { openTemplatesRequested = false },
+                    onCreateBlankWorkflow = { wsId ->
+                      viewModel.openNewWorkflowEditor(wsId)
+                      navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                    },
+                    onCreateFromStarter = { wsId, title, desc, nodes, edges ->
+                      viewModel.createStarterWorkflow(wsId, title, desc, nodes, edges) { doc ->
+                        viewModel.openExistingWorkflowEditor(doc)
+                        navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                      }
+                    },
+                    onOpenWorkflow = { wf ->
+                      viewModel.openExistingWorkflowEditor(wf)
+                      navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                    },
+                    onToggleStatus = viewModel::toggleWorkflowStatus,
+                    onToggleFavorite = viewModel::toggleFavoriteWorkflow,
+                    onAssignFolder = viewModel::assignWorkflowFolder,
+                    onExportJson = viewModel::exportWorkflowJson,
+                    onImportJson = { wsId, raw -> viewModel.importWorkflowFromJson(wsId, raw) },
+                    onDuplicate = viewModel::duplicateWorkflow,
+                    onArchive = viewModel::archiveWorkflow,
+                    onDelete = viewModel::deleteWorkflow,
+                    onCopied = { viewModel.showMessage("Copied workflow JSON") },
+                    isCreatingStarter = isCreatingStarter,
+                    onRestore = viewModel::restoreWorkflow,
+                  )
+                }
 
-            composable(LwflowRoutes.WORKFLOWS) {
-              WorkflowsScreen(
-                dashboardState = dashboardState,
-                favoriteWorkflowIds = favoriteWorkflowIds,
-                workflowFolders = workflowFolders,
-                initialShowTemplates = openTemplatesRequested,
-                onConsumeTemplatesTrigger = { openTemplatesRequested = false },
-                onCreateBlankWorkflow = { wsId ->
-                  viewModel.openNewWorkflowEditor(wsId)
-                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
-                },
-                onCreateFromStarter = { wsId, title, desc, nodes, edges ->
-                  viewModel.createStarterWorkflow(wsId, title, desc, nodes, edges) { doc ->
-                    viewModel.openExistingWorkflowEditor(doc)
-                    navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
-                  }
-                },
-                onOpenWorkflow = { wf ->
-                  viewModel.openExistingWorkflowEditor(wf)
-                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
-                },
-                onToggleStatus = viewModel::toggleWorkflowStatus,
-                onToggleFavorite = viewModel::toggleFavoriteWorkflow,
-                onAssignFolder = viewModel::assignWorkflowFolder,
-                onExportJson = viewModel::exportWorkflowJson,
-                onImportJson = { wsId, raw -> viewModel.importWorkflowFromJson(wsId, raw) },
-                onDuplicate = viewModel::duplicateWorkflow,
-                onArchive = viewModel::archiveWorkflow,
-                onDelete = viewModel::deleteWorkflow,
-                onCopied = { viewModel.showMessage("Copied workflow JSON") },
-                isCreatingStarter = isCreatingStarter,
-                onRestore = viewModel::restoreWorkflow,
-              )
-            }
+                composable(LwflowRoutes.AI_HUB) {
+                  AiWorkspaceHubScreen(
+                    dashboardState = dashboardState,
+                    aiProviders = aiProviders,
+                    aiPreferences = aiPreferences,
+                    aiUsageStats = aiUsageStats,
+                    onOpenWorkflowCreator = { navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true } },
+                    onOpenAiChat = { navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true } },
+                    onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
+                    onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
+                    onOpenExecutionAssistant = { navController.navigate(LwflowRoutes.AI_EXECUTION_ASSISTANT) { launchSingleTop = true } },
+                    onOpenFieldAssistant = { navController.navigate(LwflowRoutes.AI_FIELD_ASSISTANT) { launchSingleTop = true } },
+                    onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
+                    onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
+                    onOpenUsageAnalytics = { navController.navigate(LwflowRoutes.AI_USAGE) { launchSingleTop = true } },
+                    onOpenAiPreferences = { navController.navigate(LwflowRoutes.AI_PREFERENCES) { launchSingleTop = true } },
+                  )
+                }
 
-            composable(LwflowRoutes.AI_AGENTS) {
-              AiWorkflowCreatorScreen(
-                dashboardState = dashboardState,
-                aiConversation = aiConversation,
-                enhancedPrompt = enhancedPrompt,
-                isGeneratingWorkflow = isGeneratingWorkflow,
-                isEnhancingPrompt = isEnhancingPrompt,
-                aiTestState = aiTestState,
-                isSavingAgent = isSavingAiAgent,
-                onEnhancePrompt = viewModel::enhancePrompt,
-                onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
-                onSubmitPrompt = { prompt, model, attachments ->
-                  viewModel.submitNaturalLanguagePrompt(prompt, model, attachments)
-                },
-                onSaveProposal = { prop, wsId, activate ->
-                  viewModel.saveProposalAsWorkflow(prop, wsId, activate)
-                },
-                onOpenWorkflowInEditor = { doc ->
-                  viewModel.openExistingWorkflowEditor(doc)
-                  navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
-                },
-                onOpenAppIntegrationHub = {
-                  navigateTab(LwflowRoutes.INTEGRATIONS)
-                },
-                onSaveAgent = viewModel::saveAiAgent,
-                onRunAgentTest = viewModel::runAiAgentTest,
-                onDeleteAgent = viewModel::deleteAiAgent,
-              )
-            }
+                composable(LwflowRoutes.INTEGRATIONS) {
+                  IntegrationsHubScreen(
+                    dashboardState = dashboardState,
+                    isConnectingIntegration = isConnectingIntegration,
+                    onConnectIntegration = viewModel::connectIntegration,
+                    onDisconnectIntegration = viewModel::disconnectIntegration,
+                    onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
+                    onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
+                    onOpenAiAgents = { navigateTab(LwflowRoutes.AI_HUB) },
+                    onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) { launchSingleTop = true } },
+                  )
+                }
 
-            composable(LwflowRoutes.CHROME) {
-              ChromeAutomationScreen(
-                dashboardState = dashboardState,
-                httpTestState = chromeHttpTestState,
-                isSavingRelay = isSavingCustomConnector,
-                onRunHttpTest = viewModel::executeChromeHttpTest,
-                onSaveRelayConnector = viewModel::saveCustomIntegration,
-                onDeleteRelayConnector = viewModel::deleteCustomIntegration,
-                onCopied = { viewModel.showMessage("Copied Chrome relay payload") },
-              )
-            }
+                composable(LwflowRoutes.CHROME) {
+                  ChromeAutomationScreen(
+                    dashboardState = dashboardState,
+                    httpTestState = chromeHttpTestState,
+                    bookmarks = chromeBookmarks,
+                    history = chromeHistory,
+                    browserTaskPlan = browserTaskPlan,
+                    isSavingRelay = isSavingCustomConnector,
+                    onRecordVisit = viewModel::recordChromeVisit,
+                    onAddBookmark = viewModel::addChromeBookmark,
+                    onRemoveBookmark = viewModel::removeChromeBookmark,
+                    onClearBrowsingData = viewModel::clearChromeBrowsingData,
+                    onGenerateTaskPlan = viewModel::generateBrowserTaskPlan,
+                    onTogglePauseTaskPlan = viewModel::togglePauseBrowserPlan,
+                    onStopTaskPlan = viewModel::stopBrowserPlan,
+                    onMarkTaskStepDone = viewModel::markBrowserStepDone,
+                    onRunHttpTest = viewModel::executeChromeHttpTest,
+                    onSaveRelayConnector = viewModel::saveCustomIntegration,
+                    onDeleteRelayConnector = viewModel::deleteCustomIntegration,
+                    onCopied = { viewModel.showMessage("Copied Chrome relay payload") },
+                  )
+                }
 
-            composable(LwflowRoutes.INTEGRATIONS) {
-              IntegrationsHubScreen(
-                dashboardState = dashboardState,
-                isConnectingIntegration = isConnectingIntegration,
-                onConnectIntegration = viewModel::connectIntegration,
-                onDisconnectIntegration = viewModel::disconnectIntegration,
-                onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
-                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
-                onOpenAiAgents = { navigateTab(LwflowRoutes.AI_AGENTS) },
-                onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) { launchSingleTop = true } },
-              )
-            }
+                composable(LwflowRoutes.AI_CREATOR) {
+                  AiWorkflowCreatorScreen(
+                    dashboardState = dashboardState,
+                    aiConversation = aiConversation,
+                    enhancedPrompt = enhancedPrompt,
+                    isGeneratingWorkflow = isGeneratingWorkflow,
+                    isEnhancingPrompt = isEnhancingPrompt,
+                    initialDraftPrompt = pendingCreatorDraftPrompt,
+                    onConsumeInitialDraft = { pendingCreatorDraftPrompt = "" },
+                    onBack = { navController.popBackStack() },
+                    onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
+                    onEnhancePrompt = viewModel::enhancePrompt,
+                    onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
+                    onSubmitPrompt = { prompt, model, attachments ->
+                      viewModel.submitNaturalLanguagePrompt(prompt, model, attachments)
+                    },
+                    onSaveProposal = { prop, wsId, activate ->
+                      viewModel.saveProposalAsWorkflow(prop, wsId, activate)
+                    },
+                    onOpenWorkflowInEditor = { doc ->
+                      viewModel.openExistingWorkflowEditor(doc)
+                      navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                    },
+                    onOpenAppIntegrationHub = { navigateTab(LwflowRoutes.INTEGRATIONS) },
+                  )
+                }
 
-            composable(LwflowRoutes.EXECUTIONS) {
-              ExecutionsScreen(
-                dashboardState = dashboardState,
-                onOpenExecutionDetail = { execId ->
-                  navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
-                },
-                onBack = { navController.popBackStack() },
-              )
-            }
+                composable(LwflowRoutes.AI_CHAT) {
+                  AiChatScreen(
+                    messages = aiChatMessages,
+                    isSending = isSendingAiChat,
+                    defaultModelId = aiPreferences.defaultModelId,
+                    onSendMessage = viewModel::sendAiChatMessage,
+                    onClearChat = viewModel::clearAiChat,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(LwflowRoutes.WORKSPACE) {
-              WorkspaceProfileScreen(
-                dashboardState = dashboardState,
-                themePreference = themePreference,
-                notificationsEnabled = notificationsEnabled,
-                failureAlertsEnabled = failureAlertsEnabled,
-                fallbackName = session.user.displayName,
-                fallbackEmail = session.user.email ?: if (session.isLocalSandbox) "Local sandbox mode" else "Operator account",
-                onSetThemePreference = viewModel::setThemePreference,
-                onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
-                onSetFailureAlertsEnabled = viewModel::setFailureAlertsEnabled,
-                onSwitchWorkspace = viewModel::switchWorkspace,
-                onCreateWorkspace = viewModel::createWorkspace,
-                onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) { launchSingleTop = true } },
-                onOpenThemeStudio = { navController.navigate(LwflowRoutes.THEME_STUDIO) { launchSingleTop = true } },
-                onResetSession = {
-                  viewModel.resetThemeDefaults()
-                  viewModel.showMessage("Workspace appearance & defaults restored")
-                },
-                onDeleteCloudData = viewModel::deleteAllWorkspaceData,
-                onBack = { navController.popBackStack() },
-              )
-            }
+                composable(LwflowRoutes.AI_PROMPT_ENHANCER) {
+                  PromptEnhancerScreen(
+                    enhancedPrompt = enhancedPrompt,
+                    isEnhancing = isEnhancingPrompt,
+                    defaultModelId = aiPreferences.defaultModelId,
+                    onEnhancePrompt = viewModel::enhancePrompt,
+                    onClearEnhanced = viewModel::clearEnhancedPrompt,
+                    onOpenInCreator = { promptSpec ->
+                      pendingCreatorDraftPrompt = promptSpec
+                      navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true }
+                    },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(LwflowRoutes.WORKFLOW_EDITOR) {
-              WorkflowEditorScreen(
-                editorState = editorState,
-                onBack = { navController.popBackStack() },
-                onUpdateMetadata = viewModel::updateEditorMetadata,
-                onSelectNode = viewModel::selectEditorNode,
-                onAddNode = { type -> viewModel.addEditorNode(type = type, label = type.label) },
-                onUpdateNode = viewModel::updateEditorNode,
-                onDeleteNode = viewModel::deleteEditorNode,
-                onAddConnection = viewModel::addEditorConnection,
-                onRemoveConnection = viewModel::removeEditorConnection,
-                onUndo = viewModel::undoEditor,
-                onRedo = viewModel::redoEditor,
-                onValidate = { viewModel.validateCurrentWorkflow() },
-                onSaveDraft = { viewModel.saveCurrentWorkflow(WorkflowStatus.DRAFT) },
-                onToggleActivate = {
-                  val next =
-                    if (editorState.status == WorkflowStatus.ACTIVE) WorkflowStatus.INACTIVE
-                    else WorkflowStatus.ACTIVE
-                  viewModel.saveCurrentWorkflow(next)
-                },
-                onRunTestPreview = {
-                  viewModel.runCurrentWorkflowTestPreview { execId ->
-                    navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
-                  }
-                },
-                onMoveNode = viewModel::updateEditorNodePosition,
-              )
-            }
+                composable(LwflowRoutes.AI_EXECUTION_ASSISTANT) {
+                  AiExecutionAssistantScreen(
+                    dashboardState = dashboardState,
+                    diagnosis = aiErrorDiagnosis,
+                    isDiagnosing = isDiagnosingError,
+                    onDiagnose = viewModel::diagnoseExecutionWithAi,
+                    onApplyFixDraft = viewModel::applyAiFixDraft,
+                    onDismissDiagnosis = viewModel::clearErrorDiagnosis,
+                    onOpenExecutionDetail = { execId ->
+                      navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
+                    },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(LwflowRoutes.MCP_HUB) {
-              McpHubScreen(
-                dashboardState = dashboardState,
-                isSyncingMcp = isSyncingMcp,
-                syncingServerId = syncingMcpServerId,
-                onBack = { navController.popBackStack() },
-                onSaveAndSyncMcp = { wsId, existingId, name, url, transport, authMode, reqApproval, token, onDone ->
-                  viewModel.saveAndSyncMcpServer(wsId, existingId, name, url, transport, authMode, reqApproval, token, onDone)
-                },
-                onDeleteMcpServer = viewModel::deleteMcpServer,
-              )
-            }
+                composable(LwflowRoutes.AI_FIELD_ASSISTANT) {
+                  AiFieldAssistantScreen(
+                    dashboardState = dashboardState,
+                    onSuggestField = viewModel::suggestNodeFieldWithAi,
+                    onAcceptIntoWorkflowNode = { wf, updatedNode ->
+                      viewModel.openExistingWorkflowEditor(wf)
+                      viewModel.updateEditorNode(updatedNode)
+                      viewModel.saveCurrentWorkflow(WorkflowStatus.DRAFT)
+                    },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(LwflowRoutes.CUSTOM_INTEGRATIONS) {
-              CustomIntegrationsScreen(
-                dashboardState = dashboardState,
-                httpTestState = customHttpTestState,
-                isSavingConnector = isSavingCustomConnector,
-                onBack = { navController.popBackStack() },
-                onRunHttpTest = viewModel::executeCustomHttpTest,
-                onSaveCustomIntegration = viewModel::saveCustomIntegration,
-                onDeleteCustomIntegration = viewModel::deleteCustomIntegration,
-                onCopied = { viewModel.showMessage("Copied to clipboard") },
-              )
-            }
+                composable(LwflowRoutes.AI_MODELS) {
+                  AiModelsProvidersScreen(
+                    providers = aiProviders,
+                    probingProviderId = probingAiProviderId,
+                    onSaveAndTestProvider = viewModel::saveAndTestAiProvider,
+                    onDisconnectProvider = viewModel::disconnectAiProvider,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(LwflowRoutes.CREDENTIALS) {
-              CredentialsVaultScreen(
-                dashboardState = dashboardState,
-                onBack = { navController.popBackStack() },
-                onDisconnect = viewModel::disconnectIntegration,
-              )
-            }
+                composable(LwflowRoutes.AI_USAGE) {
+                  AiUsageAnalyticsScreen(
+                    stats = aiUsageStats,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(LwflowRoutes.TEAM_GOVERNANCE) {
-              TeamAndGovernanceScreen(
-                dashboardState = dashboardState,
-                activeEnvironment = activeEnvironment,
-                envVariables = envVariables,
-                workflowFolders = workflowFolders,
-                onSwitchEnvironment = viewModel::setActiveEnvironment,
-                onUpsertEnvVariable = viewModel::upsertEnvVariable,
-                onRemoveEnvVariable = viewModel::removeEnvVariable,
-                onSwitchWorkspace = viewModel::switchWorkspace,
-                onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
-                onBack = { navController.popBackStack() },
-              )
-            }
+                composable(LwflowRoutes.AI_PREFERENCES) {
+                  AiPreferencesScreen(
+                    preferences = aiPreferences,
+                    onSavePreferences = viewModel::updateAiPreferences,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(LwflowRoutes.DEVELOPER_TOOLS) {
-              DeveloperToolsScreen(
-                dashboardState = dashboardState,
-                onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
-                onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
-                onCopied = { viewModel.showMessage("Copied cURL command") },
-                onBack = { navController.popBackStack() },
-              )
-            }
+                composable(LwflowRoutes.AI_AGENTS) {
+                  AiAgentsScreen(
+                    dashboardState = dashboardState,
+                    aiTestState = aiTestState,
+                    isSavingAgent = isSavingAiAgent,
+                    onBack = { navController.popBackStack() },
+                    onSaveAgent = viewModel::saveAiAgent,
+                    onRunAgentTest = viewModel::runAiAgentTest,
+                    onDeleteAgent = viewModel::deleteAiAgent,
+                  )
+                }
 
-            composable(LwflowRoutes.THEME_STUDIO) {
-              ThemeStudioScreen(
-                themePreference = themePreference,
-                selectedPresetId = themePresetId,
-                fontChoice = fontChoice,
-                cornerRadiusDp = cornerRadiusDp,
-                onSetThemePreference = viewModel::setThemePreference,
-                onSetThemePresetId = viewModel::setThemePresetId,
-                onSetFontChoice = viewModel::setFontChoice,
-                onSetCornerRadiusDp = viewModel::setCornerRadiusDp,
-                onResetDefaults = viewModel::resetThemeDefaults,
-                onBack = { navController.popBackStack() },
-              )
-            }
+                composable(LwflowRoutes.APPROVALS) {
+                  ApprovalsCenterScreen(
+                    policy = approvalPolicy,
+                    requests = pendingApprovals,
+                    onSavePolicy = viewModel::setApprovalPolicy,
+                    onResolveRequest = viewModel::resolveApprovalRequest,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(LwflowRoutes.SUPPORT_INFO) {
-              SupportAndInfoScreen(
-                dashboardState = dashboardState,
-                onMarkNotificationsRead = viewModel::markAllNotificationsRead,
-                onOpenExecutionDetail = { execId ->
-                  navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
-                },
-                onBack = { navController.popBackStack() },
-              )
-            }
+                composable(LwflowRoutes.EXECUTIONS) {
+                  ExecutionsScreen(
+                    dashboardState = dashboardState,
+                    onOpenExecutionDetail = { execId ->
+                      navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
+                    },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
 
-            composable(
-              route = LwflowRoutes.EXECUTION_DETAIL,
-              arguments = listOf(navArgument("executionId") { type = NavType.StringType }),
-            ) { entry ->
-              val executionId = entry.arguments?.getString("executionId").orEmpty()
-              ExecutionDetailScreen(
-                executionId = executionId,
-                dashboardState = dashboardState,
-                aiErrorDiagnosis = aiErrorDiagnosis,
-                isDiagnosingError = isDiagnosingError,
-                onBack = { navController.popBackStack() },
-                onOpenWorkflowById = { wfId ->
-                  val wf = (dashboardState as? UiState.Success)?.data?.workflows?.firstOrNull { it.workflowId == wfId }
-                  if (wf != null) {
-                    viewModel.openExistingWorkflowEditor(wf)
-                    navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) {
-                      popUpTo(LwflowRoutes.WORKFLOW_EDITOR) { inclusive = true }
-                      launchSingleTop = true
-                    }
-                  }
-                },
-                onCopied = { viewModel.showMessage("Copied execution log") },
-                onDiagnoseWithAi = viewModel::diagnoseExecutionWithAi,
-                onApplyAiFix = viewModel::applyAiFixDraft,
-                onDismissDiagnosis = viewModel::clearErrorDiagnosis,
-              )
+                composable(LwflowRoutes.WORKSPACE) {
+                  WorkspaceProfileScreen(
+                    dashboardState = dashboardState,
+                    authState = authState,
+                    isFirebaseConfigured = isFirebaseConfigured,
+                    themePreference = themePreference,
+                    notificationsEnabled = notificationsEnabled,
+                    failureAlertsEnabled = failureAlertsEnabled,
+                    fallbackName = session.user.displayName,
+                    fallbackEmail = session.user.email ?: if (session.isLocalSandbox) "Guest Local Mode" else "Operator account",
+                    onSignInWithGoogle = onSignInWithGoogle,
+                    onSignInWithEmail = onSignInWithEmail,
+                    onSignOut = onSignOut,
+                    onSyncCloudNow = viewModel::triggerCloudSync,
+                    onSetThemePreference = viewModel::setThemePreference,
+                    onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
+                    onSetFailureAlertsEnabled = viewModel::setFailureAlertsEnabled,
+                    onSwitchWorkspace = viewModel::switchWorkspace,
+                    onCreateWorkspace = viewModel::createWorkspace,
+                    onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) { launchSingleTop = true } },
+                    onOpenThemeStudio = { navController.navigate(LwflowRoutes.THEME_STUDIO) { launchSingleTop = true } },
+                    onOpenApprovals = { navController.navigate(LwflowRoutes.APPROVALS) { launchSingleTop = true } },
+                    onResetSession = {
+                      viewModel.resetThemeDefaults()
+                      viewModel.showMessage("Workspace appearance & defaults restored")
+                    },
+                    onDeleteCloudData = viewModel::deleteAllWorkspaceData,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(LwflowRoutes.WORKFLOW_EDITOR) {
+                  WorkflowEditorScreen(
+                    editorState = editorState,
+                    onBack = { navController.popBackStack() },
+                    onUpdateMetadata = viewModel::updateEditorMetadata,
+                    onSelectNode = viewModel::selectEditorNode,
+                    onAddNode = { type -> viewModel.addEditorNode(type = type, label = type.label) },
+                    onAddCatalogNode = { item ->
+                      viewModel.addEditorNode(
+                        type = item.nodeType,
+                        label = item.name,
+                        integrationId = item.integrationId,
+                        configSummary = item.defaultConfigSummary,
+                        endpointOrExpression = item.defaultEndpoint,
+                        payloadTemplate = item.defaultPayload,
+                      )
+                    },
+                    onUpdateNode = viewModel::updateEditorNode,
+                    onDeleteNode = viewModel::deleteEditorNode,
+                    onDuplicateNode = viewModel::duplicateEditorNode,
+                    onAutoLayout = viewModel::autoLayoutEditorNodes,
+                    onAddConnection = viewModel::addEditorConnection,
+                    onRemoveConnection = viewModel::removeEditorConnection,
+                    onUndo = viewModel::undoEditor,
+                    onRedo = viewModel::redoEditor,
+                    onValidate = { viewModel.validateCurrentWorkflow() },
+                    onSaveDraft = { viewModel.saveCurrentWorkflow(WorkflowStatus.DRAFT) },
+                    onToggleActivate = {
+                      val next =
+                        if (editorState.status == WorkflowStatus.ACTIVE) WorkflowStatus.INACTIVE
+                        else WorkflowStatus.ACTIVE
+                      viewModel.saveCurrentWorkflow(next)
+                    },
+                    onRunTestPreview = {
+                      viewModel.runCurrentWorkflowTestPreview { execId ->
+                        navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
+                      }
+                    },
+                    onMoveNode = viewModel::updateEditorNodePosition,
+                    testingNodeId = testingSingleNodeId,
+                    onTestSingleNode = viewModel::testSingleEditorNode,
+                    onSuggestNodeField = viewModel::suggestNodeFieldWithAi,
+                  )
+                }
+
+                composable(LwflowRoutes.MCP_HUB) {
+                  McpHubScreen(
+                    dashboardState = dashboardState,
+                    isSyncingMcp = isSyncingMcp,
+                    syncingServerId = syncingMcpServerId,
+                    onBack = { navController.popBackStack() },
+                    onSaveAndSyncMcp = { wsId, existingId, name, url, transport, authMode, reqApproval, token, onDone ->
+                      viewModel.saveAndSyncMcpServer(wsId, existingId, name, url, transport, authMode, reqApproval, token, onDone)
+                    },
+                    onDeleteMcpServer = viewModel::deleteMcpServer,
+                  )
+                }
+
+                composable(LwflowRoutes.CUSTOM_INTEGRATIONS) {
+                  CustomIntegrationsScreen(
+                    dashboardState = dashboardState,
+                    httpTestState = customHttpTestState,
+                    isSavingConnector = isSavingCustomConnector,
+                    onBack = { navController.popBackStack() },
+                    onRunHttpTest = viewModel::executeCustomHttpTest,
+                    onSaveCustomIntegration = viewModel::saveCustomIntegration,
+                    onDeleteCustomIntegration = viewModel::deleteCustomIntegration,
+                    onCopied = { viewModel.showMessage("Copied to clipboard") },
+                  )
+                }
+
+                composable(LwflowRoutes.CREDENTIALS) {
+                  CredentialsVaultScreen(
+                    dashboardState = dashboardState,
+                    onBack = { navController.popBackStack() },
+                    onDisconnect = viewModel::disconnectIntegration,
+                  )
+                }
+
+                composable(LwflowRoutes.TEAM_GOVERNANCE) {
+                  TeamAndGovernanceScreen(
+                    dashboardState = dashboardState,
+                    activeEnvironment = activeEnvironment,
+                    envVariables = envVariables,
+                    workflowFolders = workflowFolders,
+                    onSwitchEnvironment = viewModel::setActiveEnvironment,
+                    onUpsertEnvVariable = viewModel::upsertEnvVariable,
+                    onRemoveEnvVariable = viewModel::removeEnvVariable,
+                    onSwitchWorkspace = viewModel::switchWorkspace,
+                    onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(LwflowRoutes.DEVELOPER_TOOLS) {
+                  DeveloperToolsScreen(
+                    dashboardState = dashboardState,
+                    onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
+                    onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
+                    onCopied = { viewModel.showMessage("Copied cURL command") },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(LwflowRoutes.THEME_STUDIO) {
+                  ThemeStudioScreen(
+                    themePreference = themePreference,
+                    selectedPresetId = themePresetId,
+                    fontChoice = fontChoice,
+                    cornerRadiusDp = cornerRadiusDp,
+                    onSetThemePreference = viewModel::setThemePreference,
+                    onSetThemePresetId = viewModel::setThemePresetId,
+                    onSetFontChoice = viewModel::setFontChoice,
+                    onSetCornerRadiusDp = viewModel::setCornerRadiusDp,
+                    onResetDefaults = viewModel::resetThemeDefaults,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(LwflowRoutes.SUPPORT_INFO) {
+                  SupportAndInfoScreen(
+                    dashboardState = dashboardState,
+                    onMarkNotificationsRead = viewModel::markAllNotificationsRead,
+                    onOpenExecutionDetail = { execId ->
+                      navController.navigate(LwflowRoutes.executionDetail(execId)) { launchSingleTop = true }
+                    },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(
+                  route = LwflowRoutes.EXECUTION_DETAIL,
+                  arguments = listOf(navArgument("executionId") { type = NavType.StringType }),
+                ) { entry ->
+                  val executionId = entry.arguments?.getString("executionId").orEmpty()
+                  ExecutionDetailScreen(
+                    executionId = executionId,
+                    dashboardState = dashboardState,
+                    aiErrorDiagnosis = aiErrorDiagnosis,
+                    isDiagnosingError = isDiagnosingError,
+                    onBack = { navController.popBackStack() },
+                    onOpenWorkflowById = { wfId ->
+                      val wf = (dashboardState as? UiState.Success)?.data?.workflows?.firstOrNull { it.workflowId == wfId }
+                      if (wf != null) {
+                        viewModel.openExistingWorkflowEditor(wf)
+                        navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) {
+                          popUpTo(LwflowRoutes.WORKFLOW_EDITOR) { inclusive = true }
+                          launchSingleTop = true
+                        }
+                      }
+                    },
+                    onOpenWorkflowNode = { wfId, focusNodeId ->
+                      val wf = (dashboardState as? UiState.Success)?.data?.workflows?.firstOrNull { it.workflowId == wfId }
+                      if (wf != null) {
+                        viewModel.openWorkflowEditorFocusedOnNode(wf, focusNodeId)
+                        navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) {
+                          popUpTo(LwflowRoutes.WORKFLOW_EDITOR) { inclusive = true }
+                          launchSingleTop = true
+                        }
+                      }
+                    },
+                    onCopied = { viewModel.showMessage("Copied execution log") },
+                    onDiagnoseWithAi = viewModel::diagnoseExecutionWithAi,
+                    onApplyAiFix = viewModel::applyAiFixDraft,
+                    onDismissDiagnosis = viewModel::clearErrorDiagnosis,
+                  )
+                }
+              }
             }
           }
         }
       }
     }
   }
-}
 }

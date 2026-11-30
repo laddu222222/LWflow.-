@@ -22,6 +22,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Help
@@ -287,7 +291,8 @@ fun getExactDrawerMenuTree(): List<DrawerMenuItem> =
                   children =
                     listOf(
                       DrawerMenuItem("exec_ai_fix", "AI Fix Suggestions", Icons.Filled.Code, LwflowRoutes.EXECUTIONS),
-                      DrawerMenuItem("exec_manual_fix", "Manual Troubleshooting", Icons.Filled.Settings, LwflowRoutes.EXECUTIONS),
+                      DrawerMenuItem("exec_ai_assistant", "AI Execution Assistant", Icons.Filled.BugReport, LwflowRoutes.AI_EXECUTION_ASSISTANT),
+                      DrawerMenuItem("exec_manual_fix", "Approvals Center", Icons.Filled.Settings, LwflowRoutes.APPROVALS),
                     ),
                 ),
               ),
@@ -331,7 +336,7 @@ fun getExactDrawerMenuTree(): List<DrawerMenuItem> =
       children =
         listOf(
           DrawerMenuItem("set_general", "General", Icons.Filled.Settings, LwflowRoutes.WORKSPACE),
-          DrawerMenuItem("set_security", "Security", Icons.Filled.Security, LwflowRoutes.CREDENTIALS),
+          DrawerMenuItem("set_security", "Security & Approvals", Icons.Filled.Security, LwflowRoutes.APPROVALS),
         ),
     ),
     DrawerMenuItem(
@@ -483,6 +488,8 @@ fun LWflowNavigationDrawer(
           DrawerProfileFooter(
             displayName = session.user.displayName,
             email = session.user.email ?: "operator@lwflow.local",
+            photoUrl = session.user.photoUrl,
+            isSignedIn = !session.isLocalSandbox,
             onClick = { onNavigate(LwflowRoutes.WORKSPACE) },
           )
         }
@@ -493,6 +500,7 @@ fun LWflowNavigationDrawer(
 
   if (showLogoutDialog) {
     LogoutConfirmationDialog(
+      isSignedIn = !session.isLocalSandbox,
       onDismiss = { showLogoutDialog = false },
       onConfirm = {
         showLogoutDialog = false
@@ -561,6 +569,8 @@ fun WorkspaceSelector(
 fun DrawerProfileFooter(
   displayName: String,
   email: String,
+  photoUrl: String? = null,
+  isSignedIn: Boolean = false,
   onClick: () -> Unit,
 ) {
   Surface(
@@ -578,21 +588,36 @@ fun DrawerProfileFooter(
       modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Icon(
-        imageVector = Icons.Filled.AccountCircle,
-        contentDescription = "Operator profile",
-        tint = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.size(30.dp),
-      )
+      if (!photoUrl.isNullOrBlank()) {
+        AsyncImage(
+          model = photoUrl,
+          contentDescription = "Operator photo",
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.size(32.dp).clip(CircleShape),
+        )
+      } else {
+        Icon(
+          imageVector = Icons.Filled.AccountCircle,
+          contentDescription = "Operator profile",
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(30.dp),
+        )
+      }
       Spacer(Modifier.width(10.dp))
       Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = displayName,
-          style = MaterialTheme.typography.bodyMedium,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = displayName,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          StatusPill(
+            label = if (isSignedIn) "Synced" else "Guest",
+            tone = if (isSignedIn) PillTone.SUCCESS else PillTone.NEUTRAL,
+          )
+        }
         Text(
           text = email,
           style = MaterialTheme.typography.labelSmall,
@@ -607,15 +632,20 @@ fun DrawerProfileFooter(
 
 @Composable
 fun LogoutConfirmationDialog(
+  isSignedIn: Boolean = false,
   onDismiss: () -> Unit,
   onConfirm: () -> Unit,
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Reset Session / Logout?") },
+    title = { Text(if (isSignedIn) "Sign Out?" else "Reset Local Appearance?") },
     text = {
       Text(
-        "Confirming will reset your active workspace session defaults and return to the Home dashboard.",
+        if (isSignedIn) {
+          "Signing out switches LWflow back to Guest Local Mode while keeping your local workspace intact."
+        } else {
+          "Confirming will restore Dark Glass theme defaults and return to the Home dashboard."
+        }
       )
     },
     confirmButton = {
@@ -624,7 +654,7 @@ fun LogoutConfirmationDialog(
         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
         modifier = Modifier.testTag("logout_confirm_button"),
       ) {
-        Text("Confirm Reset")
+        Text(if (isSignedIn) "Sign Out" else "Confirm Reset")
       }
     },
     dismissButton = {

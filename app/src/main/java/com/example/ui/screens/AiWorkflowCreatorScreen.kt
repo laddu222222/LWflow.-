@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,11 +27,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -48,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -66,35 +66,32 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,6 +102,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -118,33 +116,47 @@ import androidx.core.content.ContextCompat
 import com.example.domain.engine.AiConversationMessage
 import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
-import com.example.domain.model.AiAgentConfig
-import com.example.domain.model.AiProviderType
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.UiState
 import com.example.domain.model.WorkflowDocument
-import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowStatus
-import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorStateCard
+import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
-import com.example.ui.viewmodel.AiTestUiState
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
-private fun queryAttachmentLabel(context: android.content.Context, uri: Uri): String {
-  var resolved: String? = null
+private const val MAX_ATTACHMENT_BYTES = 15L * 1024L * 1024L
+
+private data class ValidatedAttachment(
+  val label: String,
+  val rejectedReason: String? = null,
+)
+
+private fun validateAndResolveAttachment(context: android.content.Context, uri: Uri): ValidatedAttachment {
+  var resolvedName: String? = null
+  var resolvedSize = -1L
   try {
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
       if (cursor.moveToFirst()) {
-        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (idx >= 0) resolved = cursor.getString(idx)
+        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+        if (nameIdx >= 0) resolvedName = cursor.getString(nameIdx)
+        if (sizeIdx >= 0) resolvedSize = cursor.getLong(sizeIdx)
       }
     }
   } catch (_: Exception) {
     // Ignore resolver lookup errors and fallback to lastPathSegment
   }
-  return resolved?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "attachment"
+  val label = resolvedName?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "attachment"
+  if (resolvedSize > MAX_ATTACHMENT_BYTES) {
+    return ValidatedAttachment(label, "'$label' exceeds the 15 MB limit.")
+  }
+  val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+  if (mime.contains("x-msdownload") || label.endsWith(".exe", ignoreCase = true) || label.endsWith(".apk", ignoreCase = true)) {
+    return ValidatedAttachment(label, "Executable file '$label' is not allowed as a workflow prompt attachment.")
+  }
+  return ValidatedAttachment(label)
 }
 
 private val modelChoices = listOf(
@@ -172,30 +184,22 @@ fun AiWorkflowCreatorScreen(
   enhancedPrompt: EnhancedPromptResult?,
   isGeneratingWorkflow: Boolean,
   isEnhancingPrompt: Boolean,
-  aiTestState: AiTestUiState,
-  isSavingAgent: Boolean,
+  initialDraftPrompt: String = "",
+  onConsumeInitialDraft: () -> Unit = {},
+  onBack: (() -> Unit)? = null,
+  onOpenAiAgents: (() -> Unit)? = null,
   onEnhancePrompt: (String, String) -> Unit,
   onClearEnhancedPrompt: () -> Unit,
   onSubmitPrompt: (prompt: String, model: String, attachments: List<String>) -> Unit,
   onSaveProposal: (proposal: GeneratedWorkflowProposal, workspaceId: String, activate: Boolean) -> Unit,
   onOpenWorkflowInEditor: (WorkflowDocument) -> Unit,
   onOpenAppIntegrationHub: () -> Unit,
-  onSaveAgent: (
-    workspaceId: String,
-    name: String,
-    provider: AiProviderType,
-    modelId: String,
-    systemPrompt: String,
-    allowedTools: List<String>,
-    requireApproval: Boolean,
-    temperature: Double,
-    onSaved: () -> Unit,
-  ) -> Unit,
-  onRunAgentTest: (workspaceId: String, agent: AiAgentConfig, promptInput: String) -> Unit,
-  onDeleteAgent: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var selectedTab by remember { mutableStateOf(0) } // 0: AI Workflow Creator, 1: Custom Agents & Models
+  if (onBack != null) {
+    BackHandler(onBack = onBack)
+  }
+
   var promptDraft by remember { mutableStateOf(TextFieldValue("")) }
   var originalBeforeEnhance by remember { mutableStateOf<String?>(null) }
   var editableEnhancedText by remember(enhancedPrompt) {
@@ -203,15 +207,22 @@ fun AiWorkflowCreatorScreen(
   }
   var selectedModel by remember { mutableStateOf("Gemini 3.8 Flash (Active)") }
   var isExpanded by remember { mutableStateOf(false) }
+  var isVoiceListening by remember { mutableStateOf(false) }
   var voiceStatusNote by remember { mutableStateOf<String?>(null) }
   var showAttachmentMenu by remember { mutableStateOf(false) }
   var showModelMenu by remember { mutableStateOf(false) }
   val attachedFiles = remember { mutableStateListOf<String>() }
 
+  LaunchedEffect(initialDraftPrompt) {
+    if (initialDraftPrompt.isNotBlank()) {
+      promptDraft = TextFieldValue(initialDraftPrompt, TextRange(initialDraftPrompt.length))
+      onConsumeInitialDraft()
+    }
+  }
+
   val context = LocalContext.current
   val listState = rememberLazyListState()
 
-  // Scroll to bottom on new messages
   LaunchedEffect(aiConversation.size, isGeneratingWorkflow) {
     if (aiConversation.isNotEmpty()) {
       listState.animateScrollToItem(aiConversation.size)
@@ -221,8 +232,12 @@ fun AiWorkflowCreatorScreen(
   val mediaPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
       uris.forEach { uri ->
-        val label = queryAttachmentLabel(context, uri)
-        if (!attachedFiles.contains(label)) attachedFiles.add(label)
+        val res = validateAndResolveAttachment(context, uri)
+        if (res.rejectedReason != null) {
+          voiceStatusNote = res.rejectedReason
+        } else if (!attachedFiles.contains(res.label)) {
+          attachedFiles.add(res.label)
+        }
       }
       showAttachmentMenu = false
     }
@@ -230,8 +245,12 @@ fun AiWorkflowCreatorScreen(
   val documentPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
       uris.forEach { uri ->
-        val label = queryAttachmentLabel(context, uri)
-        if (!attachedFiles.contains(label)) attachedFiles.add(label)
+        val res = validateAndResolveAttachment(context, uri)
+        if (res.rejectedReason != null) {
+          voiceStatusNote = res.rejectedReason
+        } else if (!attachedFiles.contains(res.label)) {
+          attachedFiles.add(res.label)
+        }
       }
       showAttachmentMenu = false
     }
@@ -255,6 +274,7 @@ fun AiWorkflowCreatorScreen(
 
   val speechLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+      isVoiceListening = false
       if (res.resultCode == Activity.RESULT_OK) {
         val spoken =
           res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
@@ -274,14 +294,15 @@ fun AiWorkflowCreatorScreen(
         putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your workflow automation request")
       }
     try {
-      voiceStatusNote = null
+      isVoiceListening = true
+      voiceStatusNote = "Listening for voice workflow prompt..."
       speechLauncher.launch(intent)
     } catch (_: Exception) {
+      isVoiceListening = false
       voiceStatusNote = "Speech recognition service is unavailable on this device."
     }
   }
 
-  // Voice permission launcher
   val micPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       if (granted) {
@@ -293,534 +314,517 @@ fun AiWorkflowCreatorScreen(
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
-    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    containerColor = Color.Transparent,
     topBar = {
-      Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-        ScrollableTabRow(
-          selectedTabIndex = selectedTab,
-          edgePadding = 16.dp,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Tab(
-            selected = selectedTab == 0,
-            onClick = { selectedTab = 0 },
-            text = { Text("Creator", fontWeight = FontWeight.SemiBold) },
-            icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-          )
-          Tab(
-            selected = selectedTab == 1,
-            onClick = { selectedTab = 1 },
-            text = { Text("Agents & Models", fontWeight = FontWeight.SemiBold) },
-            icon = { Icon(Icons.Default.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp)) },
-          )
-        }
-      }
+      TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+        title = {
+          Column {
+            Text("AI Workflow Creator", fontWeight = FontWeight.Bold)
+            Text(
+              text = selectedModel,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+        },
+        navigationIcon = {
+          if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.testTag("ai_creator_back_button")) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+          }
+        },
+        actions = {
+          if (onOpenAiAgents != null) {
+            TextButton(
+              onClick = onOpenAiAgents,
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("creator_open_agents_button"),
+            ) {
+              Icon(Icons.Default.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Agents")
+            }
+          }
+        },
+      )
     },
   ) { innerPadding ->
-    if (selectedTab == 1) {
-      // Custom AI Agents & Models View (preserving full configuration capabilities)
-      AiAgentsScreen(
-        dashboardState = dashboardState,
-        aiTestState = aiTestState,
-        isSavingAgent = isSavingAgent,
-        onBack = null,
-        onSaveAgent = onSaveAgent,
-        onRunAgentTest = onRunAgentTest,
-        onDeleteAgent = onDeleteAgent,
-        modifier = Modifier.padding(innerPadding),
-      )
-    } else {
-      // Primary AI Workflow Creator View
-      when (dashboardState) {
-        is UiState.Loading -> {
-          Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-          }
+    when (dashboardState) {
+      is UiState.Loading -> {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator()
         }
-        is UiState.Error -> {
-          Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
-            ErrorStateCard(message = dashboardState.message)
-          }
+      }
+      is UiState.Error -> {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(20.dp), contentAlignment = Alignment.Center) {
+          ErrorStateCard(message = dashboardState.message)
         }
-        is UiState.Success -> {
-          val snapshot = dashboardState.data
-          val activeWs = snapshot.activeWorkspace
+      }
+      is UiState.Success -> {
+        val snapshot = dashboardState.data
+        val activeWs = snapshot.activeWorkspace
 
-          Column(
-            modifier =
-              Modifier.fillMaxSize()
-                .padding(innerPadding)
-                .imePadding()
-                .navigationBarsPadding(),
+        Column(
+          modifier =
+            Modifier.fillMaxSize()
+              .padding(innerPadding)
+              .imePadding()
+              .navigationBarsPadding(),
+        ) {
+          LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
           ) {
-            // Conversation & Generated Proposals list
-            LazyColumn(
-              state = listState,
-              modifier = Modifier.weight(1f).fillMaxWidth(),
-              contentPadding = PaddingValues(16.dp),
-              verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-              // Starter chips when conversation is minimal
-              if (aiConversation.size <= 1) {
-                item {
-                  Column(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                  ) {
-                    Text(
-                      "Describe your task or tap a starter workflow:",
-                      style = MaterialTheme.typography.labelMedium,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                      horizontalArrangement = Arrangement.spacedBy(8.dp),
-                      verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                      starterPrompts.forEach { starter ->
-                        FilterChip(
-                          selected = promptDraft.text == starter,
-                          onClick = { promptDraft = TextFieldValue(starter, TextRange(starter.length)) },
-                          label = { Text(starter, maxLines = 1) },
-                          leadingIcon = {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
-                          },
-                        )
-                      }
-                    }
-                  }
-                }
-              }
-
-              // Messages
-              items(aiConversation, key = { it.id }) { msg ->
-                if (msg.isUser) {
-                  UserMessageRow(msg = msg)
-                } else {
-                  AiMessageRow(
-                    msg = msg,
-                    connections = snapshot.connections,
-                    onSaveDraft = { prop -> onSaveProposal(prop, activeWs.workspaceId, false) },
-                    onApproveAndActivate = { prop -> onSaveProposal(prop, activeWs.workspaceId, true) },
-                    onOpenEditor = { prop ->
-                      val doc =
-                        WorkflowDocument(
-                          workflowId = prop.proposalId,
-                          workspaceId = activeWs.workspaceId,
-                          name = prop.title,
-                          description = prop.description,
-                          status = WorkflowStatus.DRAFT.wireValue,
-                          version = 1,
-                          nodes = prop.nodes.map { it.toFirestoreMap() },
-                          connections = prop.connections.map { it.toFirestoreMap() },
-                        )
-                      onOpenWorkflowInEditor(doc)
-                    },
-                    onOpenIntegrations = onOpenAppIntegrationHub,
-                  )
-                }
-              }
-
-              // Loading generation indicator
-              if (isGeneratingWorkflow) {
-                item {
-                  Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                  ) {
-                    Row(
-                      modifier = Modifier.padding(14.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                      CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                      Text(
-                        "AI is analyzing requirements, generating nodes & validating graph...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                      )
-                    }
-                  }
-                }
-              }
-            }
-
-            // Enhanced Prompt Review Card (Section 7.4)
-            AnimatedVisibility(
-              visible = enhancedPrompt != null,
-              enter = fadeIn() + expandVertically(),
-              exit = fadeOut() + shrinkVertically(),
-            ) {
-              enhancedPrompt?.let { result ->
-                Card(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+            if (aiConversation.size <= 1) {
+              item {
+                Column(
+                  modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                  Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Enhanced Prompt Review", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                      }
-                      IconButton(onClick = onClearEnhancedPrompt, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Reject enhanced prompt", modifier = Modifier.size(18.dp))
-                      }
-                    }
-                    OutlinedTextField(
-                      value = editableEnhancedText,
-                      onValueChange = { editableEnhancedText = it },
-                      label = { Text("Review & Edit Enhanced Specification") },
-                      minLines = 2,
-                      maxLines = 4,
-                      modifier = Modifier.fillMaxWidth().testTag("enhanced_prompt_editor"),
-                    )
-                    Text(
-                      "Trigger: ${result.triggerSummary}\nPipeline: ${result.actionsSummary}",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                    )
-                    if (result.clarificationQuestion != null) {
-                      Text(
-                        "Clarification: ${result.clarificationQuestion}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.SemiBold,
-                      )
-                    }
-                    FlowRow(
-                      horizontalArrangement = Arrangement.spacedBy(8.dp),
-                      verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                      Button(
-                        onClick = {
-                          originalBeforeEnhance = promptDraft.text
-                          val accepted = editableEnhancedText.ifBlank { result.structuredPrompt }
-                          promptDraft = TextFieldValue(accepted, TextRange(accepted.length))
-                          onClearEnhancedPrompt()
-                        },
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp).testTag("enhanced_accept_button"),
-                      ) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Accept & Use")
-                      }
-                      androidx.compose.material3.OutlinedButton(
-                        onClick = onClearEnhancedPrompt,
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp).testTag("enhanced_reject_button"),
-                      ) {
-                        Text("Reject")
-                      }
-                      if (originalBeforeEnhance != null) {
-                        androidx.compose.material3.OutlinedButton(
-                          onClick = {
-                            val restored = originalBeforeEnhance.orEmpty()
-                            promptDraft = TextFieldValue(restored, TextRange(restored.length))
-                            originalBeforeEnhance = null
-                            onClearEnhancedPrompt()
-                          },
-                          modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                        ) {
-                          Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                          Spacer(Modifier.width(4.dp))
-                          Text("Restore")
-                        }
-                      }
-                      TextButton(
-                        onClick = { onEnhancePrompt(promptDraft.text, selectedModel) },
-                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                      ) {
-                        Text("Regenerate")
-                      }
-                    }
-                  }
-                }
-              }
-            }
-
-            // Attached files preview chips
-            if (attachedFiles.isNotEmpty()) {
-              LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                items(attachedFiles) { file ->
-                  Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                  ) {
-                    Row(
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(14.dp))
-                      Spacer(Modifier.width(4.dp))
-                      Text(file, style = MaterialTheme.typography.labelSmall)
-                      Spacer(Modifier.width(4.dp))
-                      IconButton(onClick = { attachedFiles.remove(file) }, modifier = Modifier.size(20.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(12.dp))
-                      }
-                    }
-                  }
-                }
-              }
-            }
-
-            // Compact Attachment Menu (Section 7.5)
-            AnimatedVisibility(visible = showAttachmentMenu) {
-              Card(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-              ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Text("Add Attachments & Data", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                  Text(
+                    "Describe your task or tap a starter workflow:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
                   FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
-                    AttachmentOptionChip(Icons.Default.Image, "Photos") {
-                      mediaPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    starterPrompts.forEach { starter ->
+                      FilterChip(
+                        selected = promptDraft.text == starter,
+                        onClick = { promptDraft = TextFieldValue(starter, TextRange(starter.length)) },
+                        label = { Text(starter, maxLines = 1) },
+                        leadingIcon = {
+                          Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                        },
                       )
-                    }
-                    AttachmentOptionChip(Icons.Default.VideoFile, "Videos") {
-                      mediaPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                      )
-                    }
-                    AttachmentOptionChip(Icons.Default.Description, "Documents") {
-                      documentPickerLauncher.launch(arrayOf("application/pdf", "text/*", "application/json"))
-                    }
-                    AttachmentOptionChip(Icons.Default.AudioFile, "Audio") {
-                      documentPickerLauncher.launch(arrayOf("audio/*"))
-                    }
-                    AttachmentOptionChip(Icons.Default.CameraAlt, "Camera") {
-                      val hasCamera =
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                      if (hasCamera) cameraPreviewLauncher.launch(null)
-                      else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                    }
-                    AttachmentOptionChip(Icons.Default.FolderOpen, "Browse Files") {
-                      documentPickerLauncher.launch(arrayOf("*/*"))
-                    }
-                    AttachmentOptionChip(Icons.Default.CloudUpload, "Cloud Drive") {
-                      documentPickerLauncher.launch(arrayOf("*/*"))
                     }
                   }
                 }
               }
             }
 
-            if (voiceStatusNote != null) {
-              Card(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-              ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                  Text(voiceStatusNote.orEmpty(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                  IconButton(onClick = { voiceStatusNote = null }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
-                  }
-                }
+            items(aiConversation, key = { it.id }) { msg ->
+              if (msg.isUser) {
+                UserMessageRow(msg = msg)
+              } else {
+                AiMessageRow(
+                  msg = msg,
+                  connections = snapshot.connections,
+                  onSaveDraft = { prop -> onSaveProposal(prop, activeWs.workspaceId, false) },
+                  onApproveAndActivate = { prop -> onSaveProposal(prop, activeWs.workspaceId, true) },
+                  onOpenEditor = { prop ->
+                    val doc =
+                      WorkflowDocument(
+                        workflowId = prop.proposalId,
+                        workspaceId = activeWs.workspaceId,
+                        name = prop.title,
+                        description = prop.description,
+                        status = WorkflowStatus.DRAFT.wireValue,
+                        version = 1,
+                        nodes = prop.nodes.map { it.toFirestoreMap() },
+                        connections = prop.connections.map { it.toFirestoreMap() },
+                      )
+                    onOpenWorkflowInEditor(doc)
+                  },
+                  onOpenIntegrations = onOpenAppIntegrationHub,
+                )
               }
             }
 
-            // Composer toolbar with persistent layout
-            Card(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-              shape = RoundedCornerShape(20.dp),
-              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-              Column(modifier = Modifier.padding(8.dp)) {
-                val minHeight = if (isExpanded) 140.dp else 44.dp
-                val maxHeight = if (isExpanded) 260.dp else 120.dp
-
-                Box(
-                  modifier =
-                    Modifier.fillMaxWidth()
-                      .heightIn(min = minHeight, max = maxHeight)
-                      .verticalScroll(rememberScrollState())
-                      .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                  if (promptDraft.text.isEmpty()) {
+            if (isGeneratingWorkflow) {
+              item {
+                LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+                  Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Text(
-                      text = "Describe your workflow in natural language...",
+                      "AI is analyzing requirements, generating nodes & validating graph...",
                       style = MaterialTheme.typography.bodyMedium,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                      color = MaterialTheme.colorScheme.primary,
                     )
                   }
-                  BasicTextField(
-                    value = promptDraft,
-                    onValueChange = { promptDraft = it },
-                    textStyle =
-                      TextStyle(
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 15.sp,
-                      ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth().testTag("ai_composer_input"),
+                }
+              }
+            }
+          }
+
+          AnimatedVisibility(
+            visible = enhancedPrompt != null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+          ) {
+            enhancedPrompt?.let { result ->
+              Card(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+              ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                      Spacer(Modifier.width(6.dp))
+                      Text("Enhanced Prompt Review", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                    }
+                    IconButton(onClick = onClearEnhancedPrompt, modifier = Modifier.minimumInteractiveComponentSize()) {
+                      Icon(Icons.Default.Close, contentDescription = "Reject enhanced prompt", modifier = Modifier.size(18.dp))
+                    }
+                  }
+                  OutlinedTextField(
+                    value = editableEnhancedText,
+                    onValueChange = { editableEnhancedText = it },
+                    label = { Text("Review & Edit Enhanced Specification") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth().testTag("enhanced_prompt_editor"),
+                  )
+                  Text(
+                    "Trigger: ${result.triggerSummary}\nPipeline: ${result.actionsSummary}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                  )
+                  if (result.clarificationQuestion != null) {
+                    Text(
+                      "Clarification: ${result.clarificationQuestion}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.error,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                  }
+                  FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Button(
+                      onClick = {
+                        originalBeforeEnhance = promptDraft.text
+                        val accepted = editableEnhancedText.ifBlank { result.structuredPrompt }
+                        promptDraft = TextFieldValue(accepted, TextRange(accepted.length))
+                        onClearEnhancedPrompt()
+                      },
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("enhanced_accept_button"),
+                    ) {
+                      Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Accept & Use")
+                    }
+                    OutlinedButton(
+                      onClick = onClearEnhancedPrompt,
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("enhanced_reject_button"),
+                    ) {
+                      Text("Reject")
+                    }
+                    if (originalBeforeEnhance != null) {
+                      OutlinedButton(
+                        onClick = {
+                          val restored = originalBeforeEnhance.orEmpty()
+                          promptDraft = TextFieldValue(restored, TextRange(restored.length))
+                          originalBeforeEnhance = null
+                          onClearEnhancedPrompt()
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                      ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Restore")
+                      }
+                    }
+                    TextButton(
+                      onClick = { onEnhancePrompt(promptDraft.text, selectedModel) },
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                      Text("Regenerate")
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          if (attachedFiles.isNotEmpty()) {
+            LazyRow(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              items(attachedFiles) { file ->
+                Card(
+                  shape = RoundedCornerShape(16.dp),
+                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(file, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.width(4.dp))
+                    IconButton(onClick = { attachedFiles.remove(file) }, modifier = Modifier.minimumInteractiveComponentSize()) {
+                      Icon(Icons.Default.Close, contentDescription = "Remove attachment", modifier = Modifier.size(14.dp))
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          AnimatedVisibility(visible = showAttachmentMenu) {
+            Card(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+              shape = RoundedCornerShape(16.dp),
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Add Attachments & Data (<= 15 MB)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  AttachmentOptionChip(Icons.Default.Image, "Photos") {
+                    mediaPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                  }
+                  AttachmentOptionChip(Icons.Default.VideoFile, "Videos") {
+                    mediaPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                  }
+                  AttachmentOptionChip(Icons.Default.Description, "Documents") {
+                    documentPickerLauncher.launch(arrayOf("application/pdf", "text/*", "application/json"))
+                  }
+                  AttachmentOptionChip(Icons.Default.AudioFile, "Audio") {
+                    documentPickerLauncher.launch(arrayOf("audio/*"))
+                  }
+                  AttachmentOptionChip(Icons.Default.CameraAlt, "Camera") {
+                    val hasCamera =
+                      ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (hasCamera) cameraPreviewLauncher.launch(null)
+                    else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                  }
+                  AttachmentOptionChip(Icons.Default.FolderOpen, "Browse Files") {
+                    documentPickerLauncher.launch(arrayOf("*/*"))
+                  }
+                  AttachmentOptionChip(Icons.Default.CloudUpload, "Cloud Drive") {
+                    documentPickerLauncher.launch(arrayOf("*/*"))
+                  }
+                }
+              }
+            }
+          }
+
+          if (voiceStatusNote != null) {
+            Card(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(voiceStatusNote.orEmpty(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                IconButton(
+                  onClick = {
+                    isVoiceListening = false
+                    voiceStatusNote = null
+                  },
+                  modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                  Icon(Icons.Default.Close, contentDescription = "Cancel voice or dismiss status", modifier = Modifier.size(16.dp))
+                }
+              }
+            }
+          }
+
+          // Composer Card (strict left & right order + >= 48.dp interactive targets)
+          LwflowGlassCard(
+            highlightBorder = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+          ) {
+            Column(modifier = Modifier.padding(8.dp)) {
+              val minHeight = if (isExpanded) 140.dp else 48.dp
+              val maxHeight = if (isExpanded) 260.dp else 120.dp
+
+              Box(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .heightIn(min = minHeight, max = maxHeight)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+              ) {
+                if (promptDraft.text.isEmpty()) {
+                  Text(
+                    text = "Describe your workflow in natural language...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                   )
                 }
-
-                Divider(
-                  modifier = Modifier.padding(vertical = 6.dp),
-                  color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                BasicTextField(
+                  value = promptDraft,
+                  onValueChange = { promptDraft = it },
+                  textStyle =
+                    TextStyle(
+                      color = MaterialTheme.colorScheme.onSurface,
+                      fontSize = 15.sp,
+                    ),
+                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                  modifier = Modifier.fillMaxWidth().testTag("ai_composer_input"),
                 )
+              }
 
-                // Composer toolbar row
+              HorizontalDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+              )
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                // LEFT SIDE: 1. Plus, 2. AI Prompt Enhance, 3. Selected Model Selector
                 Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                  // LEFT SIDE (in exact order: 1. Plus, 2. AI Prompt Enhance, 3. Selected Model Name)
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                  IconButton(
+                    onClick = { showAttachmentMenu = !showAttachmentMenu },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("composer_attachments_button"),
                   ) {
-                    // 1. Plus / Attachments icon
-                    IconButton(
-                      onClick = { showAttachmentMenu = !showAttachmentMenu },
-                      modifier = Modifier.size(36.dp).testTag("composer_attachments_button"),
+                    Icon(Icons.Default.Add, contentDescription = "Add Attachments", modifier = Modifier.size(20.dp))
+                  }
+
+                  IconButton(
+                    onClick = { onEnhancePrompt(promptDraft.text, selectedModel) },
+                    enabled = promptDraft.text.isNotBlank() && !isEnhancingPrompt,
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("composer_enhance_button"),
+                  ) {
+                    if (isEnhancingPrompt) {
+                      CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                      Icon(
+                        Icons.Default.AutoAwesome,
+                        contentDescription = "Enhance Prompt with AI",
+                        tint = if (promptDraft.text.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.size(20.dp),
+                      )
+                    }
+                  }
+
+                  Box {
+                    Surface(
+                      shape = RoundedCornerShape(12.dp),
+                      color = MaterialTheme.colorScheme.surface,
+                      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                      modifier =
+                        Modifier.defaultMinSize(minHeight = 48.dp)
+                          .clip(RoundedCornerShape(12.dp))
+                          .clickable { showModelMenu = true },
                     ) {
-                      Icon(Icons.Default.Add, contentDescription = "Add Attachments", modifier = Modifier.size(20.dp))
+                      Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        Text(
+                          text = selectedModel.take(12),
+                          style = MaterialTheme.typography.labelSmall,
+                          fontWeight = FontWeight.SemiBold,
+                          color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(Icons.Default.ExpandMore, contentDescription = "Select AI Model", modifier = Modifier.size(14.dp))
+                      }
                     }
 
-                    // 2. Dedicated AI Prompt Enhance icon
-                    IconButton(
-                      onClick = { onEnhancePrompt(promptDraft.text, selectedModel) },
-                      enabled = promptDraft.text.isNotBlank() && !isEnhancingPrompt,
-                      modifier = Modifier.size(36.dp).testTag("composer_enhance_button"),
+                    DropdownMenu(
+                      expanded = showModelMenu,
+                      onDismissRequest = { showModelMenu = false },
                     ) {
-                      if (isEnhancingPrompt) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                      } else {
-                        Icon(
-                          Icons.Default.AutoAwesome,
-                          contentDescription = "Enhance Prompt with AI",
-                          tint = if (promptDraft.text.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                          modifier = Modifier.size(20.dp),
+                      modelChoices.forEach { model ->
+                        DropdownMenuItem(
+                          text = { Text(model) },
+                          onClick = {
+                            selectedModel = model
+                            showModelMenu = false
+                          },
                         )
                       }
                     }
+                  }
+                }
 
-                    // 3. Selected AI model selector name
-                    Box {
-                      Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { showModelMenu = true },
-                      ) {
-                        Row(
-                          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                          verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                          Text(
-                            text = selectedModel.take(14),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                          )
-                          Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(14.dp))
-                        }
+                // RIGHT SIDE: 1. Microphone, 2. Send, 3. Expand/Collapse
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                  IconButton(
+                    onClick = {
+                      val hasMic =
+                        ContextCompat.checkSelfPermission(
+                          context,
+                          Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                      if (hasMic) {
+                        launchSpeechInput()
+                      } else {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                       }
-
-                      DropdownMenu(
-                        expanded = showModelMenu,
-                        onDismissRequest = { showModelMenu = false },
-                      ) {
-                        modelChoices.forEach { model ->
-                          DropdownMenuItem(
-                            text = { Text(model) },
-                            onClick = {
-                              selectedModel = model
-                              showModelMenu = false
-                            },
-                          )
-                        }
-                      }
-                    }
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("composer_mic_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.Mic,
+                      contentDescription = "Voice Input",
+                      tint = if (isVoiceListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(20.dp),
+                    )
                   }
 
-                  // RIGHT SIDE (in exact order: Microphone always right, Send, Expand/Collapse)
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                  IconButton(
+                    onClick = {
+                      val toSend = promptDraft.text.trim()
+                      if (toSend.isNotBlank() && !isGeneratingWorkflow) {
+                        val attachmentsList = attachedFiles.toList()
+                        promptDraft = TextFieldValue("")
+                        attachedFiles.clear()
+                        onSubmitPrompt(toSend, selectedModel, attachmentsList)
+                      }
+                    },
+                    enabled = promptDraft.text.isNotBlank() && !isGeneratingWorkflow,
+                    modifier =
+                      Modifier.minimumInteractiveComponentSize()
+                        .background(
+                          if (promptDraft.text.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                          CircleShape,
+                        )
+                        .testTag("composer_send_button"),
                   ) {
-                    // 1. Microphone icon
-                    IconButton(
-                      onClick = {
-                        val hasMic =
-                          ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO,
-                          ) == PackageManager.PERMISSION_GRANTED
-                        if (hasMic) {
-                          launchSpeechInput()
-                        } else {
-                          micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                      },
-                      modifier = Modifier.size(36.dp).testTag("composer_mic_button"),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "Voice Input",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                      )
-                    }
+                    Icon(
+                      Icons.AutoMirrored.Filled.Send,
+                      contentDescription = "Generate Workflow",
+                      tint = if (promptDraft.text.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
 
-                    // 2. Send / Generate Workflow button
-                    IconButton(
-                      onClick = {
-                        val toSend = promptDraft.text.trim()
-                        if (toSend.isNotBlank() && !isGeneratingWorkflow) {
-                          val attachmentsList = attachedFiles.toList()
-                          promptDraft = TextFieldValue("")
-                          attachedFiles.clear()
-                          onSubmitPrompt(toSend, selectedModel, attachmentsList)
-                        }
-                      },
-                      enabled = promptDraft.text.isNotBlank() && !isGeneratingWorkflow,
-                      modifier =
-                        Modifier.size(36.dp)
-                          .background(
-                            if (promptDraft.text.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            CircleShape,
-                          )
-                          .testTag("composer_send_button"),
-                    ) {
-                      Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Generate Workflow",
-                        tint = if (promptDraft.text.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        modifier = Modifier.size(18.dp),
-                      )
-                    }
-
-                    // 3. Expand / Collapse toggle icon
-                    IconButton(
-                      onClick = { isExpanded = !isExpanded },
-                      modifier = Modifier.size(36.dp).testTag("composer_expand_toggle"),
-                    ) {
-                      Icon(
-                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (isExpanded) "Collapse Composer" else "Expand Composer",
-                        modifier = Modifier.size(20.dp),
-                      )
-                    }
+                  IconButton(
+                    onClick = { isExpanded = !isExpanded },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("composer_expand_toggle"),
+                  ) {
+                    Icon(
+                      imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                      contentDescription = if (isExpanded) "Collapse Composer" else "Expand Composer",
+                      modifier = Modifier.size(20.dp),
+                    )
                   }
                 }
               }
@@ -842,10 +846,10 @@ private fun AttachmentOptionChip(
     shape = RoundedCornerShape(8.dp),
     color = MaterialTheme.colorScheme.surface,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onClick() },
+    modifier = Modifier.defaultMinSize(minHeight = 48.dp).clip(RoundedCornerShape(8.dp)).clickable { onClick() },
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
@@ -902,7 +906,6 @@ private fun AiMessageRow(
         }
       }
 
-      // If a full structured workflow proposal is attached, render the proposal card
       msg.proposal?.let { prop ->
         GeneratedWorkflowProposalCard(
           proposal = prop,
@@ -929,11 +932,9 @@ fun GeneratedWorkflowProposalCard(
 ) {
   var showApprovalDialog by remember { mutableStateOf(false) }
 
-  Card(
+  LwflowGlassCard(
+    highlightBorder = true,
     modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(16.dp),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
   ) {
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Row(
@@ -941,7 +942,7 @@ fun GeneratedWorkflowProposalCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(proposal.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(proposal.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         StatusPill(
           label = if (proposal.validation.passed) "Validation Passed" else "Issues Detected",
           tone = if (proposal.validation.passed) PillTone.SUCCESS else PillTone.WARNING,
@@ -954,7 +955,6 @@ fun GeneratedWorkflowProposalCard(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
 
-      // Required Integrations Check
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Required App Connections:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
         FlowRow(
@@ -966,6 +966,7 @@ fun GeneratedWorkflowProposalCard(
             Surface(
               shape = RoundedCornerShape(8.dp),
               color = if (isConnected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
+              modifier = Modifier.clickable { if (!isConnected) onOpenIntegrations() },
             ) {
               Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -989,7 +990,6 @@ fun GeneratedWorkflowProposalCard(
         }
       }
 
-      // Step-by-step visual pipeline preview
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Workflow Pipeline (${proposal.nodes.size} nodes):", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
         proposal.nodes.forEachIndexed { index, node ->
@@ -1023,22 +1023,21 @@ fun GeneratedWorkflowProposalCard(
         }
       }
 
-      Divider(color = MaterialTheme.colorScheme.outlineVariant)
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-      // Actions row (Save Draft, Open Editor, Approve & Activate)
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         OutlinedButton(
           onClick = onSaveDraft,
-          modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
+          modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
         ) {
           Text("Save Draft", maxLines = 1)
         }
         OutlinedButton(
           onClick = onOpenEditor,
-          modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
+          modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
         ) {
           Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
           Spacer(Modifier.width(4.dp))
@@ -1046,7 +1045,7 @@ fun GeneratedWorkflowProposalCard(
         }
         Button(
           onClick = { showApprovalDialog = true },
-          modifier = Modifier.weight(1.3f).defaultMinSize(minHeight = 44.dp),
+          modifier = Modifier.weight(1.3f).defaultMinSize(minHeight = 48.dp),
         ) {
           Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
@@ -1056,7 +1055,6 @@ fun GeneratedWorkflowProposalCard(
     }
   }
 
-  // User confirmation dialog before activating external operations (Section 7.9)
   if (showApprovalDialog) {
     AlertDialog(
       onDismissRequest = { showApprovalDialog = false },
