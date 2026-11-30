@@ -98,17 +98,48 @@ jobs:
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "Restoring debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+            python3 - << 'PY'
+          import base64, binascii, os, re
+          raw = os.environ.get("DEBUG_KEYSTORE_BASE64", "")
+          # Strip whitespace/newlines/quotes often added when copying base64 into GitHub Secrets
+          cleaned = re.sub(r"\s+", "", raw).strip("\"'")
+          cleaned = cleaned.replace("-", "+").replace("_", "/")
+          if not cleaned:
+            raise SystemExit("::error::DEBUG_KEYSTORE_BASE64 secret is empty after trimming whitespace.")
+          pad = (-len(cleaned)) % 4
+          if pad:
+            cleaned += "=" * pad
+          try:
+            decoded = base64.b64decode(cleaned, validate=True)
+          except (binascii.Error, ValueError) as exc:
+            raise SystemExit(
+              f"::error::DEBUG_KEYSTORE_BASE64 is not valid base64 ({exc}). "
+              "Re-encode your .keystore file (e.g. `base64 -w 0 debug.keystore`) and re-save the secret, "
+              "or remove the DEBUG_KEYSTORE_BASE64 secret to use the repository debug.keystore.base64."
+            )
+          with open("debug.keystore", "wb") as f:
+            f.write(decoded)
+          print(f"Decoded DEBUG_KEYSTORE_BASE64 ({len(decoded)} bytes).")
+          PY
           elif [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
               echo "Restoring debug.keystore from repository debug.keystore.base64."
-              base64 -d debug.keystore.base64 > debug.keystore
+              python3 - << 'PY'
+          import base64, re
+          raw = open("debug.keystore.base64", "r", encoding="utf-8").read()
+          cleaned = re.sub(r"\s+", "", raw)
+          cleaned += "=" * ((-len(cleaned)) % 4)
+          open("debug.keystore", "wb").write(base64.b64decode(cleaned))
+          PY
             else
               echo "::warning::debug.keystore.base64 missing; generating ephemeral debug keystore (SHA-1 will change every run)."
               keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
-          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name|Owner|SHA1:|SHA256:"
+          if ! keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name|Owner|SHA1:|SHA256:"; then
+            echo "::error::debug.keystore could not be opened with storepass=android and alias=androiddebugkey. Ensure your keystore uses standard debug credentials or remove DEBUG_KEYSTORE_BASE64."
+            exit 1
+          fi
 
       - name: Restore google-services.json from secret if configured
         if: steps.detect.outputs.mode == 'native'
