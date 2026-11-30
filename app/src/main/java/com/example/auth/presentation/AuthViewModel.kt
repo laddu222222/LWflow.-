@@ -98,7 +98,7 @@ class AuthViewModel(
 
   fun refreshSessionIfNeeded(onResult: (Result<AuthSession>) -> Unit = {}) {
     if (activeAuthJob?.isActive == true) return
-    viewModelScope.launch {
+    activeAuthJob = viewModelScope.launch {
       val result = authUseCases.refreshSession()
       result.onFailure { err ->
         err.localizedMessage?.let { _authNoticeEvents.tryEmit(it) }

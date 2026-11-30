@@ -238,22 +238,23 @@ class FirebaseAuthRepository(
       }
     }
 
-  override suspend fun refreshSessionIfNeeded(): Result<AuthSession> {
-    val auth = firebaseAuth
-    val currentUser = auth?.currentUser
-    if (currentUser == null) {
-      return Result.failure(IllegalStateException("Not authenticated"))
+  override suspend fun refreshSessionIfNeeded(): Result<AuthSession> =
+    authMutex.withLock {
+      val auth = firebaseAuth
+      val currentUser = auth?.currentUser
+      if (currentUser == null) {
+        return@withLock Result.failure(IllegalStateException("Not authenticated"))
+      }
+      val persistedWs = sessionManager.readPersistedSession()?.activeWorkspaceId ?: "ws_default"
+      val refreshed = sessionManager.refreshFirebaseSessionIfNeeded(currentUser, persistedWs, forceRefresh = false)
+      if (refreshed.isSuccess) {
+        val session = refreshed.getOrThrow()
+        _authState.value = AuthUiState.Authenticated(session)
+      } else {
+        clearAndExpireSessionLocked("Session token refresh failed. Please sign in again.")
+      }
+      refreshed
     }
-    val persistedWs = sessionManager.readPersistedSession()?.activeWorkspaceId ?: "ws_default"
-    val refreshed = sessionManager.refreshFirebaseSessionIfNeeded(currentUser, persistedWs, forceRefresh = false)
-    if (refreshed.isSuccess) {
-      val session = refreshed.getOrThrow()
-      _authState.value = AuthUiState.Authenticated(session)
-    } else {
-      handleSessionExpired("Session token refresh failed. Please sign in again.")
-    }
-    return refreshed
-  }
 
   override suspend fun signOut(): AuthUiState =
     authMutex.withLock {
@@ -278,12 +279,16 @@ class FirebaseAuthRepository(
 
   override suspend fun handleSessionExpired(reason: String) {
     authMutex.withLock {
-      val uid = firebaseAuth?.currentUser?.uid
-      sessionManager.clearSession(uid)
-      googleSignInManager.clearCredentialState()
-      runCatching { firebaseAuth?.signOut() }
-      _authState.value = AuthUiState.AuthenticationFailed(reason, isRetryable = true)
+      clearAndExpireSessionLocked(reason)
     }
+  }
+
+  private suspend fun clearAndExpireSessionLocked(reason: String) {
+    val uid = firebaseAuth?.currentUser?.uid
+    sessionManager.clearSession(uid)
+    googleSignInManager.clearCredentialState()
+    runCatching { firebaseAuth?.signOut() }
+    _authState.value = AuthUiState.AuthenticationFailed(reason, isRetryable = true)
   }
 
   private suspend fun completeFirebaseCredentialSignIn(

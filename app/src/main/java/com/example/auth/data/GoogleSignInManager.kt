@@ -37,7 +37,10 @@ class GoogleSignInManager(private val context: Context) {
     return !isPlaceholderClientId(clientId)
   }
 
-  suspend fun trySilentSignIn(): GoogleCredentialResult {
+  suspend fun trySilentSignIn(activity: Activity?): GoogleCredentialResult {
+    if (activity == null) {
+      return GoogleCredentialResult.Failure("Activity context unavailable for silent sign-in.")
+    }
     val manager = credentialManager ?: return GoogleCredentialResult.Failure("Credential Manager unavailable.")
     val clientId =
       resolveWebClientId(appContext)
@@ -53,7 +56,7 @@ class GoogleSignInManager(private val context: Context) {
             .setAutoSelectEnabled(true)
             .build()
         val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-        val cred = manager.getCredential(appContext, request).credential
+        val cred = manager.getCredential(activity, request).credential
         extractGoogleToken(cred)
       } catch (e: CancellationException) {
         throw e

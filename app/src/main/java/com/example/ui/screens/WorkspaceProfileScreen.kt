@@ -314,7 +314,7 @@ fun WorkspaceProfileScreen(
 
                     PrimaryGradientButton(
                       onClick = onSignInWithGoogle,
-                      enabled = !isAuthBusy,
+                      enabled = !isAuthBusy && isFirebaseConfigured,
                       modifier = Modifier.fillMaxWidth().testTag("profile_google_signin_button"),
                     ) {
                       if (isAuthBusy) {
