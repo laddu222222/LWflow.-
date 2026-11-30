@@ -101,8 +101,9 @@ jobs:
             python3 - << 'PY'
           import base64, binascii, os, re
           raw = os.environ.get("DEBUG_KEYSTORE_BASE64", "")
-          # Strip BOM, whitespace/newlines, and accidental surrounding quotes
-          cleaned = re.sub(r"\s+", "", raw.lstrip("\ufeff")).strip("\"'")
+          # Strip BOM, whitespace/newlines, accidental quotes, and filter non-ASCII characters (e.g. smart quotes)
+          ascii_raw = "".join(c for c in raw if ord(c) < 128)
+          cleaned = re.sub(r"\s+", "", ascii_raw.lstrip("\ufeff")).strip("\"'")
           if not cleaned:
             raise SystemExit("::error::DEBUG_KEYSTORE_BASE64 secret is empty after trimming whitespace.")
           if "-----BEGIN" in cleaned.upper():
