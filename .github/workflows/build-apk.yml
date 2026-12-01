@@ -107,6 +107,8 @@ jobs:
 
       - name: Build Native Debug APK
         if: steps.detect.outputs.mode == 'native'
+        env:
+          APPCHECK_DEBUG_TOKEN: ${{ secrets.APPCHECK_DEBUG_TOKEN }}
         run: |
           gradle signingReport --no-daemon
           gradle assembleDebug --no-daemon
