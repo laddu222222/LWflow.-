@@ -621,7 +621,6 @@ fun ChromeAutomationScreen(
         // Live Android WebView
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
           AndroidView(
-            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
               WebView(ctx).apply {
                 layoutParams =

@@ -171,6 +171,7 @@ private tailrec fun Context.findActivity(): Activity? =
     else -> null
   }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LwflowAppRoot() {
   val context = LocalContext.current
