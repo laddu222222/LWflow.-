@@ -157,6 +157,8 @@ fun HomeDashboardScreen(
                 } ?: "Automation Workspace",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.primary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
         }
@@ -255,7 +257,7 @@ fun HomeDashboardScreen(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 136.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
             if (!data.isOnline || !data.isCloudBacked) {
@@ -286,8 +288,11 @@ fun HomeDashboardScreen(
                       text = "Control Center • $operatorName",
                       style = MaterialTheme.typography.labelLarge,
                       color = MaterialTheme.colorScheme.primary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                       modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(8.dp))
                     StatusPill(
                       label = if (isSignedIn) "Cloud Synced" else "Guest Mode",
                       tone = if (isSignedIn) PillTone.SUCCESS else PillTone.NEUTRAL,
@@ -308,7 +313,7 @@ fun HomeDashboardScreen(
                     ) {
                       Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                       Spacer(Modifier.width(6.dp))
-                      Text("Create Workflow", fontWeight = FontWeight.SemiBold)
+                      Text("Create Workflow", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
                       onClick = onOpenAiAgents,
@@ -316,7 +321,7 @@ fun HomeDashboardScreen(
                     ) {
                       Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                       Spacer(Modifier.width(6.dp))
-                      Text("Describe AI")
+                      Text("Describe AI", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                   }
                 }
@@ -497,6 +502,9 @@ fun HomeDashboardScreen(
                     text = "Recently Edited Workflows",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                   )
                   TextButton(onClick = onOpenWorkflows) {
                     Text("All (${data.workflows.size})")
@@ -515,8 +523,9 @@ fun HomeDashboardScreen(
                   ) {
                     Column(modifier = Modifier.weight(1f)) {
                       Text(wf.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                      Text("${wf.nodeCount} step(s) • v${wf.version} • Tap to edit", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      Text("${wf.nodeCount} step(s) • v${wf.version} • Tap to edit", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    Spacer(Modifier.width(8.dp))
                     StatusPill(label = wf.parsedStatus().label, tone = wf.parsedStatus().pillTone())
                   }
                 }
@@ -782,6 +791,7 @@ fun ExecutionSummaryRow(
           )
         }
       }
+      Spacer(Modifier.width(8.dp))
       Text(
         text = "${exec.nodeResults.size} step(s)",
         style = MaterialTheme.typography.labelMedium,

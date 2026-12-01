@@ -338,8 +338,8 @@ private fun LwflowMainShell(
 
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(snackbarMessage) {
-    if (snackbarMessage != null) {
-      snackbarHostState.showSnackbar(snackbarMessage!!)
+    snackbarMessage?.let { message ->
+      snackbarHostState.showSnackbar(message)
       viewModel.dismissSnackbar()
     }
   }

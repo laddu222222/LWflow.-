@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -682,7 +683,7 @@ fun ChromeAutomationScreen(
 
       // Bottom Browser Controls above FloatingGlassBottomBar
       HorizontalDivider()
-      Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth().padding(bottom = 112.dp)) {
+      Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 84.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
           horizontalArrangement = Arrangement.SpaceEvenly,

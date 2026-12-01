@@ -274,7 +274,7 @@ fun WorkflowsScreen(
       if (wsId != null) {
         FloatingActionButton(
           onClick = { onCreateBlankWorkflow(wsId) },
-          modifier = Modifier.padding(bottom = 84.dp).testTag("fab_new_workflow"),
+          modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp).testTag("fab_new_workflow"),
         ) {
           Icon(Icons.Default.Add, contentDescription = "Create workflow")
         }
