@@ -12,6 +12,7 @@ import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -306,11 +307,38 @@ class AiAgentExecutor(private val context: Context) {
   companion object {
     private const val TAG = "LwflowAiExecutor"
     private val ALLOWED_GEMINI_MODELS = setOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
+    private val FALLBACK_ORDER = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-argon")
+
+    private fun isTransientCapacityError(error: Exception): Boolean {
+      val msg = error.message.orEmpty().lowercase()
+      return msg.contains("high demand") ||
+        msg.contains("overloaded") ||
+        msg.contains("503") ||
+        msg.contains("unavailable") ||
+        msg.contains("resource_exhausted") ||
+        msg.contains("rate limit") ||
+        msg.contains("try again later")
+    }
   }
 
   private val defaultModel by lazy {
     Firebase.ai.generativeModel(modelName = "gemini-3.8-flash")
   }
+
+  private fun buildModel(modelName: String, systemPrompt: String, temperature: Double) =
+    if (modelName == "gemini-3.8-flash" && systemPrompt.isBlank()) {
+      defaultModel
+    } else {
+      Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig =
+          generationConfig {
+            this.temperature = temperature.toFloat().coerceIn(0f, 2f)
+          },
+        systemInstruction =
+          if (systemPrompt.isNotBlank()) content { text(systemPrompt) } else null,
+      )
+    }
 
   suspend fun runPrompt(
     modelId: String,
@@ -325,32 +353,42 @@ class AiAgentExecutor(private val context: Context) {
     }
     val selectedModelId =
       if (modelId in ALLOWED_GEMINI_MODELS) modelId else "gemini-3.8-flash"
+    val promptText = userInput.ifBlank { "Summarize workspace readiness." }
+    val candidates = buildList {
+      add(selectedModelId)
+      FALLBACK_ORDER.filter { it != selectedModelId }.forEach(::add)
+    }
 
     return try {
-      val model =
-        if (selectedModelId == "gemini-3.8-flash" && systemPrompt.isBlank()) {
-          defaultModel
-        } else {
-          Firebase.ai.generativeModel(
-            modelName = selectedModelId,
-            generationConfig =
-              generationConfig {
-                this.temperature = temperature.toFloat().coerceIn(0f, 2f)
-              },
-            systemInstruction =
-              if (systemPrompt.isNotBlank()) content { text(systemPrompt) } else null,
-          )
+      withTimeout(60_000L) {
+        var lastError: Exception? = null
+        for ((index, candidateModel) in candidates.withIndex()) {
+          val maxAttempts = if (index == 0) 2 else 1
+          for (attempt in 1..maxAttempts) {
+            try {
+              val model = buildModel(candidateModel, systemPrompt, temperature)
+              val response = model.generateContent(promptText)
+              val output = response.text?.trim()
+              if (!output.isNullOrEmpty()) {
+                return@withTimeout Result.success(output)
+              }
+              lastError = IllegalStateException("Gemini returned an empty response.")
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              lastError = e
+              if (!isTransientCapacityError(e)) {
+                Log.e(TAG, "Firebase AI Logic execution failed on $candidateModel", e)
+                return@withTimeout Result.failure(e)
+              }
+              Log.w(TAG, "Transient capacity error on $candidateModel (attempt $attempt/$maxAttempts): ${e.message}")
+              if (attempt < maxAttempts) {
+                delay(900L)
+              }
+            }
+          }
         }
-
-      val response =
-        withTimeout(60_000L) {
-          model.generateContent(userInput.ifBlank { "Summarize workspace readiness." })
-        }
-      val output = response.text?.trim()
-      if (!output.isNullOrEmpty()) {
-        Result.success(output)
-      } else {
-        Result.failure(IllegalStateException("Gemini returned an empty response."))
+        Result.failure(lastError ?: IllegalStateException("Gemini request failed."))
       }
     } catch (e: TimeoutCancellationException) {
       Log.e(TAG, "AI execution timed out", e)
