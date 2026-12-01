@@ -4,86 +4,61 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.net.Uri
+import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.DesktopWindows
-import androidx.compose.material.icons.filled.FindInPage
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tab
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Webhook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -97,51 +72,42 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.domain.model.BrowserTabState
 import com.example.domain.model.BrowserTaskPlan
-import com.example.domain.model.BrowserTaskStep
+import com.example.domain.model.CHROME_HOME_URL
 import com.example.domain.model.ChromeBookmarkItem
+import com.example.domain.model.ChromeDiscoverArticle
 import com.example.domain.model.ChromeHistoryItem
+import com.example.domain.model.ChromeShortcutItem
+import com.example.domain.model.DEFAULT_DISCOVER_TOPICS
+import com.example.domain.model.DiscoverFeedTab
 import com.example.domain.model.UiState
-import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorStateCard
-import com.example.ui.components.JsonCodeBlock
-import com.example.ui.components.LwflowGlassCard
-import com.example.ui.components.PillTone
-import com.example.ui.components.PrimaryGradientButton
-import com.example.ui.components.StatusPill
+import com.example.ui.components.isDarkSurfaceTheme
+import com.example.ui.theme.GlassBorderSubtle
+import com.example.ui.theme.GlassPanelTranslucentDark
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonVioletBright
 import com.example.ui.viewmodel.HttpTestUiState
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
-import org.json.JSONObject
 import java.net.URLEncoder
-import java.util.UUID
-
-private const val CHROME_HOME_URL = "about:newtab"
-
-private data class BrowserTabState(
-  val id: String = UUID.randomUUID().toString(),
-  val url: String = CHROME_HOME_URL,
-  val title: String = "Chrome Home",
-  val isIncognito: Boolean = false,
-)
 
 private fun resolveBrowserInput(raw: String): String {
   val trimmed = raw.trim()
@@ -162,12 +128,32 @@ fun ChromeAutomationScreen(
   httpTestState: HttpTestUiState,
   bookmarks: List<ChromeBookmarkItem> = ChromeBookmarkItem.defaults(),
   history: List<ChromeHistoryItem> = emptyList(),
+  shortcuts: List<ChromeShortcutItem> = ChromeShortcutItem.defaults(),
+  browserTabs: List<BrowserTabState> = listOf(BrowserTabState()),
+  activeTabIndex: Int = 0,
+  discoverTab: DiscoverFeedTab = DiscoverFeedTab.DISCOVER,
+  discoverTopics: Set<String> = DEFAULT_DISCOVER_TOPICS,
+  discoverArticlesState: UiState<List<ChromeDiscoverArticle>> = UiState.Loading,
   browserTaskPlan: BrowserTaskPlan? = null,
   isSavingRelay: Boolean = false,
   onRecordVisit: (title: String, url: String) -> Unit = { _, _ -> },
   onAddBookmark: (title: String, url: String) -> Unit = { _, _ -> },
   onRemoveBookmark: (url: String) -> Unit = {},
   onClearBrowsingData: () -> Unit = {},
+  onAddShortcut: (title: String, url: String) -> Unit = { _, _ -> },
+  onUpdateShortcut: (id: String, title: String, url: String) -> Unit = { _, _, _ -> },
+  onRemoveShortcut: (id: String) -> Unit = {},
+  onResetShortcuts: () -> Unit = {},
+  onAddTab: (incognito: Boolean) -> Unit = {},
+  onSelectTab: (Int) -> Unit = {},
+  onCloseTab: (Int) -> Unit = {},
+  onUpdateTab: (tabId: String, (BrowserTabState) -> BrowserTabState) -> Unit = { _, _ -> },
+  onSaveTabBundle: (tabId: String, Bundle) -> Unit = { _, _ -> },
+  onEnsureDiscoverLoaded: () -> Unit = {},
+  onSelectDiscoverTab: (DiscoverFeedTab) -> Unit = {},
+  onToggleDiscoverTopic: (String) -> Unit = {},
+  onRefreshDiscover: () -> Unit = {},
+  onNotifyUser: (String) -> Unit = {},
   onGenerateTaskPlan: (goal: String, targetUrl: String) -> Unit = { _, _ -> },
   onTogglePauseTaskPlan: () -> Unit = {},
   onStopTaskPlan: () -> Unit = {},
@@ -199,60 +185,34 @@ fun ChromeAutomationScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-
-  // Mode switcher: 0 = Browser, 1 = Automation
-  var chromeMode by remember { mutableIntStateOf(0) }
-
-  // Multi-tab interactive browser state starting cleanly on "about:newtab" Chrome Homepage
-  val tabs = remember { mutableStateListOf(BrowserTabState()) }
-  var activeTabIndex by remember { mutableIntStateOf(0) }
-  val activeTab = tabs.getOrElse(activeTabIndex) { BrowserTabState() }
+  val safeIndex = activeTabIndex.coerceIn(0, (browserTabs.size - 1).coerceAtLeast(0))
+  val activeTab = browserTabs.getOrElse(safeIndex) { BrowserTabState() }
   val isHomePage = activeTab.url == CHROME_HOME_URL
+
+  // Mode switcher: 0 = Browser (Pure Chrome experience), 1 = Automation
+  var chromeMode by remember { mutableIntStateOf(0) }
 
   var addressInput by remember(activeTab.id, activeTab.url) {
     mutableStateOf(if (activeTab.url == CHROME_HOME_URL) "" else activeTab.url)
   }
-  var loadProgress by remember { mutableIntStateOf(100) }
-  var isPageLoading by remember { mutableStateOf(false) }
   var desktopMode by remember { mutableStateOf(false) }
   var cookiesEnabled by remember { mutableStateOf(true) }
   var showFindBar by remember { mutableStateOf(false) }
   var findQuery by remember { mutableStateOf("") }
-  var showOverflowMenu by remember { mutableStateOf(false) }
+
   var showTabsDialog by remember { mutableStateOf(false) }
   var showBookmarksDialog by remember { mutableStateOf(false) }
   var showHistoryDialog by remember { mutableStateOf(false) }
   var showSiteSettingsDialog by remember { mutableStateOf(false) }
+  var showDiscoverSettingsDialog by remember { mutableStateOf(false) }
+  var showShortcutEditor by remember { mutableStateOf(false) }
+  var shortcutBeingEdited by remember { mutableStateOf<ChromeShortcutItem?>(null) }
 
-  var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var webViewRef by remember(activeTab.id) { mutableStateOf<WebView?>(null) }
 
-  // Controlled DOM extraction + Bitmap capture state
-  var extractedDomJson by remember { mutableStateOf<String?>(null) }
-  var capturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
-
-  // Browser Task Plan input & mutating confirmation
-  var taskGoalInput by remember { mutableStateOf("") }
-  var pendingGuardrailStep by remember { mutableStateOf<BrowserTaskStep?>(null) }
-
-  // Remote Relay Bridge state
-  var relayName by remember { mutableStateOf("Chrome Extension Relay") }
-  var relayUrl by remember { mutableStateOf("https://httpbin.org/post") }
-  var targetUrl by remember(activeTab.url) {
-    mutableStateOf(if (activeTab.url == CHROME_HOME_URL) "https://example.com" else activeTab.url)
+  LaunchedEffect(Unit) {
+    onEnsureDiscoverLoaded()
   }
-  var selectedAction by remember { mutableStateOf("extract_dom") }
-  var bearerToken by remember { mutableStateOf("") }
-  var showRelayConfirmDialog by remember { mutableStateOf(false) }
-
-  val relayPayload =
-    remember(selectedAction, targetUrl) {
-      JSONObject()
-        .put("source", "lwflow_chrome_relay")
-        .put("action", selectedAction)
-        .put("targetUrl", targetUrl.trim())
-        .put("captureMetadata", true)
-        .toString(2)
-    }
 
   val isBookmarked =
     !isHomePage && bookmarks.any { it.url.equals(activeTab.url, ignoreCase = true) }
@@ -260,12 +220,46 @@ fun ChromeAutomationScreen(
   fun navigateActiveTab(rawInput: String) {
     val resolved = resolveBrowserInput(rawInput)
     addressInput = if (resolved == CHROME_HOME_URL) "" else resolved
-    if (activeTabIndex in tabs.indices) {
-      val nextTitle = if (resolved == CHROME_HOME_URL) "Chrome Home" else tabs[activeTabIndex].title
-      tabs[activeTabIndex] = tabs[activeTabIndex].copy(url = resolved, title = nextTitle)
-    }
-    if (resolved != CHROME_HOME_URL) {
-      webViewRef?.loadUrl(resolved)
+    if (resolved == CHROME_HOME_URL) {
+      onUpdateTab(activeTab.id) {
+        it.copy(
+          url = CHROME_HOME_URL,
+          title = if (it.isIncognito) "Incognito" else "Chrome Home",
+          canGoBack = false,
+          canGoForward = false,
+          isLoading = false,
+          loadProgress = 100,
+          errorMessage = null,
+          failingUrl = null,
+          savedState = null,
+        )
+      }
+    } else {
+      val currentWv = webViewRef
+      if (currentWv != null && !isHomePage) {
+        onUpdateTab(activeTab.id) {
+          it.copy(
+            url = resolved,
+            isLoading = true,
+            loadProgress = 10,
+            errorMessage = null,
+            failingUrl = null,
+          )
+        }
+        currentWv.loadUrl(resolved)
+      } else {
+        onUpdateTab(activeTab.id) {
+          it.copy(
+            url = resolved,
+            title = resolved,
+            isLoading = true,
+            loadProgress = 10,
+            errorMessage = null,
+            failingUrl = null,
+            savedState = null,
+          )
+        }
+      }
     }
   }
 
@@ -280,212 +274,130 @@ fun ChromeAutomationScreen(
       }
     }
 
-  Column(modifier = modifier.fillMaxSize()) {
-    TopAppBar(
-      colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-      title = { Text("Chrome", fontWeight = FontWeight.Bold) },
-      actions = {
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.padding(end = 12.dp)) {
-          SegmentedButton(
-            selected = chromeMode == 0,
-            onClick = { chromeMode = 0 },
-            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-            modifier = Modifier.testTag("chrome_mode_browser"),
-          ) {
-            Text("Browser", maxLines = 1)
-          }
-          SegmentedButton(
-            selected = chromeMode == 1,
-            onClick = { chromeMode = 1 },
-            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-            modifier = Modifier.testTag("chrome_mode_automation"),
-          ) {
-            Text("Automation", maxLines = 1)
-          }
-        }
-      },
-    )
+  fun launchVoiceSearch() {
+    val intent =
+      Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+        putExtra(RecognizerIntent.EXTRA_PROMPT, "Search the web or say a URL")
+      }
+    try {
+      voiceLauncher.launch(intent)
+    } catch (_: Exception) {
+      onNotifyUser("Speech recognition is unavailable on this device.")
+    }
+  }
 
-    if (chromeMode == 0) {
-      // =====================================================================
-      // CLEAN MOBILE BROWSER MODE (Zero AI workflow prompt bar)
-      // =====================================================================
-      Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
-          Row(
+  fun launchGoogleLens() {
+    val lensIntent =
+      Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    try {
+      context.startActivity(lensIntent)
+    } catch (_: Exception) {
+      navigateActiveTab("https://lens.google.com")
+    }
+  }
+
+  if (chromeMode == 0 && !isHomePage) {
+    BackHandler {
+      val wv = webViewRef
+      if (wv != null && wv.canGoBack()) {
+        wv.goBack()
+      } else {
+        navigateActiveTab(CHROME_HOME_URL)
+      }
+    }
+  } else if (chromeMode == 1) {
+    BackHandler { chromeMode = 0 }
+  }
+
+  val isDark = isDarkSurfaceTheme()
+
+  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val useRail = maxWidth >= 840.dp
+    val imeVisible = WindowInsets.isImeVisible
+    val hasBottomBarClearance = !useRail && !imeVisible
+
+    Column(modifier = Modifier.fillMaxSize()) {
+      if (chromeMode == 0) {
+        ChromeTopToolbar(
+          activeTab = activeTab,
+          addressInput = addressInput,
+          onAddressChange = { addressInput = it },
+          onSubmitAddress = { navigateActiveTab(it) },
+          isHomePage = isHomePage,
+          isBookmarked = isBookmarked,
+          tabCount = browserTabs.size,
+          bookmarksCount = bookmarks.size,
+          historyCount = history.size,
+          desktopMode = desktopMode,
+          loadProgress = activeTab.loadProgress,
+          isPageLoading = activeTab.isLoading,
+          onGoHome = { navigateActiveTab(CHROME_HOME_URL) },
+          onBookmarkAction = {
+            if (isHomePage) {
+              showBookmarksDialog = true
+            } else if (isBookmarked) {
+              onRemoveBookmark(activeTab.url)
+            } else {
+              onAddBookmark(activeTab.title.ifBlank { activeTab.url }, activeTab.url)
+            }
+          },
+          onOpenTabs = { showTabsDialog = true },
+          onGoBack = {
+            val wv = webViewRef
+            if (wv != null && wv.canGoBack()) wv.goBack() else navigateActiveTab(CHROME_HOME_URL)
+          },
+          onGoForward = { webViewRef?.goForward() },
+          onReloadOrStop = {
+            if (activeTab.isLoading) {
+              webViewRef?.stopLoading()
+              onUpdateTab(activeTab.id) { it.copy(isLoading = false, loadProgress = 100) }
+            } else {
+              onUpdateTab(activeTab.id) { it.copy(errorMessage = null, failingUrl = null, isLoading = true, loadProgress = 15) }
+              webViewRef?.reload()
+            }
+          },
+          onNewTab = { onAddTab(false) },
+          onNewIncognitoTab = { onAddTab(true) },
+          onOpenBookmarks = { showBookmarksDialog = true },
+          onOpenHistory = { showHistoryDialog = true },
+          onToggleFindInPage = { showFindBar = !showFindBar },
+          onToggleDesktopMode = {
+            desktopMode = !desktopMode
+            webViewRef?.let { wv ->
+              wv.settings.userAgentString =
+                if (desktopMode) {
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                } else {
+                  null
+                }
+              wv.settings.useWideViewPort = desktopMode
+              wv.settings.loadWithOverviewMode = desktopMode
+              wv.reload()
+            }
+          },
+          onOpenSiteSettings = { showSiteSettingsDialog = true },
+          onSharePage = {
+            val shareIntent =
+              Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, activeTab.title)
+                putExtra(Intent.EXTRA_TEXT, activeTab.url)
+              }
+            context.startActivity(Intent.createChooser(shareIntent, "Share URL"))
+          },
+          onSwitchToAutomation = { chromeMode = 1 },
+        )
+
+        AnimatedVisibility(visible = showFindBar && !isHomePage) {
+          Surface(
+            color = if (isDark) GlassPanelTranslucentDark else MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            OutlinedTextField(
-              value = addressInput,
-              onValueChange = { addressInput = it },
-              placeholder = { Text("Search or type web address") },
-              leadingIcon = {
-                Icon(
-                  if (activeTab.isIncognito) Icons.Default.PrivacyTip else Icons.Default.Search,
-                  contentDescription = null,
-                  tint = if (activeTab.isIncognito) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                )
-              },
-              trailingIcon = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  IconButton(
-                    onClick = {
-                      val intent =
-                        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                          putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
-                          putExtra(RecognizerIntent.EXTRA_PROMPT, "Search the web or say a URL")
-                        }
-                      runCatching { voiceLauncher.launch(intent) }
-                    },
-                  ) {
-                    Icon(Icons.Default.Mic, contentDescription = "Voice search")
-                  }
-                  if (addressInput.isNotBlank()) {
-                    IconButton(onClick = { navigateActiveTab(addressInput) }) {
-                      Icon(Icons.Default.PlayArrow, contentDescription = "Go")
-                    }
-                  }
-                }
-              },
-              singleLine = true,
-              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-              keyboardActions = KeyboardActions(onGo = { navigateActiveTab(addressInput) }),
-              shape = RoundedCornerShape(24.dp),
-              modifier = Modifier.weight(1f).testTag("chrome_address_bar"),
-            )
-
-            Surface(
-              shape = RoundedCornerShape(10.dp),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-              modifier =
-                Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                  .clickable { showTabsDialog = true }
-                  .testTag("chrome_tabs_button"),
-            ) {
-              Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-                Text("${tabs.size}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
-              }
-            }
-
-            Box {
-              IconButton(
-                onClick = { showOverflowMenu = true },
-                modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("chrome_more_button"),
-              ) {
-                Icon(Icons.Default.MoreVert, contentDescription = "Browser menu")
-              }
-              DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
-                DropdownMenuItem(
-                  text = { Text("New Tab") },
-                  leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
-                  onClick = {
-                    showOverflowMenu = false
-                    tabs.add(BrowserTabState())
-                    activeTabIndex = tabs.lastIndex
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text("New Incognito Tab") },
-                  leadingIcon = { Icon(Icons.Default.PrivacyTip, contentDescription = null) },
-                  onClick = {
-                    showOverflowMenu = false
-                    tabs.add(BrowserTabState(title = "Incognito", isIncognito = true))
-                    activeTabIndex = tabs.lastIndex
-                  },
-                )
-                if (!isHomePage) {
-                  DropdownMenuItem(
-                    text = { Text(if (isBookmarked) "Remove Bookmark" else "Bookmark Page") },
-                    leadingIcon = { Icon(if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, contentDescription = null) },
-                    onClick = {
-                      showOverflowMenu = false
-                      if (isBookmarked) {
-                        onRemoveBookmark(activeTab.url)
-                      } else {
-                        onAddBookmark(activeTab.title.ifBlank { activeTab.url }, activeTab.url)
-                      }
-                    },
-                  )
-                }
-                DropdownMenuItem(
-                  text = { Text("Bookmarks (${bookmarks.size})") },
-                  leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
-                  onClick = {
-                    showOverflowMenu = false
-                    showBookmarksDialog = true
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text("History (${history.size})") },
-                  leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
-                  onClick = {
-                    showOverflowMenu = false
-                    showHistoryDialog = true
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text("Find in Page") },
-                  leadingIcon = { Icon(Icons.Default.FindInPage, contentDescription = null) },
-                  onClick = {
-                    showOverflowMenu = false
-                    showFindBar = !showFindBar
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text(if (desktopMode) "Mobile Site" else "Desktop Site") },
-                  leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null) },
-                  onClick = {
-                    showOverflowMenu = false
-                    desktopMode = !desktopMode
-                    webViewRef?.let { wv ->
-                      wv.settings.userAgentString =
-                        if (desktopMode) {
-                          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-                        } else {
-                          null
-                        }
-                      wv.settings.useWideViewPort = desktopMode
-                      wv.settings.loadWithOverviewMode = desktopMode
-                      wv.reload()
-                    }
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text("Site Settings & Clear Data") },
-                  leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                  onClick = {
-                    showOverflowMenu = false
-                    showSiteSettingsDialog = true
-                  },
-                )
-                if (!isHomePage) {
-                  DropdownMenuItem(
-                    text = { Text("Share Page") },
-                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                    onClick = {
-                      showOverflowMenu = false
-                      val shareIntent =
-                        Intent(Intent.ACTION_SEND).apply {
-                          type = "text/plain"
-                          putExtra(Intent.EXTRA_SUBJECT, activeTab.title)
-                          putExtra(Intent.EXTRA_TEXT, activeTab.url)
-                        }
-                      context.startActivity(Intent.createChooser(shareIntent, "Share URL"))
-                    },
-                  )
-                }
-              }
-            }
-          }
-
-          AnimatedVisibility(visible = showFindBar) {
             Row(
-              modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -513,645 +425,360 @@ fun ChromeAutomationScreen(
               }
             }
           }
-
-          if (isPageLoading && loadProgress in 1..99) {
-            LinearProgressIndicator(
-              progress = { loadProgress / 100f },
-              modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            )
-          }
         }
-      }
 
-      if (isHomePage) {
-        // =====================================================================
-        // CHROME BROWSER HOMEPAGE ("about:newtab")
-        // =====================================================================
-        LazyColumn(
-          modifier = Modifier.weight(1f).fillMaxWidth(),
-          contentPadding = PaddingValues(16.dp),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-          item {
-            LwflowGlassCard(highlightBorder = activeTab.isIncognito, modifier = Modifier.fillMaxWidth()) {
-              Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Icon(
-                    if (activeTab.isIncognito) Icons.Default.PrivacyTip else Icons.Default.Language,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                  )
-                  Text(
-                    text = if (activeTab.isIncognito) "Incognito Tab" else "LWflow Chrome Browser",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                  )
-                }
-                Text(
-                  text =
-                    if (activeTab.isIncognito) {
-                      "Incognito disables DOM persistence and session history recording."
-                    } else {
-                      "Enter any search query or HTTPS URL above, or open a saved bookmark shortcut below."
-                    },
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            }
-          }
-
-          item {
-            Text("Quick Shortcuts & Bookmarks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              bookmarks.forEach { bm ->
-                FilterChip(
-                  selected = false,
-                  onClick = { navigateActiveTab(bm.url) },
-                  leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                  label = { Text(bm.title, maxLines = 1) },
-                )
-              }
-            }
-          }
-
-          item {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text("Recently Visited (${history.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-              if (history.isNotEmpty()) {
-                TextButton(onClick = onClearBrowsingData) {
-                  Text("Clear History")
-                }
-              }
-            }
-          }
-
-          if (history.isEmpty()) {
-            item {
-              EmptyStateCard(
-                icon = Icons.Default.History,
-                title = "No recent browsing history",
-                message = "Pages you visit appear here automatically unless browsing in Incognito mode.",
-              )
-            }
-          } else {
-            items(history.take(8), key = { "${it.url}_${it.visitedAtEpochMs}" }) { entry ->
-              LwflowGlassCard(onClick = { navigateActiveTab(entry.url) }, modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                  Icon(Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                  Spacer(Modifier.width(10.dp))
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(entry.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(entry.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (isHomePage) {
+          ChromeHomepageContent(
+            isIncognito = activeTab.isIncognito,
+            shortcuts = shortcuts,
+            discoverTab = discoverTab,
+            discoverState = discoverArticlesState,
+            bookmarks = bookmarks,
+            hasBottomBarClearance = hasBottomBarClearance,
+            onSubmitSearchOrUrl = { navigateActiveTab(it) },
+            onVoiceSearch = ::launchVoiceSearch,
+            onLensClick = ::launchGoogleLens,
+            onOpenShortcut = { shortcut -> navigateActiveTab(shortcut.url) },
+            onAddShortcutClick = {
+              shortcutBeingEdited = null
+              showShortcutEditor = true
+            },
+            onEditShortcutClick = { shortcut ->
+              shortcutBeingEdited = shortcut
+              showShortcutEditor = true
+            },
+            onSelectDiscoverTab = onSelectDiscoverTab,
+            onOpenDiscoverSettings = { showDiscoverSettingsDialog = true },
+            onRefreshDiscover = onRefreshDiscover,
+            onToggleBookmarkArticle = { article ->
+              val saved = bookmarks.any { it.url.equals(article.url, ignoreCase = true) }
+              if (saved) onRemoveBookmark(article.url) else onAddBookmark(article.title, article.url)
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+          )
+        } else {
+          // Live Android WebView with per-tab Bundle preservation
+          Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            key(activeTab.id) {
+              DisposableEffect(activeTab.id) {
+                onDispose {
+                  webViewRef?.let { wv ->
+                    val outBundle = Bundle()
+                    if (wv.saveState(outBundle) != null) {
+                      onSaveTabBundle(activeTab.id, outBundle)
+                    }
                   }
                 }
+              }
+
+              AndroidView(
+                factory = { ctx ->
+                  WebView(ctx).apply {
+                    layoutParams =
+                      ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                      )
+                    settings.javaScriptEnabled = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.domStorageEnabled = !activeTab.isIncognito
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    if (desktopMode) {
+                      settings.userAgentString =
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                    }
+                    CookieManager.getInstance().setAcceptCookie(cookiesEnabled && !activeTab.isIncognito)
+                    webChromeClient =
+                      object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                          onUpdateTab(activeTab.id) {
+                            it.copy(
+                              loadProgress = newProgress,
+                              isLoading = newProgress < 100,
+                              canGoBack = view?.canGoBack() ?: it.canGoBack,
+                              canGoForward = view?.canGoForward() ?: it.canGoForward,
+                            )
+                          }
+                        }
+
+                        override fun onReceivedTitle(view: WebView?, title: String?) {
+                          if (!title.isNullOrBlank()) {
+                            onUpdateTab(activeTab.id) { it.copy(title = title) }
+                          }
+                        }
+                      }
+                    webViewClient =
+                      object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                          if (!url.isNullOrBlank()) {
+                            addressInput = url
+                          }
+                          onUpdateTab(activeTab.id) {
+                            it.copy(
+                              url = url?.takeIf { u -> u.isNotBlank() } ?: it.url,
+                              isLoading = true,
+                              errorMessage = null,
+                              failingUrl = null,
+                              canGoBack = view?.canGoBack() ?: false,
+                              canGoForward = view?.canGoForward() ?: false,
+                            )
+                          }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                          val resolvedUrl = url?.takeIf { it.isNotBlank() } ?: activeTab.url
+                          val resolvedTitle = view?.title?.takeIf { it.isNotBlank() } ?: resolvedUrl
+                          addressInput = resolvedUrl
+                          onUpdateTab(activeTab.id) {
+                            it.copy(
+                              url = resolvedUrl,
+                              title = resolvedTitle,
+                              isLoading = false,
+                              loadProgress = 100,
+                              canGoBack = view?.canGoBack() ?: false,
+                              canGoForward = view?.canGoForward() ?: false,
+                            )
+                          }
+                          if (!activeTab.isIncognito && resolvedUrl != CHROME_HOME_URL && activeTab.errorMessage == null) {
+                            onRecordVisit(resolvedTitle, resolvedUrl)
+                          }
+                        }
+
+                        override fun onReceivedError(
+                          view: WebView?,
+                          request: WebResourceRequest?,
+                          error: WebResourceError?,
+                        ) {
+                          if (request?.isForMainFrame == true) {
+                            val failing = request.url?.toString() ?: activeTab.url
+                            val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
+                              ?: "Unable to reach this site."
+                            onUpdateTab(activeTab.id) {
+                              it.copy(
+                                isLoading = false,
+                                loadProgress = 100,
+                                errorMessage = desc,
+                                failingUrl = failing,
+                              )
+                            }
+                          }
+                        }
+
+                        override fun shouldOverrideUrlLoading(
+                          view: WebView?,
+                          request: WebResourceRequest?,
+                        ): Boolean {
+                          val target = request?.url?.toString().orEmpty()
+                          if (target.isNotBlank() && !target.startsWith("http://") && !target.startsWith("https://")) {
+                            try {
+                              ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                            } catch (_: Exception) {
+                            }
+                            return true
+                          }
+                          return false
+                        }
+                      }
+
+                    val saved = activeTab.savedState
+                    if (saved != null) {
+                      restoreState(saved)
+                    } else {
+                      loadUrl(activeTab.url)
+                    }
+                    webViewRef = this
+                  }
+                },
+                update = { wv ->
+                  webViewRef = wv
+                },
+                modifier = Modifier.fillMaxSize().testTag("chrome_webview"),
+              )
+            }
+
+            if (!activeTab.errorMessage.isNullOrBlank()) {
+              Surface(
+                color = if (isDark) MaterialTheme.colorScheme.background.copy(alpha = 0.96f) else MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize(),
+              ) {
+                Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                  Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                  ) {
+                    ErrorStateCard(
+                      message = "${activeTab.errorMessage}\n${activeTab.failingUrl ?: activeTab.url}",
+                      onRetry = {
+                        onUpdateTab(activeTab.id) { it.copy(errorMessage = null, failingUrl = null, isLoading = true) }
+                        webViewRef?.loadUrl(activeTab.failingUrl ?: activeTab.url)
+                      },
+                    )
+                    OutlinedButton(
+                      onClick = { navigateActiveTab(CHROME_HOME_URL) },
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                      Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Return to Chrome Home")
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Compact Web Page Navigation Strip above LWflow Bottom Bar
+          Surface(
+            color = if (isDark) GlassPanelTranslucentDark else MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+            border = BorderStroke(1.dp, if (isDark) GlassBorderSubtle else MaterialTheme.colorScheme.outlineVariant),
+            modifier =
+              Modifier.fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = if (hasBottomBarClearance) 84.dp else 0.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              IconButton(
+                onClick = {
+                  val wv = webViewRef
+                  if (wv != null && wv.canGoBack()) wv.goBack() else navigateActiveTab(CHROME_HOME_URL)
+                },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("chrome_web_back"),
+              ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+              }
+              IconButton(
+                onClick = { webViewRef?.goForward() },
+                enabled = activeTab.canGoForward,
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("chrome_web_forward"),
+              ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Forward")
+              }
+              IconButton(
+                onClick = { navigateActiveTab(CHROME_HOME_URL) },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("chrome_web_home"),
+              ) {
+                Icon(Icons.Default.Home, contentDescription = "Home")
+              }
+              IconButton(
+                onClick = {
+                  if (activeTab.isLoading) {
+                    webViewRef?.stopLoading()
+                    onUpdateTab(activeTab.id) { it.copy(isLoading = false, loadProgress = 100) }
+                  } else {
+                    onUpdateTab(activeTab.id) { it.copy(errorMessage = null, failingUrl = null, isLoading = true) }
+                    webViewRef?.reload()
+                  }
+                },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("chrome_web_reload"),
+              ) {
+                Icon(
+                  if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                  contentDescription = if (activeTab.isLoading) "Stop" else "Reload",
+                )
+              }
+              IconButton(
+                onClick = {
+                  if (isBookmarked) onRemoveBookmark(activeTab.url)
+                  else onAddBookmark(activeTab.title.ifBlank { activeTab.url }, activeTab.url)
+                },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("chrome_web_bookmark"),
+              ) {
+                Icon(
+                  if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                  contentDescription = "Toggle bookmark",
+                  tint = if (isBookmarked && isDark) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               }
             }
           }
         }
       } else {
-        // Live Android WebView
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-          AndroidView(
-            factory = { ctx ->
-              WebView(ctx).apply {
-                layoutParams =
-                  android.view.ViewGroup.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                  )
-                settings.javaScriptEnabled = true
-                settings.useWideViewPort = true
-                settings.loadWithOverviewMode = true
-                settings.domStorageEnabled = !activeTab.isIncognito
-                settings.builtInZoomControls = true
-                settings.displayZoomControls = false
-                CookieManager.getInstance().setAcceptCookie(cookiesEnabled && !activeTab.isIncognito)
-                webChromeClient =
-                  object : WebChromeClient() {
-                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                      loadProgress = newProgress
-                      isPageLoading = newProgress < 100
-                    }
-
-                    override fun onReceivedTitle(view: WebView?, title: String?) {
-                      if (!title.isNullOrBlank() && activeTabIndex in tabs.indices) {
-                        tabs[activeTabIndex] = tabs[activeTabIndex].copy(title = title)
-                      }
-                    }
-                  }
-                webViewClient =
-                  object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                      isPageLoading = false
-                      if (!url.isNullOrBlank() && activeTabIndex in tabs.indices) {
-                        val title = view?.title?.takeIf { it.isNotBlank() } ?: url
-                        tabs[activeTabIndex] = tabs[activeTabIndex].copy(url = url, title = title)
-                        addressInput = url
-                        if (!activeTab.isIncognito) {
-                          onRecordVisit(title, url)
-                        }
-                      }
-                    }
-
-                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                      if (url != null && !url.startsWith("http://") && !url.startsWith("https://")) {
-                        try {
-                          ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        } catch (_: Exception) {
-                        }
-                        return true
-                      }
-                      return false
-                    }
-                  }
-                loadUrl(activeTab.url)
-                webViewRef = this
+        // Separated Automation Mode with clean mode toggle header
+        TopAppBar(
+          colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+          title = { Text("Chrome Automation", fontWeight = FontWeight.Bold) },
+          actions = {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.padding(end = 12.dp)) {
+              SegmentedButton(
+                selected = false,
+                onClick = { chromeMode = 0 },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                modifier = Modifier.testTag("chrome_mode_browser"),
+              ) {
+                Text("Browser", maxLines = 1)
               }
-            },
-            update = { wv ->
-              webViewRef = wv
-              if (wv.url != null && wv.url != activeTab.url && !isPageLoading && activeTab.url != CHROME_HOME_URL) {
-                wv.loadUrl(activeTab.url)
-              }
-            },
-            modifier = Modifier.fillMaxSize().testTag("chrome_webview"),
-          )
-        }
-      }
-
-      // Bottom Browser Controls above FloatingGlassBottomBar
-      HorizontalDivider()
-      Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 84.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-          horizontalArrangement = Arrangement.SpaceEvenly,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-          }
-          IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Forward")
-          }
-          IconButton(onClick = { navigateActiveTab(CHROME_HOME_URL) }, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) {
-            Icon(Icons.Default.Home, contentDescription = "Home")
-          }
-          IconButton(
-            onClick = {
-              if (isHomePage) navigateActiveTab(CHROME_HOME_URL)
-              else if (isPageLoading) webViewRef?.stopLoading()
-              else webViewRef?.reload()
-            },
-            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-          ) {
-            Icon(if (isPageLoading) Icons.Default.Close else Icons.Default.Refresh, contentDescription = "Reload")
-          }
-          IconButton(
-            onClick = {
-              if (!isHomePage) {
-                if (isBookmarked) {
-                  onRemoveBookmark(activeTab.url)
-                } else {
-                  onAddBookmark(activeTab.title.ifBlank { activeTab.url }, activeTab.url)
-                }
-              }
-            },
-            enabled = !isHomePage,
-            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-          ) {
-            Icon(
-              if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-              contentDescription = "Toggle bookmark",
-              tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      }
-    } else {
-      // =====================================================================
-      // CONTROLLED BROWSER AUTOMATION & RELAY MODE
-      // =====================================================================
-      when (dashboardState) {
-        is UiState.Loading -> {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-          }
-        }
-        is UiState.Error -> {
-          Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
-            ErrorStateCard(message = dashboardState.message)
-          }
-        }
-        is UiState.Success -> {
-          val data = dashboardState.data
-          val chromeRelays =
-            remember(data.customIntegrations) {
-              data.customIntegrations.filter {
-                it.name.contains("chrome", ignoreCase = true) ||
-                  it.connectorType.contains("browser", ignoreCase = true) ||
-                  it.connectorType.contains("webhook", ignoreCase = true)
+              SegmentedButton(
+                selected = true,
+                onClick = { chromeMode = 1 },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                modifier = Modifier.testTag("chrome_mode_automation"),
+              ) {
+                Text("Automation", maxLines = 1)
               }
             }
-
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-              modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
-              contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 136.dp),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              // Structured Browser Task Planner & Pause/Stop Guardrails
-              item {
-                LwflowGlassCard(highlightBorder = browserTaskPlan != null, modifier = Modifier.fillMaxWidth()) {
-                  Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                      Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                      Text("Browser Task Planner", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedTextField(
-                      value = taskGoalInput,
-                      onValueChange = { taskGoalInput = it },
-                      label = { Text("Describe browser task (e.g. Extract pricing table & capture snapshot)") },
-                      minLines = 2,
-                      maxLines = 4,
-                      modifier = Modifier.fillMaxWidth().testTag("browser_task_goal_input"),
-                    )
-                    PrimaryGradientButton(
-                      onClick = { onGenerateTaskPlan(taskGoalInput, targetUrl) },
-                      enabled = taskGoalInput.isNotBlank(),
-                      modifier = Modifier.fillMaxWidth().testTag("browser_plan_button"),
-                    ) {
-                      Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                      Spacer(Modifier.width(6.dp))
-                      Text("Build Supervised Browser Plan", fontWeight = FontWeight.Bold)
-                    }
-
-                    browserTaskPlan?.let { plan ->
-                      HorizontalDivider()
-                      Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                      ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                          Text("Plan: ${plan.goal}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                          Text("Target: ${plan.targetUrl}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                          OutlinedButton(
-                            onClick = onTogglePauseTaskPlan,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                          ) {
-                            Icon(if (plan.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (plan.isPaused) "Resume" else "Pause")
-                          }
-                          OutlinedButton(
-                            onClick = onStopTaskPlan,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                          ) {
-                            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Stop")
-                          }
-                        }
-                      }
-
-                      plan.steps.forEach { step ->
-                        val isDone = step.status == "completed"
-                        Surface(
-                          shape = RoundedCornerShape(12.dp),
-                          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                          modifier = Modifier.fillMaxWidth(),
-                        ) {
-                          Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                          ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                              Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(step.action, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                                if (step.requiresConfirmation) {
-                                  StatusPill(label = "Confirm Required", tone = PillTone.WARNING)
-                                }
-                              }
-                              Text(step.targetDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (isDone) {
-                              Icon(Icons.Default.CheckCircle, contentDescription = "Completed", tint = MaterialTheme.colorScheme.secondary)
-                            } else {
-                              Button(
-                                onClick = {
-                                  if (step.requiresConfirmation) {
-                                    pendingGuardrailStep = step
-                                  } else {
-                                    onMarkTaskStepDone(step.id)
-                                  }
-                                },
-                                enabled = !plan.isPaused,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                              ) { Text("Run") }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-
-              // Controlled on-device DOM inspector & visual snapshot
-              item {
-                LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-                  Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                      Icon(Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                      Spacer(Modifier.width(8.dp))
-                      Column(modifier = Modifier.weight(1f)) {
-                        Text("Active Browser Session Inspector", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text("Current tab: ${activeTab.title} (${activeTab.url})", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                      }
-                    }
-
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                      Button(
-                        onClick = {
-                          val wv = webViewRef
-                          if (wv != null && !isHomePage) {
-                            wv.evaluateJavascript(
-                              """
-                              (function(){
-                                return JSON.stringify({
-                                  title: document.title || '',
-                                  url: window.location.href || '',
-                                  linksCount: document.querySelectorAll('a').length,
-                                  headingsCount: document.querySelectorAll('h1,h2,h3').length,
-                                  formsCount: document.querySelectorAll('form').length,
-                                  textPreview: (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 400)
-                                });
-                              })();
-                              """.trimIndent()
-                            ) { raw ->
-                              extractedDomJson = raw ?: "{\"status\":\"no_dom_response\"}"
-                            }
-                          } else {
-                            extractedDomJson =
-                              JSONObject()
-                                .put("status", "no_webpage_loaded")
-                                .put("note", "Open a URL in Browser mode first, then inspect its DOM.")
-                                .toString(2)
-                          }
-                        },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("chrome_extract_dom_button"),
-                      ) {
-                        Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Inspect DOM")
-                      }
-
-                      OutlinedButton(
-                        onClick = {
-                          val wv = webViewRef
-                          if (wv != null && wv.width > 0 && wv.height > 0 && !isHomePage) {
-                            val bmp = Bitmap.createBitmap(wv.width.coerceAtMost(1080), wv.height.coerceAtMost(1440), Bitmap.Config.ARGB_8888)
-                            val canvas = Canvas(bmp)
-                            wv.draw(canvas)
-                            capturedBitmap = bmp
-                          }
-                        },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("chrome_capture_snapshot_button"),
-                      ) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Capture Snapshot")
-                      }
-                    }
-
-                    extractedDomJson?.let { dom ->
-                      JsonCodeBlock(title = "EXTRACTED DOM METADATA", code = dom, onCopied = onCopied)
-                    }
-
-                    capturedBitmap?.let { bmp ->
-                      Card(border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                        Image(
-                          bitmap = bmp.asImageBitmap(),
-                          contentDescription = "Captured WebView snapshot",
-                          contentScale = ContentScale.Crop,
-                          modifier = Modifier.fillMaxWidth().height(180.dp),
-                        )
-                      }
-                    }
-                  }
-                }
-              }
-
-              // Chrome HTTPS Relay Bridge configuration
-              item {
-                LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-                  Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Configure Chrome Relay Endpoint", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(
-                      value = relayName,
-                      onValueChange = { relayName = it },
-                      label = { Text("Relay Name") },
-                      singleLine = true,
-                      modifier = Modifier.fillMaxWidth().testTag("chrome_relay_name_input"),
-                    )
-                    OutlinedTextField(
-                      value = relayUrl,
-                      onValueChange = { relayUrl = it },
-                      label = { Text("HTTPS Relay Webhook URL") },
-                      singleLine = true,
-                      modifier = Modifier.fillMaxWidth().testTag("chrome_relay_url_input"),
-                    )
-                    OutlinedTextField(
-                      value = targetUrl,
-                      onValueChange = { targetUrl = it },
-                      label = { Text("Target Browser Tab URL") },
-                      singleLine = true,
-                      modifier = Modifier.fillMaxWidth().testTag("chrome_target_url_input"),
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                      items(listOf("extract_dom", "capture_screenshot", "fill_form", "run_macro")) { action ->
-                        FilterChip(
-                          selected = selectedAction == action,
-                          onClick = { selectedAction = action },
-                          label = { Text(action) },
-                        )
-                      }
-                    }
-                    OutlinedTextField(
-                      value = bearerToken,
-                      onValueChange = { bearerToken = it },
-                      label = { Text("Optional Relay Bearer Token (Keystore encrypted)") },
-                      visualTransformation = PasswordVisualTransformation(),
-                      singleLine = true,
-                      modifier = Modifier.fillMaxWidth(),
-                    )
-                    JsonCodeBlock(
-                      title = "CHROME RELAY COMMAND PAYLOAD",
-                      code = relayPayload,
-                      onCopied = onCopied,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                      OutlinedButton(
-                        onClick = { showRelayConfirmDialog = true },
-                        enabled = !httpTestState.isRunning && relayUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("chrome_test_relay_button"),
-                      ) {
-                        if (httpTestState.isRunning) {
-                          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                          Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text("Run Relay")
-                      }
-                      Button(
-                        onClick = {
-                          onSaveRelayConnector(
-                            data.activeWorkspace.workspaceId,
-                            relayName,
-                            "Chrome browser relay action: $selectedAction",
-                            "browser_relay",
-                            relayUrl,
-                            "POST",
-                            if (bearerToken.isNotBlank()) "bearer" else "none",
-                            "Content-Type: application/json",
-                            relayPayload,
-                            false,
-                            bearerToken,
-                          ) { bearerToken = "" }
-                        },
-                        enabled = !isSavingRelay && relayName.isNotBlank() && relayUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("chrome_save_relay_button"),
-                      ) {
-                        if (isSavingRelay) {
-                          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                        } else {
-                          Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isSavingRelay) "Saving..." else "Save Relay")
-                      }
-                    }
-                  }
-                }
-              }
-
-              httpTestState.preview?.let { preview ->
-                item {
-                  LwflowGlassCard(highlightBorder = preview.succeeded, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                      Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                      ) {
-                        Text("Last Chrome Relay Test", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        StatusPill(
-                          label = if (preview.succeeded) "HTTP ${preview.statusCode} • ${preview.durationMs}ms" else "Failed",
-                          tone = if (preview.succeeded) PillTone.SUCCESS else PillTone.ERROR,
-                        )
-                      }
-                      JsonCodeBlock(
-                        title = "RELAY RESPONSE",
-                        code = preview.responseBody.ifBlank { preview.errorMessage.orEmpty() },
-                        onCopied = onCopied,
-                      )
-                    }
-                  }
-                }
-              }
-
-              item {
-                Text(
-                  text = "Saved Browser & Webhook Relays (${chromeRelays.size})",
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.SemiBold,
-                )
-              }
-
-              if (chromeRelays.isEmpty()) {
-                item {
-                  EmptyStateCard(
-                    icon = Icons.Default.Webhook,
-                    title = "No Chrome relays saved yet",
-                    message = "Save a Chrome extension or headless browser webhook above to reuse it across workflows.",
-                  )
-                }
-              } else {
-                items(chromeRelays, key = { it.customId }) { item ->
-                  LwflowGlassCard(
-                    onClick = {
-                      relayName = item.name
-                      relayUrl = item.baseUrl
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                  ) {
-                    Row(
-                      modifier = Modifier.fillMaxWidth().padding(14.dp),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                          Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                          StatusPill(label = item.httpMethod, tone = PillTone.PRIMARY)
-                        }
-                        Text(item.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        if (item.description.isNotBlank()) {
-                          Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                      }
-                      IconButton(onClick = { onDeleteRelayConnector(item.customId) }) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete relay")
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
+          },
+        )
+        ChromeAutomationModeContent(
+          dashboardState = dashboardState,
+          httpTestState = httpTestState,
+          activeTab = activeTab,
+          webViewRef = webViewRef,
+          browserTaskPlan = browserTaskPlan,
+          isSavingRelay = isSavingRelay,
+          onGenerateTaskPlan = onGenerateTaskPlan,
+          onTogglePauseTaskPlan = onTogglePauseTaskPlan,
+          onStopTaskPlan = onStopTaskPlan,
+          onMarkTaskStepDone = onMarkTaskStepDone,
+          onRunHttpTest = onRunHttpTest,
+          onSaveRelayConnector = onSaveRelayConnector,
+          onDeleteRelayConnector = onDeleteRelayConnector,
+          onCopied = onCopied,
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
       }
     }
   }
 
-  // Guardrail Confirmation for Mutating Browser Task Step
-  pendingGuardrailStep?.let { step ->
-    AlertDialog(
-      onDismissRequest = { pendingGuardrailStep = null },
-      title = {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-          Text("Approve Browser Step?")
+  // Shortcut Add / Edit / Remove Dialog
+  if (showShortcutEditor) {
+    ChromeShortcutEditorDialog(
+      existingShortcut = shortcutBeingEdited,
+      onDismiss = {
+        showShortcutEditor = false
+        shortcutBeingEdited = null
+      },
+      onSave = { title, url ->
+        val existing = shortcutBeingEdited
+        if (existing == null) {
+          onAddShortcut(title, url)
+        } else {
+          onUpdateShortcut(existing.id, title, url)
         }
+        showShortcutEditor = false
+        shortcutBeingEdited = null
       },
-      text = {
-        Text("Step '${step.action}' involves a mutating or form action (${step.targetDescription}). Confirm you want to proceed.")
+      onDelete = { existing ->
+        onRemoveShortcut(existing.id)
+        showShortcutEditor = false
+        shortcutBeingEdited = null
       },
-      confirmButton = {
-        Button(
-          onClick = {
-            onMarkTaskStepDone(step.id)
-            pendingGuardrailStep = null
-          }
-        ) { Text("Approve Step") }
-      },
-      dismissButton = {
-        TextButton(onClick = { pendingGuardrailStep = null }) { Text("Cancel") }
-      },
+    )
+  }
+
+  // Discover Feed Settings Dialog
+  if (showDiscoverSettingsDialog) {
+    ChromeDiscoverSettingsDialog(
+      selectedTopics = discoverTopics,
+      onToggleTopic = onToggleDiscoverTopic,
+      onResetShortcuts = onResetShortcuts,
+      onRefreshFeed = onRefreshDiscover,
+      onDismiss = { showDiscoverSettingsDialog = false },
     )
   }
 
@@ -1162,7 +789,11 @@ fun ChromeAutomationScreen(
       title = { Text("Browser Site Settings") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
             Text("Enable Cookies (Non-Incognito)")
             Switch(
               checked = cookiesEnabled,
@@ -1195,19 +826,23 @@ fun ChromeAutomationScreen(
   if (showTabsDialog) {
     AlertDialog(
       onDismissRequest = { showTabsDialog = false },
-      title = { Text("Browser Tabs (${tabs.size})") },
+      title = { Text("Browser Tabs (${browserTabs.size})") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          tabs.forEachIndexed { idx, tab ->
+        Column(
+          modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          browserTabs.forEachIndexed { idx, tab ->
+            val selected = idx == safeIndex
             Surface(
               onClick = {
-                activeTabIndex = idx
+                onSelectTab(idx)
                 showTabsDialog = false
               },
               color =
-                if (idx == activeTabIndex) MaterialTheme.colorScheme.primaryContainer
+                if (selected) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.surfaceVariant,
-              shape = RoundedCornerShape(10.dp),
+              shape = RoundedCornerShape(12.dp),
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth().padding(10.dp),
@@ -1216,20 +851,22 @@ fun ChromeAutomationScreen(
                 Icon(
                   if (tab.isIncognito) Icons.Default.PrivacyTip else Icons.Default.Tab,
                   contentDescription = null,
+                  tint = if (tab.isIncognito && isDark) NeonVioletBright else MaterialTheme.colorScheme.primary,
                   modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                   Text(tab.title.ifBlank { tab.url }, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                  Text(tab.url, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(
+                    text = if (tab.url == CHROME_HOME_URL) "New Tab Homepage" else tab.url,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
                 }
-                if (tabs.size > 1) {
-                  IconButton(
-                    onClick = {
-                      tabs.removeAt(idx)
-                      if (activeTabIndex >= tabs.size) activeTabIndex = (tabs.size - 1).coerceAtLeast(0)
-                    }
-                  ) {
+                if (browserTabs.size > 1) {
+                  IconButton(onClick = { onCloseTab(idx) }) {
                     Icon(Icons.Default.Close, contentDescription = "Close tab", modifier = Modifier.size(16.dp))
                   }
                 }
@@ -1241,14 +878,21 @@ fun ChromeAutomationScreen(
       confirmButton = {
         Button(
           onClick = {
-            tabs.add(BrowserTabState())
-            activeTabIndex = tabs.lastIndex
+            onAddTab(false)
             showTabsDialog = false
           }
         ) { Text("New Tab") }
       },
       dismissButton = {
-        TextButton(onClick = { showTabsDialog = false }) { Text("Close") }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          TextButton(
+            onClick = {
+              onAddTab(true)
+              showTabsDialog = false
+            }
+          ) { Text("Incognito") }
+          TextButton(onClick = { showTabsDialog = false }) { Text("Close") }
+        }
       },
     )
   }
@@ -1259,22 +903,35 @@ fun ChromeAutomationScreen(
       onDismissRequest = { showBookmarksDialog = false },
       title = { Text("Bookmarks (${bookmarks.size})") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          bookmarks.forEach { bm ->
-            Surface(
-              onClick = {
-                navigateActiveTab(bm.url)
-                showBookmarksDialog = false
-              },
-              color = MaterialTheme.colorScheme.surfaceVariant,
-              shape = RoundedCornerShape(8.dp),
-            ) {
-              Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(bm.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                  Text(bm.url, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (bookmarks.isEmpty()) {
+          Text("No bookmarks saved yet.")
+        } else {
+          Column(
+            modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            bookmarks.forEach { bm ->
+              Surface(
+                onClick = {
+                  navigateActiveTab(bm.url)
+                  showBookmarksDialog = false
+                },
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                  Spacer(Modifier.width(8.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(bm.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(bm.url, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                  IconButton(onClick = { onRemoveBookmark(bm.url) }) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete bookmark", modifier = Modifier.size(18.dp))
+                  }
                 }
               }
             }
@@ -1294,19 +951,26 @@ fun ChromeAutomationScreen(
         if (history.isEmpty()) {
           Text("No pages visited yet.")
         } else {
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            history.take(15).forEach { entry ->
+          Column(
+            modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            history.take(20).forEach { entry ->
               Surface(
                 onClick = {
                   navigateActiveTab(entry.url)
                   showHistoryDialog = false
                 },
                 color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
               ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
-                  Text(entry.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                  Text(entry.url, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                  Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                  Spacer(Modifier.width(8.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(entry.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(entry.url, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
                 }
               }
             }
@@ -1315,33 +979,6 @@ fun ChromeAutomationScreen(
       },
       confirmButton = { TextButton(onClick = onClearBrowsingData) { Text("Clear History") } },
       dismissButton = { TextButton(onClick = { showHistoryDialog = false }) { Text("Close") } },
-    )
-  }
-
-  // Confirmation dialog before dispatching remote relay command
-  if (showRelayConfirmDialog) {
-    AlertDialog(
-      onDismissRequest = { showRelayConfirmDialog = false },
-      title = { Text("Dispatch Browser Relay Action?") },
-      text = { Text("Send '$selectedAction' command for '${targetUrl.trim()}' to HTTPS endpoint '${relayUrl.trim()}'?") },
-      confirmButton = {
-        Button(
-          onClick = {
-            showRelayConfirmDialog = false
-            onRunHttpTest(
-              relayUrl,
-              "POST",
-              "Content-Type: application/json",
-              relayPayload,
-              if (bearerToken.isNotBlank()) "bearer" else "none",
-              bearerToken,
-            )
-          }
-        ) { Text("Confirm & Send") }
-      },
-      dismissButton = {
-        TextButton(onClick = { showRelayConfirmDialog = false }) { Text("Cancel") }
-      },
     )
   }
 }

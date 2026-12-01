@@ -26,6 +26,7 @@ data class PersistedSessionMetadata(
 )
 
 enum class AppFontChoice(val id: String, val label: String) {
+  TIMES_NEW_ROMAN("times_new_roman", "Times New Roman"),
   INTER("inter", "Inter"),
   PLUS_JAKARTA_SANS("plus_jakarta_sans", "Plus Jakarta Sans"),
   SPACE_GROTESK("space_grotesk", "Space Grotesk"),
@@ -34,7 +35,7 @@ enum class AppFontChoice(val id: String, val label: String) {
 
   companion object {
     fun fromId(raw: String?): AppFontChoice =
-      entries.firstOrNull { it.id == raw } ?: INTER
+      entries.firstOrNull { it.id == raw } ?: TIMES_NEW_ROMAN
   }
 }
 
@@ -61,6 +62,8 @@ class UserPreferencesDataStore(private val context: Context) {
   private val aiUsageJsonKey = stringPreferencesKey("ai_usage_metrics_json")
   private val chromeBookmarksJsonKey = stringPreferencesKey("chrome_bookmarks_json")
   private val chromeHistoryJsonKey = stringPreferencesKey("chrome_history_json")
+  private val chromeShortcutsJsonKey = stringPreferencesKey("chrome_shortcuts_json")
+  private val chromeDiscoverTopicsKey = stringSetPreferencesKey("chrome_discover_topics")
   private val approvalRulesJsonKey = stringPreferencesKey("approval_rules_json")
 
   private val sessionUidKey = stringPreferencesKey("session_uid")
@@ -111,7 +114,7 @@ class UserPreferencesDataStore(private val context: Context) {
     context.lwflowDataStore.data.map { prefs -> prefs[aiDefaultModelKey] ?: "gemini-3.8-flash" }
 
   val aiFallbackModelId: Flow<String> =
-    context.lwflowDataStore.data.map { prefs -> prefs[aiFallbackModelKey] ?: "gemini-2.5-flash" }
+    context.lwflowDataStore.data.map { prefs -> prefs[aiFallbackModelKey] ?: "gemini-3.5-flash-lite" }
 
   val aiStreamingEnabled: Flow<Boolean> =
     context.lwflowDataStore.data.map { prefs -> prefs[aiStreamingKey] ?: true }
@@ -133,6 +136,14 @@ class UserPreferencesDataStore(private val context: Context) {
 
   val chromeHistoryRaw: Flow<String> =
     context.lwflowDataStore.data.map { prefs -> prefs[chromeHistoryJsonKey] ?: "[]" }
+
+  val chromeShortcutsRaw: Flow<String> =
+    context.lwflowDataStore.data.map { prefs -> prefs[chromeShortcutsJsonKey] ?: "[]" }
+
+  val chromeDiscoverTopics: Flow<Set<String>> =
+    context.lwflowDataStore.data.map { prefs ->
+      prefs[chromeDiscoverTopicsKey] ?: setOf("Technology", "AI", "Android & Dev")
+    }
 
   val approvalRulesRaw: Flow<String> =
     context.lwflowDataStore.data.map { prefs -> prefs[approvalRulesJsonKey] ?: "{}" }
@@ -157,7 +168,7 @@ class UserPreferencesDataStore(private val context: Context) {
     context.lwflowDataStore.edit { prefs ->
       prefs[themeKey] = ThemePreference.DARK.name
       prefs[themePresetKey] = "signature_lwflow"
-      prefs[fontChoiceKey] = AppFontChoice.INTER.id
+      prefs[fontChoiceKey] = AppFontChoice.TIMES_NEW_ROMAN.id
       prefs[cornerRadiusKey] = 16
     }
   }
@@ -202,6 +213,13 @@ class UserPreferencesDataStore(private val context: Context) {
     }
   }
 
+  suspend fun setAiDefaultModelId(modelId: String) {
+    val clean = modelId.trim()
+    if (clean.isNotEmpty()) {
+      context.lwflowDataStore.edit { prefs -> prefs[aiDefaultModelKey] = clean }
+    }
+  }
+
   suspend fun saveAiProvidersRaw(json: String) {
     context.lwflowDataStore.edit { prefs -> prefs[aiProvidersJsonKey] = json }
   }
@@ -216,6 +234,14 @@ class UserPreferencesDataStore(private val context: Context) {
 
   suspend fun saveChromeHistoryRaw(json: String) {
     context.lwflowDataStore.edit { prefs -> prefs[chromeHistoryJsonKey] = json }
+  }
+
+  suspend fun saveChromeShortcutsRaw(json: String) {
+    context.lwflowDataStore.edit { prefs -> prefs[chromeShortcutsJsonKey] = json }
+  }
+
+  suspend fun saveChromeDiscoverTopics(topics: Set<String>) {
+    context.lwflowDataStore.edit { prefs -> prefs[chromeDiscoverTopicsKey] = topics }
   }
 
   suspend fun saveApprovalRulesRaw(json: String) {

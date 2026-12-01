@@ -233,6 +233,13 @@ fun attemptAutoSignIn(
   }
 }
 
+private tailrec fun Context.unwrapActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.unwrapActivity()
+    else -> null
+  }
+
 fun onGoogleSignInClicked(
   context: Context,
   credentialManager: CredentialManager?,
@@ -255,8 +262,8 @@ fun onGoogleSignInClicked(
     onAuthError("Google Sign-In configuration missing or uses placeholder values.")
     return
   }
-  val activity = context as? Activity
-  if (activity == null) {
+  val activity = context.unwrapActivity()
+  if (activity == null || activity.isFinishing || activity.isDestroyed) {
     onAuthError("Unable to launch Google Sign-In from non-activity context")
     return
   }
@@ -267,17 +274,24 @@ fun onGoogleSignInClicked(
       val cred = credentialManager.getCredential(activity, request).credential
       if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
         val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+        if (token.isBlank()) {
+          onAuthError("Google returned an empty identity token.")
+          return@launch
+        }
         auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
         onAuthSuccess()
       } else {
         onAuthError("Unexpected credential type received from Credential Manager")
       }
-    } catch (e: GetCredentialCancellationException) {
-      Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+    } catch (_: GetCredentialCancellationException) {
+      Log.w(TAG, "Google Sign-In flow cancelled or dismissed")
       onAuthCancelled()
+    } catch (_: androidx.credentials.exceptions.NoCredentialException) {
+      Log.w(TAG, "No Google credential available on device")
+      onAuthError("No Google account is available on this device.")
     } catch (e: Exception) {
-      Log.e(TAG, "Google Sign-In failed", e)
-      onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+      Log.e(TAG, "Google Sign-In failed: ${e.javaClass.simpleName}")
+      onAuthError("Sign in failed. Please try again.")
     }
   }
 }

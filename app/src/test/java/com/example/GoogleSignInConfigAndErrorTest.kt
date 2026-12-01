@@ -1,9 +1,17 @@
 package com.example
 
 import android.app.Activity
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialCustomException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
+import com.example.auth.data.GoogleSignInManager
 import com.example.auth.domain.model.AuthSession
 import com.example.auth.domain.model.AuthUiState
 import com.example.auth.domain.model.AuthUser
+import com.example.auth.domain.model.GoogleCredentialResult
 import com.example.auth.domain.repository.AuthRepository
 import com.example.auth.domain.usecase.AuthUseCases
 import com.example.auth.presentation.AuthViewModel
@@ -70,6 +78,76 @@ class GoogleSignInConfigAndErrorTest {
     assertTrue("FirebaseApp should initialize safely", initializeFirebaseSafely(context))
     assertNotNull("FirebaseAuth should be available", safeFirebaseAuth(context))
     assertNull("diagnoseFirebaseSetup should return null when valid", diagnoseFirebaseSetup(context))
+    assertTrue(GoogleSignInManager(context).hasValidOAuthClientConfig())
+  }
+
+  @Test
+  fun googleCredentialSuccess_redactsIdTokenInToString() {
+    val secretJwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature"
+    val result =
+      GoogleCredentialResult.Success(
+        idToken = secretJwt,
+        email = "user@example.com",
+        displayName = "Test User",
+      )
+
+    val formatted = result.toString()
+    assertFalse(formatted.contains("eyJhbGciOi"))
+    assertFalse(formatted.contains(secretJwt))
+    assertTrue(formatted.contains("[REDACTED]"))
+    assertTrue(formatted.contains("user@example.com"))
+  }
+
+  @Test
+  fun credentialExceptions_areMappedToCancellationNoAccountNetworkAndFailure() {
+    assertEquals(
+      GoogleCredentialResult.Cancelled,
+      GoogleSignInManager.classifyCredentialException(GetCredentialCancellationException("User cancelled")),
+    )
+
+    val shaFailure =
+      GoogleSignInManager.classifyCredentialException(
+        GetCredentialCancellationException("Caller not whitelisted: 10: developer error SHA-1 mismatch")
+      )
+    assertTrue(shaFailure is GoogleCredentialResult.Failure)
+
+    assertEquals(
+      GoogleCredentialResult.NoGoogleAccount,
+      GoogleSignInManager.classifyCredentialException(NoCredentialException("No credentials available")),
+    )
+
+    val noCredNetwork =
+      GoogleSignInManager.classifyCredentialException(NoCredentialException("Network timeout calling provider"))
+    assertTrue(noCredNetwork is GoogleCredentialResult.NetworkError)
+
+    val interrupted =
+      GoogleSignInManager.classifyCredentialException(GetCredentialInterruptedException("Interrupted"))
+    assertTrue(interrupted is GoogleCredentialResult.Failure)
+
+    val providerConfig =
+      GoogleSignInManager.classifyCredentialException(
+        GetCredentialProviderConfigurationException("Provider missing")
+      )
+    assertTrue(providerConfig is GoogleCredentialResult.Failure)
+
+    val unsupported =
+      GoogleSignInManager.classifyCredentialException(GetCredentialUnsupportedException("Unsupported"))
+    assertTrue(unsupported is GoogleCredentialResult.Failure)
+
+    val customNetwork =
+      GoogleSignInManager.classifyCredentialException(
+        GetCredentialCustomException("androidx.credentials.TYPE_CUSTOM", "Network unreachable")
+      )
+    assertTrue(customNetwork is GoogleCredentialResult.NetworkError)
+  }
+
+  @Test
+  fun interactiveSignIn_withoutActivity_failsSafelyWithoutLaunchingBrowser() = runTest {
+    val context = RuntimeEnvironment.getApplication()
+    val manager = GoogleSignInManager(context)
+
+    val result = manager.launchInteractiveSignIn(activity = null)
+    assertTrue(result is GoogleCredentialResult.Failure)
   }
 
   @Test

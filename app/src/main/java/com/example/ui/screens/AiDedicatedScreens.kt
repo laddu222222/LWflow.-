@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Mic
@@ -110,7 +111,11 @@ import com.example.ui.components.MetricTile
 import com.example.ui.components.PillTone
 import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPill
+import com.example.ui.components.isDarkSurfaceTheme
 import com.example.ui.components.pillTone
+import com.example.ui.theme.GlassBorderSubtle
+import com.example.ui.theme.GlassPanelTranslucentDark
+import com.example.ui.theme.NeonCyan
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -123,6 +128,9 @@ fun AiChatScreen(
   onClearChat: () -> Unit,
   onOpenModels: () -> Unit = {},
   onOpenWorkflows: () -> Unit = {},
+  providers: List<AiProviderConnection> = emptyList(),
+  onSelectModel: ((String) -> Unit)? = null,
+  onRetryMessage: ((AiConversationMessage) -> Unit)? = null,
   isPrimaryTab: Boolean = false,
   onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
@@ -133,9 +141,24 @@ fun AiChatScreen(
   val context = LocalContext.current
   var input by remember { mutableStateOf("") }
   var showAttachMenu by remember { mutableStateOf(false) }
+  var showModelMenu by remember { mutableStateOf(false) }
   var attachedNames by remember { mutableStateOf<List<String>>(emptyList()) }
   var composerNotice by remember { mutableStateOf<String?>(null) }
   val listState = rememberLazyListState()
+
+  val selectableModels =
+    remember(providers, defaultModelId) {
+      val geminiDefaults = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
+      val configuredExternal =
+        providers
+          .filter { it.providerId != "gemini" && (it.verified || it.hasKey) }
+          .flatMap { listOf(it.selectedModel) + it.availableModels }
+          .map { it.trim() }
+          .filter { it.isNotBlank() }
+      (listOf(defaultModelId.trim()) + geminiDefaults + configuredExternal)
+        .filter { it.isNotBlank() }
+        .distinct()
+    }
 
   val docPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -170,9 +193,11 @@ fun AiChatScreen(
       }
     }
 
-  LaunchedEffect(messages.size, isSending) {
-    if (messages.isNotEmpty()) {
-      listState.animateScrollToItem(messages.size - 1)
+  val showThinkingRow = isSending && messages.none { it.isStreaming }
+  val totalScrollItems = messages.size + if (showThinkingRow) 1 else 0
+  LaunchedEffect(totalScrollItems, messages.lastOrNull()?.text?.length) {
+    if (totalScrollItems > 0) {
+      listState.animateScrollToItem(totalScrollItems - 1)
     }
   }
 
@@ -199,6 +224,7 @@ fun AiChatScreen(
     },
   ) { innerPadding ->
     val imeVisible = WindowInsets.isImeVisible
+    val isDark = isDarkSurfaceTheme()
     Column(
       modifier =
         Modifier.fillMaxSize()
@@ -206,10 +232,46 @@ fun AiChatScreen(
           .consumeWindowInsets(innerPadding)
           .imePadding(),
     ) {
+      Surface(
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("ai_chat_welcome_banner"),
+        shape = RoundedCornerShape(16.dp),
+        color =
+          if (isDark) GlassPanelTranslucentDark
+          else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        border =
+          BorderStroke(
+            1.dp,
+            if (isDark) GlassBorderSubtle else MaterialTheme.colorScheme.outlineVariant,
+          ),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = Icons.Default.AutoAwesome,
+            contentDescription = null,
+            tint = if (isDark) NeonCyan else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = "Started a fresh AI Chat thread. Ask about workflow logic, nodes, or debugging.",
+            style = MaterialTheme.typography.bodySmall,
+            color =
+              if (isDark) MaterialTheme.colorScheme.onSurface
+              else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
       LazyColumn(
         state = listState,
         modifier = Modifier.weight(1f).fillMaxWidth(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         items(messages, key = { it.id }) { msg ->
@@ -225,171 +287,337 @@ fun AiChatScreen(
                     when {
                       msg.isError -> MaterialTheme.colorScheme.errorContainer
                       msg.isUser -> MaterialTheme.colorScheme.primary
+                      isDark -> GlassPanelTranslucentDark
                       else -> MaterialTheme.colorScheme.surfaceVariant
                     }
                 ),
+              border =
+                when {
+                  msg.isError -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
+                  !msg.isUser && isDark -> BorderStroke(1.dp, GlassBorderSubtle)
+                  else -> null
+                },
               modifier = Modifier.widthIn(max = 520.dp),
             ) {
               Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                  text = msg.text,
-                  style = MaterialTheme.typography.bodyMedium,
-                  color =
-                    when {
-                      msg.isError -> MaterialTheme.colorScheme.onErrorContainer
-                      msg.isUser -> MaterialTheme.colorScheme.onPrimary
-                      else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                if (!msg.isUser && !msg.isError && msg.text.contains("workflow", ignoreCase = true)) {
-                  TextButton(
-                    onClick = onOpenWorkflows,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                if (msg.isError) {
+                  Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
                   ) {
-                    Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open Workflows")
+                    Icon(
+                      imageVector = Icons.Default.ErrorOutline,
+                      contentDescription = "Error",
+                      tint = MaterialTheme.colorScheme.error,
+                      modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                      text = msg.text,
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onErrorContainer,
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                  if (onRetryMessage != null && !msg.failedPrompt.isNullOrBlank()) {
+                    OutlinedButton(
+                      onClick = { onRetryMessage(msg) },
+                      enabled = !isSending,
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                      colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_chat_retry_button"),
+                    ) {
+                      Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Retry")
+                    }
+                  }
+                } else {
+                  Text(
+                    text = msg.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color =
+                      when {
+                        msg.isUser -> MaterialTheme.colorScheme.onPrimary
+                        isDark -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                      },
+                  )
+                  if (msg.isStreaming) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                      Text(
+                        text = "Generating ($defaultModelId)...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                  } else if (
+                    !msg.isUser &&
+                      msg.text.contains("workflow", ignoreCase = true) &&
+                      (msg.text.contains("node", ignoreCase = true) ||
+                        msg.text.contains("trigger", ignoreCase = true) ||
+                        msg.text.contains("lwflow", ignoreCase = true))
+                  ) {
+                    TextButton(
+                      onClick = onOpenWorkflows,
+                      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                      Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Open Workflows")
+                    }
                   }
                 }
               }
             }
           }
         }
-        if (isSending) {
-          item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-              Text("Thinking ($defaultModelId)...", style = MaterialTheme.typography.bodySmall)
+        if (showThinkingRow) {
+          item(key = "ai_chat_thinking_row") {
+            Surface(
+              shape = RoundedCornerShape(16.dp),
+              color = if (isDark) GlassPanelTranslucentDark else MaterialTheme.colorScheme.surfaceVariant,
+              border =
+                BorderStroke(
+                  1.dp,
+                  if (isDark) GlassBorderSubtle else MaterialTheme.colorScheme.outlineVariant,
+                ),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text(
+                  text = "Thinking ($defaultModelId)...",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
             }
           }
         }
       }
 
-      Column(
+      val composerSurface =
+        if (isDark) GlassPanelTranslucentDark
+        else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+      val composerBorder =
+        if (isDark) MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+        else MaterialTheme.colorScheme.outlineVariant
+
+      Surface(
         modifier =
           Modifier.fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = if (isPrimaryTab && !imeVisible) 92.dp else 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(
+              start = 12.dp,
+              end = 12.dp,
+              top = 4.dp,
+              bottom = if (isPrimaryTab && !imeVisible) 84.dp else 8.dp,
+            ),
+        shape = RoundedCornerShape(22.dp),
+        color = composerSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, composerBorder),
+        tonalElevation = 4.dp,
       ) {
-        if (!composerNotice.isNullOrBlank()) {
-          Text(
-            text = composerNotice.orEmpty(),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.error,
-          )
-        }
-        if (attachedNames.isNotEmpty()) {
-          LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(attachedNames, key = { it }) { fileName ->
-              InputChip(
-                selected = true,
-                onClick = { attachedNames = attachedNames - fileName },
-                label = { Text(fileName, maxLines = 1) },
-                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove $fileName", modifier = Modifier.size(14.dp)) },
-              )
-            }
-          }
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-          verticalAlignment = Alignment.Bottom,
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          Box {
-            IconButton(
-              onClick = { showAttachMenu = true },
-              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_attach_button"),
-            ) {
-              Icon(Icons.Default.Add, contentDescription = "Attach file")
-            }
-            DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
-              DropdownMenuItem(
-                text = { Text("Image") },
-                onClick = {
-                  showAttachMenu = false
-                  docPickerLauncher.launch(arrayOf("image/*"))
-                },
-              )
-              DropdownMenuItem(
-                text = { Text("Document / JSON / Text") },
-                onClick = {
-                  showAttachMenu = false
-                  docPickerLauncher.launch(arrayOf("application/json", "text/*", "application/pdf"))
-                },
-              )
-            }
+          if (!composerNotice.isNullOrBlank()) {
+            Text(
+              text = composerNotice.orEmpty(),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.padding(horizontal = 4.dp),
+            )
           }
-          IconButton(
-            onClick = {
-              val raw = input.trim()
-              if (raw.isEmpty()) {
-                composerNotice = "Enter a task description first to enhance it."
-              } else {
-                input = "Automate: $raw\n• Trigger: specify schedule or event\n• Actions & destination: confirm target app/channel\n• Approval: require confirmation before external writes"
-                composerNotice = null
+          if (attachedNames.isNotEmpty()) {
+            LazyRow(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              contentPadding = PaddingValues(horizontal = 4.dp),
+            ) {
+              items(attachedNames, key = { it }) { fileName ->
+                InputChip(
+                  selected = true,
+                  onClick = { attachedNames = attachedNames - fileName },
+                  label = { Text(fileName, maxLines = 1) },
+                  trailingIcon = {
+                    Icon(
+                      Icons.Default.Close,
+                      contentDescription = "Remove $fileName",
+                      modifier = Modifier.size(14.dp),
+                    )
+                  },
+                )
               }
-            },
-            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_enhance_button"),
-          ) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = "Enhance prompt")
+            }
           }
           OutlinedTextField(
             value = input,
             onValueChange = { input = it },
-            placeholder = { Text("Describe a workflow or ask LWflow AI") },
+            placeholder = { Text("Ask anything or describe a workflow") },
             minLines = 1,
-            maxLines = 5,
-            modifier = Modifier.weight(1f).testTag("ai_chat_input"),
+            maxLines = 4,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().testTag("ai_chat_input"),
           )
-          IconButton(
-            onClick = {
-              try {
-                val intent =
-                  Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your workflow request")
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              modifier = Modifier.weight(1f),
+              horizontalArrangement = Arrangement.spacedBy(2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Box {
+                IconButton(
+                  onClick = { showAttachMenu = true },
+                  modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_attach_button"),
+                ) {
+                  Icon(
+                    Icons.Default.Add,
+                    contentDescription = "Attach file",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                  DropdownMenuItem(
+                    text = { Text("Image") },
+                    onClick = {
+                      showAttachMenu = false
+                      docPickerLauncher.launch(arrayOf("image/*"))
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Document / JSON / Text") },
+                    onClick = {
+                      showAttachMenu = false
+                      docPickerLauncher.launch(arrayOf("application/json", "text/*", "application/pdf"))
+                    },
+                  )
+                }
+              }
+              IconButton(
+                onClick = {
+                  val raw = input.trim()
+                  if (raw.isEmpty()) {
+                    composerNotice = "Enter a task description first to enhance it."
+                  } else {
+                    input = "Automate: $raw\n• Trigger: specify schedule or event\n• Actions & destination: confirm target app/channel\n• Approval: require confirmation before external writes"
+                    composerNotice = null
                   }
-                voiceLauncher.launch(intent)
-              } catch (_: Exception) {
-                composerNotice = "Speech recognition is unavailable on this device."
+                },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_enhance_button"),
+              ) {
+                Icon(
+                  Icons.Default.AutoAwesome,
+                  contentDescription = "Enhance prompt",
+                  tint = MaterialTheme.colorScheme.primary,
+                )
               }
-            },
-            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_mic_button"),
-          ) {
-            Icon(Icons.Default.Mic, contentDescription = "Voice input")
-          }
-          Button(
-            onClick = {
-              val text = input.trim()
-              if (text.isNotEmpty()) {
-                val withAttachments =
-                  if (attachedNames.isEmpty()) text
-                  else "$text\n[Attached: ${attachedNames.joinToString(", ")}]"
-                input = ""
-                attachedNames = emptyList()
-                composerNotice = null
-                onSendMessage(withAttachments, defaultModelId)
+              IconButton(
+                onClick = {
+                  try {
+                    val intent =
+                      Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
+                      }
+                    voiceLauncher.launch(intent)
+                  } catch (_: Exception) {
+                    composerNotice = "Speech recognition is unavailable on this device."
+                  }
+                },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_mic_button"),
+              ) {
+                Icon(
+                  Icons.Default.Mic,
+                  contentDescription = "Voice input",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               }
-            },
-            enabled = input.isNotBlank() && !isSending,
-            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_send_button"),
-          ) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
-          }
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.Start,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          TextButton(
-            onClick = onOpenModels,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-            modifier = Modifier.testTag("ai_chat_model_selector"),
-          ) {
-            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Model: $defaultModelId", style = MaterialTheme.typography.labelSmall)
+              Box {
+                TextButton(
+                  onClick = {
+                    if (onSelectModel != null) showModelMenu = true else onOpenModels()
+                  },
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_chat_model_selector"),
+                ) {
+                  Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text(
+                    text = defaultModelId,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                if (onSelectModel != null) {
+                  DropdownMenu(
+                    expanded = showModelMenu,
+                    onDismissRequest = { showModelMenu = false },
+                  ) {
+                    selectableModels.forEach { modelId ->
+                      DropdownMenuItem(
+                        text = { Text(modelId, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        trailingIcon = {
+                          if (modelId == defaultModelId) {
+                            Icon(
+                              Icons.Default.Check,
+                              contentDescription = "Selected",
+                              modifier = Modifier.size(16.dp),
+                              tint = MaterialTheme.colorScheme.primary,
+                            )
+                          }
+                        },
+                        onClick = {
+                          showModelMenu = false
+                          onSelectModel(modelId)
+                        },
+                      )
+                    }
+                    DropdownMenuItem(
+                      text = { Text("Configure AI Providers...") },
+                      leadingIcon = {
+                        Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                      },
+                      onClick = {
+                        showModelMenu = false
+                        onOpenModels()
+                      },
+                    )
+                  }
+                }
+              }
+            }
+            Button(
+              onClick = {
+                val text = input.trim()
+                if (text.isNotEmpty()) {
+                  val withAttachments =
+                    if (attachedNames.isEmpty()) text
+                    else "$text\n[Attached: ${attachedNames.joinToString(", ")}]"
+                  input = ""
+                  attachedNames = emptyList()
+                  composerNotice = null
+                  onSendMessage(withAttachments, defaultModelId)
+                }
+              },
+              enabled = input.isNotBlank() && !isSending,
+              contentPadding = PaddingValues(horizontal = 14.dp),
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_send_button"),
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
+            }
           }
         }
       }
@@ -430,7 +658,7 @@ fun PromptEnhancerScreen(
     },
   ) { innerPadding ->
     LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(),
+      modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding).imePadding(),
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -842,6 +1070,8 @@ fun AiModelsProvidersScreen(
   onSaveAndTestProvider: (providerId: String, endpointUrl: String, selectedModel: String, rawApiKey: String) -> Unit,
   onDisconnectProvider: (String) -> Unit,
   onBack: () -> Unit,
+  activeModelId: String = "",
+  onSelectActiveModel: ((String) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
@@ -862,7 +1092,7 @@ fun AiModelsProvidersScreen(
     },
   ) { innerPadding ->
     LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(),
+      modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding).imePadding(),
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -974,6 +1204,16 @@ fun AiModelsProvidersScreen(
                   Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
                   Text("Save & Test")
+                }
+              }
+              if (onSelectActiveModel != null && (item.verified || item.providerId == "gemini") && selectedModel.isNotBlank()) {
+                val isCurrentlyActive = activeModelId == selectedModel.trim()
+                OutlinedButton(
+                  onClick = { onSelectActiveModel(selectedModel.trim()) },
+                  enabled = !isCurrentlyActive,
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("provider_use_${item.providerId}"),
+                ) {
+                  Text(if (isCurrentlyActive) "Active" else "Use Model")
                 }
               }
               if (item.hasKey || item.verified) {
@@ -1109,7 +1349,7 @@ fun AiPreferencesScreen(
 ) {
   BackHandler(onBack = onBack)
   var draft by remember(preferences) { mutableStateOf(preferences) }
-  val availableModels = listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
+  val availableModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
 
   Scaffold(
     modifier = modifier.fillMaxSize(),

@@ -35,7 +35,17 @@ DEFAULT_SERVICES_JSON = {
                 {
                     "current_key": "AIzaSyCOINlfL9gldii_eXkWoAgRTD3gZ0ud45M"
                 }
-            ]
+            ],
+            "services": {
+                "appinvite_service": {
+                    "other_platform_oauth_client": [
+                        {
+                            "client_id": "728833134292-utt87sn285o5pl9q4guukcli8m3mjq7s.apps.googleusercontent.com",
+                            "client_type": 3
+                        }
+                    ]
+                }
+            }
         }
     ],
     "configuration_version": "1"

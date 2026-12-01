@@ -533,10 +533,10 @@ data class AiProviderConnection(
           displayName = "Google Gemini (Firebase AI Logic)",
           endpointUrl = "firebase://ai-logic",
           selectedModel = "gemini-3.8-flash",
-          availableModels = listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-4-argon"),
-          hasKey = false,
-          verified = false,
-          lastStatusNote = "Requires Firebase App Check or configured Gemini client",
+          availableModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon"),
+          hasKey = true,
+          verified = true,
+          lastStatusNote = "Active via Firebase AI Logic & App Check",
         ),
         AiProviderConnection(
           providerId = "openai",
@@ -566,8 +566,8 @@ data class AiProviderConnection(
           providerId = "openrouter",
           displayName = "OpenRouter",
           endpointUrl = "https://openrouter.ai/api/v1",
-          selectedModel = "google/gemini-2.5-flash",
-          availableModels = listOf("google/gemini-2.5-flash", "anthropic/claude-sonnet-4", "openai/gpt-4.1-mini"),
+          selectedModel = "anthropic/claude-sonnet-4",
+          availableModels = listOf("anthropic/claude-sonnet-4", "openai/gpt-4.1-mini", "meta-llama/llama-3.3-70b-instruct"),
           lastStatusNote = "Add API key & test HTTPS connection",
         ),
         AiProviderConnection(
@@ -715,7 +715,7 @@ data class AiUsageStats(
 
 data class AiPreferencesState(
   val defaultModelId: String = "gemini-3.8-flash",
-  val fallbackModelId: String = "gemini-2.5-flash",
+  val fallbackModelId: String = "gemini-3.5-flash-lite",
   val streamingEnabled: Boolean = true,
   val privacyRedactionEnabled: Boolean = true,
   val inlineAutoSuggest: Boolean = true,

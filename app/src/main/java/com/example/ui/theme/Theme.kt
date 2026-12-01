@@ -222,7 +222,7 @@ val LwflowShapes = buildLwflowShapes(14)
 fun LWflowTheme(
   darkTheme: Boolean = true,
   themePresetId: String = "signature_lwflow",
-  fontChoice: AppFontChoice = AppFontChoice.INTER,
+  fontChoice: AppFontChoice = AppFontChoice.TIMES_NEW_ROMAN,
   cornerRadiusDp: Int = 16,
   dynamicColor: Boolean = false,
   content: @Composable () -> Unit,

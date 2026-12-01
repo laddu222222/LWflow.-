@@ -16,8 +16,13 @@ import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -56,6 +61,8 @@ data class AiConversationMessage(
   val attachments: List<String> = emptyList(),
   val proposal: GeneratedWorkflowProposal? = null,
   val isError: Boolean = false,
+  val isStreaming: Boolean = false,
+  val failedPrompt: String? = null,
   val timestamp: Long = System.currentTimeMillis(),
 )
 
@@ -864,52 +871,275 @@ object AiWorkflowGenerator {
     )
   }
 
+  private const val GENERAL_CHAT_SYSTEM_PROMPT =
+    "You are a helpful, accurate, and versatile AI assistant inside LWflow. Help users with any topic—general questions, coding, writing, math, research, brainstorming, and troubleshooting—as well as LWflow automation workflows, nodes, APIs, and debugging when asked. Respond clearly, directly, and conversationally."
+
+  private fun sanitizePromptText(raw: String, redactSecrets: Boolean): String {
+    if (!redactSecrets) return raw
+    return raw
+      .replace(Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-+/=]{12,}"), "$1[REDACTED]")
+      .replace(Regex("\\b(sk-[A-Za-z0-9_\\-]{12,}|AIza[0-9A-Za-z_\\-]{20,}|xox[baprs]-[A-Za-z0-9\\-]{10,}|ghp_[A-Za-z0-9]{16,})\\b"), "[REDACTED_SECRET]")
+  }
+
+  suspend fun streamChatMessage(
+    context: Context,
+    userPrompt: String,
+    history: List<AiConversationMessage>,
+    modelChoice: String = "gemini-3.8-flash",
+    providers: List<com.example.domain.model.AiProviderConnection> = emptyList(),
+    secretLookup: (providerId: String) -> String? = { null },
+    streamingEnabled: Boolean = true,
+    privacyRedactionEnabled: Boolean = true,
+    onPartialResponse: (String) -> Unit = {},
+  ): Result<String> {
+    val clean = sanitizePromptText(userPrompt.trim(), privacyRedactionEnabled)
+    if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Enter a message first."))
+
+    val validHistory =
+      history
+        .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
+        .takeLast(20)
+        .map { msg ->
+          msg.isUser to sanitizePromptText(msg.text.trim(), privacyRedactionEnabled)
+        }
+
+    val chosenTrimmed = modelChoice.trim().ifBlank { "gemini-3.8-flash" }
+    val matchingExternal =
+      providers.firstOrNull { provider ->
+        provider.providerId != "gemini" &&
+          (provider.selectedModel.equals(chosenTrimmed, ignoreCase = true) ||
+            provider.availableModels.any { it.equals(chosenTrimmed, ignoreCase = true) })
+      }
+
+    if (matchingExternal != null) {
+      val apiKey = secretLookup(matchingExternal.providerId)?.trim().orEmpty()
+      if (matchingExternal.providerId != "ollama" && apiKey.isEmpty()) {
+        return Result.failure(
+          IllegalStateException(
+            "Configure an API key for ${matchingExternal.displayName} in AI Models & Providers to use $chosenTrimmed."
+          )
+        )
+      }
+      return callExternalProviderChat(
+        provider = matchingExternal,
+        modelName = chosenTrimmed,
+        apiKey = apiKey,
+        history = validHistory,
+        userPrompt = clean,
+      )
+    }
+
+    if (!initializeFirebaseSafely(context)) {
+      return Result.failure(
+        IllegalStateException("Firebase AI Logic is unavailable. Check network connectivity and configuration.")
+      )
+    }
+
+    val geminiProviderModel =
+      providers.firstOrNull { it.providerId == "gemini" }?.selectedModel?.trim().orEmpty()
+    val modelId =
+      when {
+        chosenTrimmed.startsWith("gemini-", ignoreCase = true) -> resolveGeminiModelId(chosenTrimmed)
+        geminiProviderModel.startsWith("gemini-", ignoreCase = true) -> resolveGeminiModelId(geminiProviderModel)
+        else -> resolveGeminiModelId(chosenTrimmed)
+      }
+
+    return try {
+      val model =
+        Firebase.ai.generativeModel(
+          modelName = modelId,
+          generationConfig =
+            generationConfig {
+              temperature = 0.7f
+            },
+          systemInstruction =
+            content {
+              text(GENERAL_CHAT_SYSTEM_PROMPT)
+            },
+        )
+      val chatHistory =
+        validHistory.map { (isUser, text) ->
+          content(role = if (isUser) "user" else "model") {
+            text(text)
+          }
+        }
+      val chat = model.startChat(history = chatHistory)
+      val finalText =
+        withTimeout(60_000L) {
+          if (streamingEnabled) {
+            val acc = StringBuilder()
+            chat.sendMessageStream(clean).collect { chunk ->
+              val piece = chunk.text.orEmpty()
+              if (piece.isNotEmpty()) {
+                acc.append(piece)
+                onPartialResponse(acc.toString())
+              }
+            }
+            acc.toString().trim()
+          } else {
+            chat.sendMessage(clean).text?.trim().orEmpty()
+          }
+        }
+      if (finalText.isNotEmpty()) {
+        Result.success(finalText)
+      } else {
+        Result.failure(IllegalStateException("$modelId returned an empty response."))
+      }
+    } catch (e: TimeoutCancellationException) {
+      Log.e(TAG, "AI chat timed out for $modelId", e)
+      Result.failure(IllegalStateException("Request timed out after 60 seconds. Tap Retry to try again."))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.e(TAG, "Firebase AI chat failed for $modelId", e)
+      Result.failure(IllegalStateException(e.localizedMessage ?: "Failed to generate AI response."))
+    }
+  }
+
+  private suspend fun callExternalProviderChat(
+    provider: com.example.domain.model.AiProviderConnection,
+    modelName: String,
+    apiKey: String,
+    history: List<Pair<Boolean, String>>,
+    userPrompt: String,
+  ): Result<String> =
+    withContext(Dispatchers.IO) {
+      val baseUrl = provider.endpointUrl.trim().trimEnd('/')
+      val lower = baseUrl.lowercase()
+      val validScheme =
+        lower.startsWith("https://") ||
+          lower.startsWith("http://10.0.2.2") ||
+          lower.startsWith("http://127.0.0.1") ||
+          lower.startsWith("http://localhost")
+      if (!validScheme) {
+        return@withContext Result.failure(
+          IllegalStateException("Endpoint for ${provider.displayName} must use HTTPS.")
+        )
+      }
+
+      try {
+        withTimeout(60_000L) {
+          val client =
+            okhttp3.OkHttpClient.Builder()
+              .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+              .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+              .build()
+          val mediaType = "application/json; charset=utf-8".toMediaType()
+
+          val request =
+            if (provider.providerId == "anthropic") {
+              val msgs = JSONArray()
+              history.forEach { (isUser, text) ->
+                msgs.put(JSONObject().put("role", if (isUser) "user" else "assistant").put("content", text))
+              }
+              msgs.put(JSONObject().put("role", "user").put("content", userPrompt))
+              val payload =
+                JSONObject()
+                  .put("model", modelName)
+                  .put("max_tokens", 2048)
+                  .put("system", GENERAL_CHAT_SYSTEM_PROMPT)
+                  .put("messages", msgs)
+                  .toString()
+              okhttp3.Request.Builder()
+                .url("$baseUrl/messages")
+                .post(payload.toRequestBody(mediaType))
+                .header("x-api-key", apiKey)
+                .header("anthropic-version", "2023-06-01")
+                .header("Content-Type", "application/json")
+                .build()
+            } else {
+              val msgs = JSONArray()
+              msgs.put(JSONObject().put("role", "system").put("content", GENERAL_CHAT_SYSTEM_PROMPT))
+              history.forEach { (isUser, text) ->
+                msgs.put(JSONObject().put("role", if (isUser) "user" else "assistant").put("content", text))
+              }
+              msgs.put(JSONObject().put("role", "user").put("content", userPrompt))
+              val payload =
+                JSONObject()
+                  .put("model", modelName)
+                  .put("messages", msgs)
+                  .toString()
+              val chatUrl =
+                when {
+                  provider.providerId == "ollama" && !baseUrl.endsWith("/v1") -> "$baseUrl/v1/chat/completions"
+                  else -> "$baseUrl/chat/completions"
+                }
+              val builder =
+                okhttp3.Request.Builder()
+                  .url(chatUrl)
+                  .post(payload.toRequestBody(mediaType))
+                  .header("Content-Type", "application/json")
+              if (apiKey.isNotBlank()) {
+                builder.header("Authorization", "Bearer $apiKey")
+              }
+              builder.build()
+            }
+
+          client.newCall(request).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+              val apiErr =
+                runCatching {
+                  val obj = JSONObject(rawBody)
+                  obj.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: obj.optString("message").takeIf { it.isNotBlank() }
+                }.getOrNull()
+              return@withTimeout Result.failure(
+                IllegalStateException(apiErr ?: "${provider.displayName} returned HTTP ${resp.code}")
+              )
+            }
+            val parsed =
+              if (provider.providerId == "anthropic") {
+                val contentArr = JSONObject(rawBody).optJSONArray("content")
+                buildString {
+                  if (contentArr != null) {
+                    for (i in 0 until contentArr.length()) {
+                      val block = contentArr.optJSONObject(i) ?: continue
+                      if (block.optString("type") == "text") {
+                        append(block.optString("text"))
+                      }
+                    }
+                  }
+                }.trim()
+              } else {
+                val choices = JSONObject(rawBody).optJSONArray("choices")
+                choices?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.trim().orEmpty()
+              }
+            if (parsed.isNotEmpty()) {
+              Result.success(parsed)
+            } else {
+              Result.failure(IllegalStateException("${provider.displayName} returned an empty response."))
+            }
+          }
+        }
+      } catch (e: TimeoutCancellationException) {
+        Log.e(TAG, "External AI provider chat timed out", e)
+        Result.failure(IllegalStateException("Request timed out after 60 seconds. Tap Retry to try again."))
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e(TAG, "External AI provider chat failed", e)
+        Result.failure(IllegalStateException(e.localizedMessage ?: "Failed to contact ${provider.displayName}."))
+      }
+    }
+
   suspend fun answerAutomationChat(
     context: Context,
     userPrompt: String,
     history: List<Pair<Boolean, String>>,
     modelChoice: String = "gemini-3.8-flash",
   ): Result<String> {
-    val clean = userPrompt.trim()
-    if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Enter a message first."))
-    if (!initializeFirebaseSafely(context)) {
-      return Result.failure(
-        IllegalStateException("Gemini AI Chat requires a valid Firebase AI Logic configuration or network connection.")
-      )
-    }
-    val modelId = resolveGeminiModelId(modelChoice)
-    return try {
-      val recentHistory =
-        history.takeLast(6).joinToString("\n") { (isUser, text) ->
-          val role = if (isUser) "Operator" else "Assistant"
-          "$role: ${text.take(400)}"
-        }
-      val model =
-        Firebase.ai.generativeModel(
-          modelName = modelId,
-          generationConfig =
-            generationConfig {
-              temperature = 0.4f
-            },
-          systemInstruction =
-            content {
-              text(
-                "You are LWflow's AI Automation Assistant. Help users design reliable triggers, HTTP/webhook nodes, approval gates, MCP integrations, and error handling strategies clearly and concisely."
-              )
-            },
-        )
-      val fullInput =
-        if (recentHistory.isBlank()) clean
-        else "Recent conversation:\n$recentHistory\n\nOperator: $clean"
-      val resp = withTimeout(45_000L) { model.generateContent(fullInput) }
-      val text = resp.text?.trim().orEmpty()
-      if (text.isNotEmpty()) Result.success(text)
-      else Result.failure(IllegalStateException("$modelId returned an empty response."))
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      Result.failure(e)
-    }
+    val convertedHistory =
+      history.map { (isUser, text) ->
+        AiConversationMessage(isUser = isUser, text = text)
+      }
+    return streamChatMessage(
+      context = context,
+      userPrompt = userPrompt,
+      history = convertedHistory,
+      modelChoice = modelChoice,
+      streamingEnabled = false,
+    )
   }
 
   suspend fun testProviderEndpoint(

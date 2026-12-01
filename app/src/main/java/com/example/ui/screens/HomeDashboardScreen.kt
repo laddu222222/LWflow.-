@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
@@ -49,7 +50,6 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -93,7 +94,13 @@ import com.example.ui.components.OfflineStatusBanner
 import com.example.ui.components.PillTone
 import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPill
+import com.example.ui.components.isDarkSurfaceTheme
 import com.example.ui.components.pillTone
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.GlassPanelTranslucentDark
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonViolet
+import com.example.ui.theme.NeonVioletBright
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -725,21 +732,89 @@ private fun QuickActionTile(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  FilledTonalButton(
+  val isDark = isDarkSurfaceTheme()
+  val containerColor =
+    if (isDark) GlassPanelTranslucentDark
+    else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+  val borderBrush =
+    if (isDark) {
+      Brush.linearGradient(
+        colors = listOf(NeonViolet.copy(alpha = 0.48f), ElectricBlue.copy(alpha = 0.34f), NeonCyan.copy(alpha = 0.24f)),
+      )
+    } else {
+      Brush.linearGradient(
+        colors = listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), MaterialTheme.colorScheme.outlineVariant),
+      )
+    }
+  val innerGlowBrush =
+    if (isDark) {
+      Brush.linearGradient(
+        colors = listOf(NeonViolet.copy(alpha = 0.11f), NeonCyan.copy(alpha = 0.05f), Color.Transparent),
+      )
+    } else {
+      Brush.linearGradient(
+        colors = listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.06f), Color.Transparent),
+      )
+    }
+  val iconPillBrush =
+    if (isDark) {
+      Brush.linearGradient(
+        colors = listOf(NeonViolet.copy(alpha = 0.24f), ElectricBlue.copy(alpha = 0.18f)),
+      )
+    } else {
+      Brush.linearGradient(
+        colors = listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)),
+      )
+    }
+  val iconTint = if (isDark) NeonVioletBright else MaterialTheme.colorScheme.primary
+  val iconBorder = if (isDark) NeonCyan.copy(alpha = 0.28f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+
+  Card(
     onClick = onClick,
-    modifier = modifier.height(68.dp),
-    shape = MaterialTheme.shapes.medium,
-    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    modifier = modifier.defaultMinSize(minHeight = 68.dp),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(containerColor = containerColor),
+    border = BorderStroke(1.dp, borderBrush),
   ) {
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier =
+        Modifier.fillMaxWidth()
+          .background(innerGlowBrush)
+          .padding(horizontal = 12.dp, vertical = 12.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+      Box(
+        modifier =
+          Modifier.size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(iconPillBrush)
+            .border(1.dp, iconBorder, RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(19.dp),
+        )
+      }
       Spacer(Modifier.width(10.dp))
       Column(modifier = Modifier.weight(1f)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+          text = title,
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
     }
   }

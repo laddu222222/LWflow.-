@@ -41,7 +41,14 @@ sealed interface AuthUiState {
 }
 
 sealed interface GoogleCredentialResult {
-  data class Success(val idToken: String) : GoogleCredentialResult
+  data class Success(
+    val idToken: String,
+    val email: String = "",
+    val displayName: String? = null,
+  ) : GoogleCredentialResult {
+    override fun toString(): String =
+      "Success(email=$email, displayName=$displayName, idToken=[REDACTED])"
+  }
 
   data object Cancelled : GoogleCredentialResult
 

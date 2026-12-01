@@ -295,6 +295,11 @@ class FirebaseAuthRepository(
     auth: FirebaseAuth,
     idToken: String,
   ): AuthUiState {
+    if (idToken.isBlank()) {
+      val err = AuthUiState.AuthenticationFailed("Google returned an empty identity token.")
+      _authState.value = err
+      return err
+    }
     _authState.value = AuthUiState.Authenticating
     return try {
       val firebaseCred = GoogleAuthProvider.getCredential(idToken, null)
@@ -316,17 +321,32 @@ class FirebaseAuthRepository(
     } catch (e: FirebaseAuthException) {
       val err =
         AuthUiState.AuthenticationFailed(
-          e.localizedMessage ?: "Firebase authentication rejected the credential (${e.errorCode})."
+          sanitizeAuthErrorMessage(
+            e.localizedMessage ?: "Firebase authentication rejected the credential (${e.errorCode})."
+          )
         )
       _authState.value = err
       err
     } catch (e: Exception) {
-      val err =
-        AuthUiState.AuthenticationFailed(e.localizedMessage ?: "Authentication failed unexpectedly.")
-      _authState.value = err
-      err
+      val msg = e.localizedMessage.orEmpty()
+      val state =
+        if (msg.contains("network", ignoreCase = true) ||
+          msg.contains("timeout", ignoreCase = true) ||
+          msg.contains("unable to resolve host", ignoreCase = true)
+        ) {
+          AuthUiState.NetworkUnavailable("Network unavailable while validating Google sign-in.")
+        } else {
+          AuthUiState.AuthenticationFailed(
+            sanitizeAuthErrorMessage(msg.ifBlank { "Authentication failed unexpectedly." })
+          )
+        }
+      _authState.value = state
+      state
     }
   }
+
+  private fun sanitizeAuthErrorMessage(raw: String): String =
+    raw.replace(Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.?[A-Za-z0-9_-]*"), "[REDACTED]")
 
   private suspend fun finalizeAuthenticatedFirebaseUser(user: FirebaseUser): AuthUiState {
     _authState.value = AuthUiState.CreatingAccount

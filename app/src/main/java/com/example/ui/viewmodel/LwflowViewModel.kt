@@ -9,6 +9,8 @@ import com.example.data.local.LwflowLocalDao
 import com.example.data.local.RecentSearchEntity
 import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.AutomationRepository
+import android.os.Bundle
+import com.example.data.remote.ChromeDiscoverFeedService
 import com.example.data.remote.McpDiscoveryResult
 import com.example.data.security.AndroidKeystoreVault
 import com.example.domain.engine.AiConversationMessage
@@ -24,12 +26,18 @@ import com.example.domain.model.AiProviderType
 import com.example.domain.model.AiUsageStats
 import com.example.domain.model.ApprovalPolicyConfig
 import com.example.domain.model.ApprovalRequestStatus
+import com.example.domain.model.BrowserTabState
 import com.example.domain.model.BrowserTaskPlan
 import com.example.domain.model.BrowserTaskStep
+import com.example.domain.model.CHROME_HOME_URL
 import com.example.domain.model.ChromeBookmarkItem
+import com.example.domain.model.ChromeDiscoverArticle
 import com.example.domain.model.ChromeHistoryItem
+import com.example.domain.model.ChromeShortcutItem
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.CustomIntegration
+import com.example.domain.model.DEFAULT_DISCOVER_TOPICS
+import com.example.domain.model.DiscoverFeedTab
 import com.example.domain.model.DashboardMetrics
 import com.example.domain.model.HttpExecutionPreview
 import com.example.domain.model.McpServerConnection
@@ -51,6 +59,7 @@ import com.example.domain.model.WorkspaceNotification
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -210,19 +219,13 @@ class LwflowViewModel(
   private val _pendingApprovals = MutableStateFlow<List<PendingApprovalRequest>>(emptyList())
   val pendingApprovals: StateFlow<List<PendingApprovalRequest>> = _pendingApprovals.asStateFlow()
 
-  private val _aiChatMessages =
-    MutableStateFlow<List<AiConversationMessage>>(
-      listOf(
-        AiConversationMessage(
-          isUser = false,
-          text = "Hi! I am your LWflow AI Chat assistant. Ask about workflow logic, HTTPS/Webhook nodes, MCP servers, approval gates, or debugging errors.",
-        )
-      )
-    )
+  private val _aiChatMessages = MutableStateFlow<List<AiConversationMessage>>(emptyList())
   val aiChatMessages: StateFlow<List<AiConversationMessage>> = _aiChatMessages.asStateFlow()
 
   private val _isSendingAiChat = MutableStateFlow(false)
   val isSendingAiChat: StateFlow<Boolean> = _isSendingAiChat.asStateFlow()
+
+  private var activeAiChatJob: Job? = null
 
   private val _probingAiProviderId = MutableStateFlow<String?>(null)
   val probingAiProviderId: StateFlow<String?> = _probingAiProviderId.asStateFlow()
@@ -232,6 +235,23 @@ class LwflowViewModel(
 
   private val _browserTaskPlan = MutableStateFlow<BrowserTaskPlan?>(null)
   val browserTaskPlan: StateFlow<BrowserTaskPlan?> = _browserTaskPlan.asStateFlow()
+
+  private val _browserTabs = MutableStateFlow(listOf(BrowserTabState()))
+  val browserTabs: StateFlow<List<BrowserTabState>> = _browserTabs.asStateFlow()
+
+  private val _activeBrowserTabIndex = MutableStateFlow(0)
+  val activeBrowserTabIndex: StateFlow<Int> = _activeBrowserTabIndex.asStateFlow()
+
+  private val _discoverTab = MutableStateFlow(DiscoverFeedTab.DISCOVER)
+  val discoverTab: StateFlow<DiscoverFeedTab> = _discoverTab.asStateFlow()
+
+  private val _discoverArticlesState =
+    MutableStateFlow<UiState<List<ChromeDiscoverArticle>>>(UiState.Loading)
+  val discoverArticlesState: StateFlow<UiState<List<ChromeDiscoverArticle>>> =
+    _discoverArticlesState.asStateFlow()
+
+  private var discoverFeedJob: Job? = null
+  private var lastDiscoverLoadedKey: String? = null
 
   val approvalPolicy: StateFlow<ApprovalPolicyConfig> =
     preferences.approvalRulesRaw
@@ -279,6 +299,15 @@ class LwflowViewModel(
       .map { ChromeHistoryItem.parseList(it) }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+  val chromeShortcuts: StateFlow<List<ChromeShortcutItem>> =
+    preferences.chromeShortcutsRaw
+      .map { ChromeShortcutItem.parseList(it) }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ChromeShortcutItem.defaults())
+
+  val chromeDiscoverTopics: StateFlow<Set<String>> =
+    preferences.chromeDiscoverTopics
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DEFAULT_DISCOVER_TOPICS)
+
   val recentSearches: StateFlow<List<String>> =
     localDao.observeRecentSearches()
       .map { rows -> rows.map { it.query } }
@@ -302,7 +331,7 @@ class LwflowViewModel(
     preferences.fontChoice.stateIn(
       viewModelScope,
       SharingStarted.WhileSubscribed(5000L),
-      AppFontChoice.INTER,
+      AppFontChoice.TIMES_NEW_ROMAN,
     )
 
   val cornerRadiusDp: StateFlow<Int> =
@@ -1911,51 +1940,118 @@ class LwflowViewModel(
     }
   }
 
-  fun sendAiChatMessage(prompt: String, modelChoice: String = aiPreferences.value.defaultModelId) {
-    val clean = prompt.trim()
-    if (clean.isBlank() || _isSendingAiChat.value) return
-    val historyPairs = _aiChatMessages.value.map { it.isUser to it.text }
-    _aiChatMessages.update { it + AiConversationMessage(isUser = true, text = clean) }
-    _isSendingAiChat.value = true
-
+  fun selectAiModel(modelId: String) {
+    val clean = modelId.trim()
+    if (clean.isEmpty()) return
     viewModelScope.launch {
-      val started = System.currentTimeMillis()
-      try {
-        val result =
-          AiWorkflowGenerator.answerAutomationChat(
-            context = appContext,
-            userPrompt = clean,
-            history = historyPairs,
-            modelChoice = modelChoice,
-          )
-        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-        result.fold(
-          onSuccess = { reply ->
-            _aiChatMessages.update { it + AiConversationMessage(isUser = false, text = reply) }
-            recordAiUsage(modelChoice, "AI Chat", true, elapsed)
-          },
-          onFailure = { err ->
-            val msg = err.localizedMessage ?: "Unable to reach Gemini AI Chat."
-            _aiChatMessages.update {
-              it + AiConversationMessage(isUser = false, text = msg, isError = true)
-            }
-            recordAiUsage(modelChoice, "AI Chat", false, elapsed)
-          },
-        )
-      } finally {
-        _isSendingAiChat.value = false
-      }
+      preferences.setAiDefaultModelId(clean)
     }
   }
 
+  fun sendAiChatMessage(prompt: String, modelChoice: String = aiPreferences.value.defaultModelId) {
+    val clean = prompt.trim()
+    if (clean.isBlank() || _isSendingAiChat.value) return
+    val historySnapshot =
+      _aiChatMessages.value.filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
+    _aiChatMessages.update { it + AiConversationMessage(isUser = true, text = clean) }
+    executeAiChatTurn(clean = clean, history = historySnapshot, modelChoice = modelChoice)
+  }
+
+  fun retryAiChatMessage(
+    errorMessage: AiConversationMessage,
+    modelChoice: String = aiPreferences.value.defaultModelId,
+  ) {
+    val promptToRetry = errorMessage.failedPrompt?.trim().orEmpty()
+    if (promptToRetry.isBlank() || _isSendingAiChat.value) return
+    val withoutError = _aiChatMessages.value.filterNot { it.id == errorMessage.id }
+    _aiChatMessages.value = withoutError
+    val historyBeforeRetry =
+      if (withoutError.lastOrNull()?.let { it.isUser && it.text == promptToRetry } == true) {
+        withoutError.dropLast(1)
+      } else {
+        _aiChatMessages.update { it + AiConversationMessage(isUser = true, text = promptToRetry) }
+        withoutError
+      }
+    executeAiChatTurn(
+      clean = promptToRetry,
+      history = historyBeforeRetry.filter { !it.isError && !it.isStreaming && it.text.isNotBlank() },
+      modelChoice = modelChoice,
+    )
+  }
+
+  private fun executeAiChatTurn(
+    clean: String,
+    history: List<AiConversationMessage>,
+    modelChoice: String,
+  ) {
+    val activeModel = modelChoice.trim().ifBlank { aiPreferences.value.defaultModelId }
+    _isSendingAiChat.value = true
+    activeAiChatJob?.cancel()
+    activeAiChatJob =
+      viewModelScope.launch {
+        val started = System.currentTimeMillis()
+        val streamMsgId = java.util.UUID.randomUUID().toString()
+        val prefsSnapshot = aiPreferences.value
+        val providersSnapshot = aiProviders.value
+        try {
+          val result =
+            AiWorkflowGenerator.streamChatMessage(
+              context = appContext,
+              userPrompt = clean,
+              history = history,
+              modelChoice = activeModel,
+              providers = providersSnapshot,
+              secretLookup = { providerId -> vault.readSecret("ai_provider_$providerId") },
+              streamingEnabled = prefsSnapshot.streamingEnabled,
+              privacyRedactionEnabled = prefsSnapshot.privacyRedactionEnabled,
+              onPartialResponse = { partial ->
+                _aiChatMessages.update { list ->
+                  val existingIdx = list.indexOfFirst { it.id == streamMsgId }
+                  if (existingIdx >= 0) {
+                    list.toMutableList().apply {
+                      this[existingIdx] = this[existingIdx].copy(text = partial, isStreaming = true)
+                    }
+                  } else {
+                    list + AiConversationMessage(id = streamMsgId, isUser = false, text = partial, isStreaming = true)
+                  }
+                }
+              },
+            )
+          val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+          result.fold(
+            onSuccess = { reply ->
+              _aiChatMessages.update { list ->
+                val withoutStream = list.filterNot { it.id == streamMsgId }
+                withoutStream + AiConversationMessage(id = streamMsgId, isUser = false, text = reply, isStreaming = false)
+              }
+              recordAiUsage(activeModel, "AI Chat", true, elapsed)
+            },
+            onFailure = { err ->
+              val msg = err.localizedMessage ?: "Unable to reach $activeModel."
+              _aiChatMessages.update { list ->
+                val withoutPartial = list.filterNot { it.id == streamMsgId }
+                withoutPartial +
+                  AiConversationMessage(
+                    isUser = false,
+                    text = msg,
+                    isError = true,
+                    failedPrompt = clean,
+                  )
+              }
+              recordAiUsage(activeModel, "AI Chat", false, elapsed)
+            },
+          )
+        } finally {
+          _isSendingAiChat.value = false
+        }
+      }
+  }
+
   fun clearAiChat() {
-    _aiChatMessages.value =
-      listOf(
-        AiConversationMessage(
-          isUser = false,
-          text = "Started a fresh AI Chat thread. Ask about workflow logic, nodes, or debugging.",
-        )
-      )
+    activeAiChatJob?.cancel()
+    activeAiChatJob = null
+    _isSendingAiChat.value = false
+    _aiChatMessages.value = emptyList()
   }
 
   fun updateAiPreferences(state: AiPreferencesState) {
@@ -2001,7 +2097,7 @@ class LwflowViewModel(
               item.copy(
                 endpointUrl = endpointUrl.trim().ifBlank { item.endpointUrl },
                 selectedModel = selectedModel.ifBlank { item.selectedModel },
-                hasKey = activeKey.isNotBlank(),
+                hasKey = activeKey.isNotBlank() || providerId == "gemini",
                 maskedKeyHint = if (activeKey.isNotBlank()) AndroidKeystoreVault.maskSecret(activeKey) else "",
                 verified = probe.ok,
                 lastStatusNote = probe.message,
@@ -2012,6 +2108,9 @@ class LwflowViewModel(
             }
           }
         preferences.saveAiProvidersRaw(AiProviderConnection.serializeList(updated))
+        if (probe.ok && selectedModel.isNotBlank()) {
+          preferences.setAiDefaultModelId(selectedModel.trim())
+        }
         _snackbarMessage.value =
           if (probe.ok) "${providerId.uppercase()} connected: ${probe.message}"
           else "${providerId.uppercase()} check: ${probe.message}"
@@ -2078,6 +2177,143 @@ class LwflowViewModel(
       preferences.saveChromeHistoryRaw("[]")
       _snackbarMessage.value = "Cleared Chrome browsing history"
     }
+  }
+
+  // ---- Chrome Quick Shortcuts, Tabs & Live Discover Feed ----
+
+  fun addChromeShortcut(title: String, rawUrl: String) {
+    val cleanUrl = ChromeShortcutItem.normalizeUrl(rawUrl)
+    if (cleanUrl.isBlank()) return
+    val cleanTitle = title.trim().ifBlank {
+      runCatching { java.net.URI(cleanUrl).host?.removePrefix("www.") ?: cleanUrl }.getOrDefault(cleanUrl)
+    }
+    viewModelScope.launch {
+      val next =
+        chromeShortcuts.value +
+          ChromeShortcutItem(title = cleanTitle, url = cleanUrl)
+      preferences.saveChromeShortcutsRaw(ChromeShortcutItem.serializeList(next.take(24)))
+      _snackbarMessage.value = "Added shortcut $cleanTitle"
+    }
+  }
+
+  fun updateChromeShortcut(shortcutId: String, title: String, rawUrl: String) {
+    val cleanUrl = ChromeShortcutItem.normalizeUrl(rawUrl)
+    if (cleanUrl.isBlank()) return
+    val cleanTitle = title.trim().ifBlank { cleanUrl }
+    viewModelScope.launch {
+      val next =
+        chromeShortcuts.value.map { item ->
+          if (item.id == shortcutId) item.copy(title = cleanTitle, url = cleanUrl) else item
+        }
+      preferences.saveChromeShortcutsRaw(ChromeShortcutItem.serializeList(next))
+      _snackbarMessage.value = "Updated shortcut $cleanTitle"
+    }
+  }
+
+  fun removeChromeShortcut(shortcutId: String) {
+    viewModelScope.launch {
+      val next = chromeShortcuts.value.filterNot { it.id == shortcutId }
+      preferences.saveChromeShortcutsRaw(ChromeShortcutItem.serializeList(next))
+      _snackbarMessage.value = "Removed shortcut"
+    }
+  }
+
+  fun resetChromeDefaultShortcuts() {
+    viewModelScope.launch {
+      preferences.saveChromeShortcutsRaw(ChromeShortcutItem.serializeList(ChromeShortcutItem.defaults()))
+      _snackbarMessage.value = "Restored default Chrome shortcuts"
+    }
+  }
+
+  fun addBrowserTab(incognito: Boolean = false, initialUrl: String = CHROME_HOME_URL) {
+    val newTab =
+      BrowserTabState(
+        url = initialUrl,
+        title = if (incognito) "Incognito" else "Chrome Home",
+        isIncognito = incognito,
+      )
+    _browserTabs.update { it + newTab }
+    _activeBrowserTabIndex.value = _browserTabs.value.lastIndex
+  }
+
+  fun selectBrowserTab(index: Int) {
+    if (index in _browserTabs.value.indices) {
+      _activeBrowserTabIndex.value = index
+    }
+  }
+
+  fun closeBrowserTab(index: Int) {
+    val list = _browserTabs.value
+    if (list.size <= 1 || index !in list.indices) return
+    val nextList = list.filterIndexed { i, _ -> i != index }
+    _browserTabs.value = nextList
+    val current = _activeBrowserTabIndex.value
+    _activeBrowserTabIndex.value =
+      when {
+        current > index -> current - 1
+        current >= nextList.size -> nextList.lastIndex
+        else -> current
+      }
+  }
+
+  fun updateBrowserTab(tabId: String, transform: (BrowserTabState) -> BrowserTabState) {
+    _browserTabs.update { tabs ->
+      tabs.map { if (it.id == tabId) transform(it) else it }
+    }
+  }
+
+  fun saveBrowserTabBundle(tabId: String, bundle: Bundle) {
+    updateBrowserTab(tabId) { it.copy(savedState = bundle) }
+  }
+
+  fun ensureDiscoverFeedLoaded() {
+    refreshDiscoverFeed(force = false)
+  }
+
+  fun selectDiscoverTab(tab: DiscoverFeedTab) {
+    if (_discoverTab.value != tab) {
+      _discoverTab.value = tab
+      refreshDiscoverFeed(force = true)
+    }
+  }
+
+  fun toggleDiscoverTopic(topic: String) {
+    viewModelScope.launch {
+      val current = chromeDiscoverTopics.value
+      val next = if (topic in current) current - topic else current + topic
+      preferences.saveChromeDiscoverTopics(next)
+      refreshDiscoverFeed(force = true, overrideTopics = next)
+    }
+  }
+
+  fun refreshDiscoverFeed(
+    force: Boolean = true,
+    overrideTopics: Set<String>? = null,
+  ) {
+    val tab = _discoverTab.value
+    val topics = overrideTopics ?: chromeDiscoverTopics.value
+    val cacheKey = "${tab.name}:${topics.sorted().joinToString(",")}"
+    if (!force && lastDiscoverLoadedKey == cacheKey && _discoverArticlesState.value is UiState.Success) {
+      return
+    }
+    discoverFeedJob?.cancel()
+    _discoverArticlesState.value = UiState.Loading
+    discoverFeedJob =
+      viewModelScope.launch {
+        val result = ChromeDiscoverFeedService.fetchFeed(tab = tab, topics = topics)
+        result.fold(
+          onSuccess = { articles ->
+            lastDiscoverLoadedKey = cacheKey
+            _discoverArticlesState.value = UiState.Success(articles)
+          },
+          onFailure = { err ->
+            _discoverArticlesState.value =
+              UiState.Error(
+                err.localizedMessage ?: "Unable to load live Discover news. Check your connection and retry."
+              )
+          },
+        )
+      }
   }
 
   fun generateBrowserTaskPlan(goal: String, targetUrl: String) {

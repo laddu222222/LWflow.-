@@ -181,7 +181,7 @@ fun LwflowAppRoot() {
   val themePresetId by
     prefs.themePresetId.collectAsStateWithLifecycle(initialValue = "signature_lwflow")
   val fontChoice by
-    prefs.fontChoice.collectAsStateWithLifecycle(initialValue = AppFontChoice.INTER)
+    prefs.fontChoice.collectAsStateWithLifecycle(initialValue = AppFontChoice.TIMES_NEW_ROMAN)
   val cornerRadiusDp by
     prefs.cornerRadiusDp.collectAsStateWithLifecycle(initialValue = 16)
 
@@ -325,6 +325,12 @@ private fun LwflowMainShell(
   val testingSingleNodeId by viewModel.testingSingleNodeId.collectAsStateWithLifecycle()
   val chromeBookmarks by viewModel.chromeBookmarks.collectAsStateWithLifecycle()
   val chromeHistory by viewModel.chromeHistory.collectAsStateWithLifecycle()
+  val chromeShortcuts by viewModel.chromeShortcuts.collectAsStateWithLifecycle()
+  val browserTabs by viewModel.browserTabs.collectAsStateWithLifecycle()
+  val activeBrowserTabIndex by viewModel.activeBrowserTabIndex.collectAsStateWithLifecycle()
+  val discoverTab by viewModel.discoverTab.collectAsStateWithLifecycle()
+  val chromeDiscoverTopics by viewModel.chromeDiscoverTopics.collectAsStateWithLifecycle()
+  val discoverArticlesState by viewModel.discoverArticlesState.collectAsStateWithLifecycle()
   val browserTaskPlan by viewModel.browserTaskPlan.collectAsStateWithLifecycle()
   val themePreference by viewModel.themePreference.collectAsStateWithLifecycle()
   val themePresetId by viewModel.themePresetId.collectAsStateWithLifecycle()
@@ -543,6 +549,9 @@ private fun LwflowMainShell(
                     onClearChat = viewModel::clearAiChat,
                     onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                    providers = aiProviders,
+                    onSelectModel = viewModel::selectAiModel,
+                    onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
                     isPrimaryTab = true,
                     onBack = null,
                   )
@@ -567,12 +576,32 @@ private fun LwflowMainShell(
                     httpTestState = chromeHttpTestState,
                     bookmarks = chromeBookmarks,
                     history = chromeHistory,
+                    shortcuts = chromeShortcuts,
+                    browserTabs = browserTabs,
+                    activeTabIndex = activeBrowserTabIndex,
+                    discoverTab = discoverTab,
+                    discoverTopics = chromeDiscoverTopics,
+                    discoverArticlesState = discoverArticlesState,
                     browserTaskPlan = browserTaskPlan,
                     isSavingRelay = isSavingCustomConnector,
                     onRecordVisit = viewModel::recordChromeVisit,
                     onAddBookmark = viewModel::addChromeBookmark,
                     onRemoveBookmark = viewModel::removeChromeBookmark,
                     onClearBrowsingData = viewModel::clearChromeBrowsingData,
+                    onAddShortcut = viewModel::addChromeShortcut,
+                    onUpdateShortcut = viewModel::updateChromeShortcut,
+                    onRemoveShortcut = viewModel::removeChromeShortcut,
+                    onResetShortcuts = viewModel::resetChromeDefaultShortcuts,
+                    onAddTab = { incognito -> viewModel.addBrowserTab(incognito = incognito) },
+                    onSelectTab = viewModel::selectBrowserTab,
+                    onCloseTab = viewModel::closeBrowserTab,
+                    onUpdateTab = viewModel::updateBrowserTab,
+                    onSaveTabBundle = viewModel::saveBrowserTabBundle,
+                    onEnsureDiscoverLoaded = viewModel::ensureDiscoverFeedLoaded,
+                    onSelectDiscoverTab = viewModel::selectDiscoverTab,
+                    onToggleDiscoverTopic = viewModel::toggleDiscoverTopic,
+                    onRefreshDiscover = { viewModel.refreshDiscoverFeed(force = true) },
+                    onNotifyUser = viewModel::showMessage,
                     onGenerateTaskPlan = viewModel::generateBrowserTaskPlan,
                     onTogglePauseTaskPlan = viewModel::togglePauseBrowserPlan,
                     onStopTaskPlan = viewModel::stopBrowserPlan,
@@ -620,6 +649,9 @@ private fun LwflowMainShell(
                     onClearChat = viewModel::clearAiChat,
                     onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                    providers = aiProviders,
+                    onSelectModel = viewModel::selectAiModel,
+                    onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
                     isPrimaryTab = false,
                     onBack = { navController.popBackStack() },
                   )
@@ -675,6 +707,11 @@ private fun LwflowMainShell(
                     onSaveAndTestProvider = viewModel::saveAndTestAiProvider,
                     onDisconnectProvider = viewModel::disconnectAiProvider,
                     onBack = { navController.popBackStack() },
+                    activeModelId = aiPreferences.defaultModelId,
+                    onSelectActiveModel = { modelId ->
+                      viewModel.selectAiModel(modelId)
+                      viewModel.showMessage("Active AI model switched to $modelId")
+                    },
                   )
                 }
 

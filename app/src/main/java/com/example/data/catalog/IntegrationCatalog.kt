@@ -11,6 +11,18 @@ object IntegrationCatalog {
     listOf(
       // Communication & Social Media
       IntegrationDefinition(
+        id = "gmail",
+        name = "Gmail",
+        category = IntegrationCategory.COMMUNICATION,
+        summary = "Send emails, watch inbox threads, and trigger automations via Google OAuth.",
+        authType = "google_oauth",
+        requiredScopes = listOf("gmail.readonly", "gmail.send"),
+        triggers = listOf("New Email Received", "Labeled Thread"),
+        actions = listOf("Send Email", "Read Inbox", "Create Draft"),
+        availability = ApiAvailabilityTier.OAUTH_BACKEND_REQUIRED,
+        docsHint = "Direct Google OAuth sign-in.",
+      ),
+      IntegrationDefinition(
         id = "slack",
         name = "Slack",
         category = IntegrationCategory.COMMUNICATION,

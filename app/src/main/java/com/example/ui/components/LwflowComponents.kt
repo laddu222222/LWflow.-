@@ -56,12 +56,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +95,6 @@ import com.example.ui.theme.GlassMidnightBottom
 import com.example.ui.theme.GlassMidnightMid
 import com.example.ui.theme.GlassMidnightTop
 import com.example.ui.theme.GlassPanelTranslucentDark
-import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonViolet
 import com.example.ui.theme.OnAmberWarningContainer
@@ -157,7 +158,9 @@ fun LwflowGlassCanvas(
         )
       }
     }
-    content()
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+      content()
+    }
   }
 }
 
@@ -317,27 +320,12 @@ fun FloatingGlassBottomBar(
                 .testTag("nav_tab_${tab.route}"),
             contentAlignment = Alignment.Center,
           ) {
-            Column(
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.Center,
-              modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-            ) {
-              Icon(
-                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                contentDescription = tab.contentDescription,
-                tint = itemTint,
-                modifier = Modifier.size(21.dp),
-              )
-              Spacer(Modifier.height(2.dp))
-              Text(
-                text = tab.label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = itemTint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
+            Icon(
+              imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+              contentDescription = tab.contentDescription,
+              tint = itemTint,
+              modifier = Modifier.size(24.dp),
+            )
           }
         }
       }
@@ -632,7 +620,7 @@ fun JsonCodeBlock(
       Spacer(Modifier.height(4.dp))
       Text(
         text = code.ifBlank { "{}" },
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+        style = MaterialTheme.typography.bodySmall,
         color = CodeTextLight,
       )
     }
