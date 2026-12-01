@@ -88,7 +88,6 @@ import com.example.ui.screens.AiExecutionAssistantScreen
 import com.example.ui.screens.AiFieldAssistantScreen
 import com.example.ui.screens.AiModelsScreen
 import com.example.ui.screens.AiPreferencesScreen
-import com.example.ui.screens.AiUsageAnalyticsScreen
 import com.example.ui.screens.AiWorkflowCreatorScreen
 import com.example.ui.screens.AiWorkspaceHubScreen
 import com.example.ui.screens.ApprovalsCenterScreen
@@ -714,13 +713,6 @@ private fun LwflowMainShell(
                     onSetModelActive = viewModel::setAiModelActive,
                     onDisconnectModel = viewModel::disconnectAiModel,
                     onDeleteModel = viewModel::deleteAiModel,
-                    onBack = { navController.popBackStack() },
-                  )
-                }
-
-                composable(LwflowRoutes.AI_USAGE) {
-                  AiUsageAnalyticsScreen(
-                    stats = aiUsageStats,
                     onBack = { navController.popBackStack() },
                   )
                 }
