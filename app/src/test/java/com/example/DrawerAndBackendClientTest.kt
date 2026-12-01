@@ -1,9 +1,8 @@
 package com.example
 
-import com.example.data.remote.LwflowBackendClient
 import com.example.ui.LwflowRoutes
 import com.example.ui.components.findAncestorIdsForRoute
-import com.example.ui.components.getExactDrawerMenuTree
+import com.example.ui.components.getThreeLevelDrawerMenuTree
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -17,64 +16,85 @@ import org.robolectric.annotation.Config
 class DrawerAndBackendClientTest {
 
   @Test
-  fun `exact 24 drawer entries match spec and exclude the 5 bottom tabs`() {
-    val tree = getExactDrawerMenuTree()
-    assertEquals(24, tree.size)
+  fun `three-level drawer tree: 6 categories, sections + leaf items preserve all routes`() {
+    val tree = getThreeLevelDrawerMenuTree()
 
-    val expectedTitles =
+    // Six top-level categories, none of which duplicate the 5 bottom-navigation tabs.
+    assertEquals(6, tree.size)
+    val expectedCategories =
       listOf(
-        "Workspace Switcher",
-        "Workspace Management",
-        "Team Members",
-        "Roles & Permissions",
-        "Credentials & Secrets Vault",
-        "Variables & Environments",
-        "Folders & Projects",
-        "MCP Server Manager",
-        "Webhooks",
-        "Custom Node Builder",
-        "API Developer Console",
-        "Data Sources",
-        "Execution Logs",
-        "Analytics & Reports",
-        "Notifications Center",
-        "Schedules & History",
-        "Settings",
-        "Appearance & Themes",
-        "Documentation & Help",
-        "Support Center",
-        "About LWflow",
-        "User Profile",
-        "Subscription & Billing",
-        "Logout",
+        "Workspace & Team",
+        "Settings & Secrets",
+        "Integrations & Automation",
+        "Workflows & Executions",
+        "Analytics & Monitoring",
+        "Help & Account",
       )
-    assertEquals(expectedTitles, tree.map { it.title })
+    assertEquals(expectedCategories, tree.map { it.title })
 
-    // Ensure none of the 5 bottom navigation destinations are duplicated at top-level drawer root
     val forbiddenTopTitles = setOf("Home", "Workflows", "AI", "Chrome", "App Integration Hub")
     assertTrue(tree.none { it.title in forbiddenTopTitles })
+
+    // Every category is an expandable group (has sections), every section holds leaf items.
+    tree.forEach { category ->
+      assertTrue("Category ${category.title} must contain sections", category.children.isNotEmpty())
+      category.children.forEach { section ->
+        assertTrue("Section ${section.title} must contain leaf items", section.children.isNotEmpty())
+        section.children.forEach { leaf ->
+          assertTrue("Leaf ${leaf.title} must not have children", leaf.children.isEmpty())
+          assertTrue("Leaf ${leaf.title} must have a navigable route", leaf.route.isNotBlank())
+        }
+      }
+    }
+
+    // Collect every leaf menu item and verify all pre-existing routes are preserved.
+    val leaves = mutableListOf<com.example.ui.components.DrawerMenuItem>()
+    fun collect(item: com.example.ui.components.DrawerMenuItem) {
+      if (item.children.isEmpty()) leaves += item else item.children.forEach(::collect)
+    }
+    tree.forEach(::collect)
+
+    val expectedLeafRoutes =
+      setOf(
+        LwflowRoutes.WORKSPACE,
+        LwflowRoutes.TEAM_GOVERNANCE,
+        LwflowRoutes.EXECUTIONS,
+        LwflowRoutes.CREDENTIALS,
+        LwflowRoutes.INTEGRATIONS,
+        LwflowRoutes.MCP_HUB,
+        LwflowRoutes.CUSTOM_INTEGRATIONS,
+        LwflowRoutes.DEVELOPER_TOOLS,
+        LwflowRoutes.WORKFLOWS,
+        LwflowRoutes.AI_EXECUTION_ASSISTANT,
+        LwflowRoutes.APPROVALS,
+        LwflowRoutes.THEME_STUDIO,
+        LwflowRoutes.SUPPORT_INFO,
+      )
+    val leafRoutes = leaves.map { it.route }.toSet()
+    assertTrue("Missing routes: ${expectedLeafRoutes - leafRoutes}", expectedLeafRoutes.all { it in leafRoutes })
+
+    // No duplicate leaf ids.
+    val leafIds = leaves.map { it.id }
+    assertEquals(leafIds.size, leafIds.toSet().size)
   }
 
   @Test
-  fun `nested hierarchies reach 3-4 levels and ancestor resolution expands parent chain`() {
-    val tree = getExactDrawerMenuTree()
-    val executionsItem = tree.first { it.id == "executions" }
-    val errorDiag = executionsItem.children.first { it.id == "exec_errors" }
-    val recoveryModes = errorDiag.children.first { it.id == "exec_recovery_modes" }
-    val aiFix = recoveryModes.children.first { it.id == "exec_ai_fix" }
-    assertEquals(LwflowRoutes.EXECUTIONS, aiFix.route)
+  fun `ancestor resolution expands the parent chain for deep links`() {
+    val tree = getThreeLevelDrawerMenuTree()
 
-    val ancestors = findAncestorIdsForRoute(tree, LwflowRoutes.EXECUTIONS)
-    assertTrue("executions" in ancestors)
-    assertTrue("exec_errors" in ancestors)
-    assertTrue("exec_recovery_modes" in ancestors)
-    assertTrue("analytics" in ancestors)
-    assertTrue("schedules" in ancestors)
+    // ai_execution_assistant is 3 levels deep: cat -> sec_errors -> leaf
+    val ancestors = findAncestorIdsForRoute(tree, LwflowRoutes.AI_EXECUTION_ASSISTANT)
+    assertTrue("cat_workflows_executions" in ancestors)
+    assertTrue("sec_errors" in ancestors)
+
+    // A top-level category leaf (Active Workspace) resolves to its category.
+    val wsAncestors = findAncestorIdsForRoute(tree, LwflowRoutes.WORKSPACE)
+    assertTrue("cat_workspace_team" in wsAncestors)
   }
 
   @Test
   fun `LwflowBackendClient validates HTTPS and local emulator URLs only`() {
-    val client = LwflowBackendClient()
+    val client = com.example.data.remote.LwflowBackendClient()
     assertTrue(client.isValidBackendUrl("https://api.lwflow.dev"))
     assertTrue(client.isValidBackendUrl("https://staging.lwflow.dev/"))
     assertTrue(client.isValidBackendUrl("http://10.0.2.2:3000"))
