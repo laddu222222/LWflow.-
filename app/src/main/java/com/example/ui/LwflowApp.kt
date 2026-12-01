@@ -390,6 +390,12 @@ private fun LwflowMainShell(
     scope.launch { drawerState.close() }
   }
 
+  LaunchedEffect(currentRoute) {
+    if (currentRoute != LwflowRoutes.HOME && drawerState.isOpen) {
+      drawerState.close()
+    }
+  }
+
   val activeWsName =
     (dashboardState as? UiState.Success)?.data?.activeWorkspace?.name ?: "Primary Workspace"
   val pendingCount =
@@ -401,6 +407,7 @@ private fun LwflowMainShell(
     session = session,
     activeWorkspaceName = activeWsName,
     activeEnvironment = activeEnvironment,
+    gesturesEnabled = currentRoute == LwflowRoutes.HOME,
     onNavigate = { route ->
       scope.launch { drawerState.close() }
       if (route in primaryTabs.map { it.route }) {

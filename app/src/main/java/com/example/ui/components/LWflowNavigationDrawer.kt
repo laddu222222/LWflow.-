@@ -427,6 +427,7 @@ fun LWflowNavigationDrawer(
   session: AuthSession,
   activeWorkspaceName: String = "Default Workspace",
   activeEnvironment: String = "production",
+  gesturesEnabled: Boolean = true,
   onNavigate: (String) -> Unit,
   onResetOrSignOut: () -> Unit,
   content: @Composable () -> Unit,
@@ -454,6 +455,7 @@ fun LWflowNavigationDrawer(
 
   ModalNavigationDrawer(
     drawerState = drawerState,
+    gesturesEnabled = gesturesEnabled,
     drawerContent = {
       ModalDrawerSheet(
         modifier = Modifier.width(320.dp),
