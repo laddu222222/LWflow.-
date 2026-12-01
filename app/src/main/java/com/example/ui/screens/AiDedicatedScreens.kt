@@ -887,7 +887,13 @@ fun AiModelsProvidersScreen(
         var endpoint by remember(item.providerId, item.endpointUrl) { mutableStateOf(item.endpointUrl) }
         var selectedModel by remember(item.providerId, item.selectedModel) { mutableStateOf(item.selectedModel) }
         var apiKeyInput by remember(item.providerId) { mutableStateOf("") }
+        var confirmClear by remember(item.providerId) { mutableStateOf(false) }
         val isProbing = probingProviderId == item.providerId
+        val isErrorState =
+          !item.verified &&
+            (item.lastStatusNote.contains("error", ignoreCase = true) ||
+              item.lastStatusNote.contains("fail", ignoreCase = true) ||
+              item.lastStatusNote.contains("invalid", ignoreCase = true))
 
         LwflowGlassCard(highlightBorder = item.verified, modifier = Modifier.fillMaxWidth()) {
           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -896,50 +902,65 @@ fun AiModelsProvidersScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text(item.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+              Text(
+                text = item.displayName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              Spacer(Modifier.width(8.dp))
               StatusPill(
-                label = if (item.verified) "Connected" else "Not Verified",
-                tone = if (item.verified) PillTone.SUCCESS else PillTone.WARNING,
+                label =
+                  when {
+                    item.verified -> "Connected"
+                    isErrorState -> "Error"
+                    else -> "Not Verified"
+                  },
+                tone =
+                  when {
+                    item.verified -> PillTone.SUCCESS
+                    isErrorState -> PillTone.ERROR
+                    else -> PillTone.WARNING
+                  },
               )
             }
-            Text(
-              text = "${item.lastStatusNote}${if (item.maskedKeyHint.isNotBlank()) " • Key ${item.maskedKeyHint}" else ""}",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (item.lastStatusNote.isNotBlank() || item.maskedKeyHint.isNotBlank()) {
+              Text(
+                text = "${item.lastStatusNote}${if (item.maskedKeyHint.isNotBlank()) " • Key ${item.maskedKeyHint}" else ""}",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isErrorState) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+
+            OutlinedTextField(
+              value = selectedModel,
+              onValueChange = { selectedModel = it },
+              label = { Text("Model Name") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("provider_model_${item.providerId}"),
             )
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              items(item.availableModels) { m ->
-                FilterChip(
-                  selected = selectedModel == m,
-                  onClick = { selectedModel = m },
-                  label = { Text(m) },
-                )
-              }
-            }
-
-            if (item.providerId != "gemini") {
-              OutlinedTextField(
-                value = endpoint,
-                onValueChange = { endpoint = it },
-                label = { Text("Base API Endpoint URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-              )
-              OutlinedTextField(
-                value = apiKeyInput,
-                onValueChange = { apiKeyInput = it },
-                label = { Text(if (item.hasKey) "Replace API Key (${item.maskedKeyHint})" else "API Key (Keystore encrypted)") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-              )
-            }
+            OutlinedTextField(
+              value = apiKeyInput,
+              onValueChange = { apiKeyInput = it },
+              label = { Text(if (item.hasKey) "API Key (${item.maskedKeyHint})" else "API Key") },
+              visualTransformation = PasswordVisualTransformation(),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("provider_key_${item.providerId}"),
+            )
+            OutlinedTextField(
+              value = endpoint,
+              onValueChange = { endpoint = it },
+              label = { Text("Base URL") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("provider_url_${item.providerId}"),
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
               Button(
                 onClick = {
-                  onSaveAndTestProvider(item.providerId, endpoint, selectedModel, apiKeyInput)
+                  onSaveAndTestProvider(item.providerId, endpoint.trim(), selectedModel.trim(), apiKeyInput.trim())
                   apiKeyInput = ""
                 },
                 enabled = probingProviderId == null,
@@ -952,14 +973,14 @@ fun AiModelsProvidersScreen(
                 } else {
                   Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text(if (item.providerId == "gemini") "Verify Gemini" else "Save & Test")
+                  Text("Save & Test")
                 }
               }
               if (item.hasKey || item.verified) {
                 OutlinedButton(
-                  onClick = { onDisconnectProvider(item.providerId) },
+                  onClick = { confirmClear = true },
                   colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("provider_clear_${item.providerId}"),
                 ) {
                   Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(4.dp))
@@ -968,6 +989,28 @@ fun AiModelsProvidersScreen(
               }
             }
           }
+        }
+
+        if (confirmClear) {
+          androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear ${item.displayName}?") },
+            text = { Text("Workflows or AI nodes using ${item.displayName} will stop working until you re-enter and verify credentials.") },
+            confirmButton = {
+              TextButton(
+                onClick = {
+                  confirmClear = false
+                  apiKeyInput = ""
+                  onDisconnectProvider(item.providerId)
+                }
+              ) {
+                Text("Clear", color = MaterialTheme.colorScheme.error)
+              }
+            },
+            dismissButton = {
+              TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+            },
+          )
         }
       }
     }
