@@ -6,9 +6,11 @@ import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -424,7 +426,7 @@ private fun LwflowMainShell(
           },
           contentWindowInsets = WindowInsets(0, 0, 0, 0),
           bottomBar = {
-            if (showPrimaryChrome && !useRail) {
+            if (showPrimaryChrome && !useRail && !WindowInsets.isImeVisible) {
               FloatingGlassBottomBar(
                 tabs = primaryTabs,
                 currentRoute = currentRoute,
@@ -531,21 +533,16 @@ private fun LwflowMainShell(
                 }
 
                 composable(LwflowRoutes.AI_HUB) {
-                  AiWorkspaceHubScreen(
-                    dashboardState = dashboardState,
-                    aiProviders = aiProviders,
-                    aiPreferences = aiPreferences,
-                    aiUsageStats = aiUsageStats,
-                    onOpenWorkflowCreator = { navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true } },
-                    onOpenAiChat = { navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true } },
-                    onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
-                    onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
-                    onOpenExecutionAssistant = { navController.navigate(LwflowRoutes.AI_EXECUTION_ASSISTANT) { launchSingleTop = true } },
-                    onOpenFieldAssistant = { navController.navigate(LwflowRoutes.AI_FIELD_ASSISTANT) { launchSingleTop = true } },
+                  AiChatScreen(
+                    messages = aiChatMessages,
+                    isSending = isSendingAiChat,
+                    defaultModelId = aiPreferences.defaultModelId,
+                    onSendMessage = viewModel::sendAiChatMessage,
+                    onClearChat = viewModel::clearAiChat,
                     onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
-                    onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
-                    onOpenUsageAnalytics = { navController.navigate(LwflowRoutes.AI_USAGE) { launchSingleTop = true } },
-                    onOpenAiPreferences = { navController.navigate(LwflowRoutes.AI_PREFERENCES) { launchSingleTop = true } },
+                    onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                    isPrimaryTab = true,
+                    onBack = null,
                   )
                 }
 
@@ -619,6 +616,9 @@ private fun LwflowMainShell(
                     defaultModelId = aiPreferences.defaultModelId,
                     onSendMessage = viewModel::sendAiChatMessage,
                     onClearChat = viewModel::clearAiChat,
+                    onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
+                    onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                    isPrimaryTab = false,
                     onBack = { navController.popBackStack() },
                   )
                 }

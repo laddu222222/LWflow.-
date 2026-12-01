@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Intent
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,11 +16,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -38,6 +49,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
@@ -46,8 +58,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +113,7 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.pillTone
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiChatScreen(
   messages: List<AiConversationMessage>,
@@ -105,12 +121,54 @@ fun AiChatScreen(
   defaultModelId: String,
   onSendMessage: (String, String) -> Unit,
   onClearChat: () -> Unit,
-  onBack: () -> Unit,
+  onOpenModels: () -> Unit = {},
+  onOpenWorkflows: () -> Unit = {},
+  isPrimaryTab: Boolean = false,
+  onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
-  BackHandler(onBack = onBack)
+  if (onBack != null) {
+    BackHandler(onBack = onBack)
+  }
+  val context = LocalContext.current
   var input by remember { mutableStateOf("") }
+  var showAttachMenu by remember { mutableStateOf(false) }
+  var attachedNames by remember { mutableStateOf<List<String>>(emptyList()) }
+  var composerNotice by remember { mutableStateOf<String?>(null) }
   val listState = rememberLazyListState()
+
+  val docPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        var name = "attachment"
+        var sizeBytes = 0L
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+          val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+          if (cursor.moveToFirst()) {
+            if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
+            if (sizeIdx >= 0) sizeBytes = cursor.getLong(sizeIdx)
+          }
+        }
+        if (sizeBytes > 5 * 1024 * 1024) {
+          composerNotice = "File exceeds 5 MB limit."
+        } else {
+          attachedNames = (attachedNames + name).distinct()
+          composerNotice = null
+        }
+      }
+    }
+
+  val voiceLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      if (result.resultCode == Activity.RESULT_OK) {
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (!spoken.isNullOrEmpty()) {
+          input = if (input.isBlank()) spoken else "${input.trimEnd()} $spoken"
+          composerNotice = null
+        }
+      }
+    }
 
   LaunchedEffect(messages.size, isSending) {
     if (messages.isNotEmpty()) {
@@ -126,8 +184,10 @@ fun AiChatScreen(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         title = { Text("AI Chat", fontWeight = FontWeight.Bold) },
         navigationIcon = {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          if (onBack != null) {
+            IconButton(onClick = onBack) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
           }
         },
         actions = {
@@ -138,11 +198,12 @@ fun AiChatScreen(
       )
     },
   ) { innerPadding ->
+    val imeVisible = WindowInsets.isImeVisible
     Column(
       modifier =
         Modifier.fillMaxSize()
           .padding(innerPadding)
-          .navigationBarsPadding()
+          .consumeWindowInsets(innerPadding)
           .imePadding(),
     ) {
       LazyColumn(
@@ -169,17 +230,28 @@ fun AiChatScreen(
                 ),
               modifier = Modifier.widthIn(max = 520.dp),
             ) {
-              Text(
-                text = msg.text,
-                style = MaterialTheme.typography.bodyMedium,
-                color =
-                  when {
-                    msg.isError -> MaterialTheme.colorScheme.onErrorContainer
-                    msg.isUser -> MaterialTheme.colorScheme.onPrimary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                  },
-                modifier = Modifier.padding(14.dp),
-              )
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                  text = msg.text,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color =
+                    when {
+                      msg.isError -> MaterialTheme.colorScheme.onErrorContainer
+                      msg.isUser -> MaterialTheme.colorScheme.onPrimary
+                      else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                if (!msg.isUser && !msg.isError && msg.text.contains("workflow", ignoreCase = true)) {
+                  TextButton(
+                    onClick = onOpenWorkflows,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                  ) {
+                    Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Workflows")
+                  }
+                }
+              }
             }
           }
         }
@@ -193,30 +265,132 @@ fun AiChatScreen(
         }
       }
 
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+      Column(
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = if (isPrimaryTab && !imeVisible) 92.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        OutlinedTextField(
-          value = input,
-          onValueChange = { input = it },
-          label = { Text("Ask about nodes, HTTP, MCP or debugging") },
-          maxLines = 4,
-          modifier = Modifier.weight(1f).testTag("ai_chat_input"),
-        )
-        Button(
-          onClick = {
-            val text = input.trim()
-            if (text.isNotEmpty()) {
-              input = ""
-              onSendMessage(text, defaultModelId)
+        if (!composerNotice.isNullOrBlank()) {
+          Text(
+            text = composerNotice.orEmpty(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
+        if (attachedNames.isNotEmpty()) {
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(attachedNames, key = { it }) { fileName ->
+              InputChip(
+                selected = true,
+                onClick = { attachedNames = attachedNames - fileName },
+                label = { Text(fileName, maxLines = 1) },
+                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove $fileName", modifier = Modifier.size(14.dp)) },
+              )
             }
-          },
-          enabled = input.isNotBlank() && !isSending,
-          modifier = Modifier.defaultMinSize(minWidth = 52.dp, minHeight = 52.dp).testTag("ai_chat_send_button"),
+          }
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.Bottom,
         ) {
-          Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
+          Box {
+            IconButton(
+              onClick = { showAttachMenu = true },
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_attach_button"),
+            ) {
+              Icon(Icons.Default.Add, contentDescription = "Attach file")
+            }
+            DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+              DropdownMenuItem(
+                text = { Text("Image") },
+                onClick = {
+                  showAttachMenu = false
+                  docPickerLauncher.launch(arrayOf("image/*"))
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("Document / JSON / Text") },
+                onClick = {
+                  showAttachMenu = false
+                  docPickerLauncher.launch(arrayOf("application/json", "text/*", "application/pdf"))
+                },
+              )
+            }
+          }
+          IconButton(
+            onClick = {
+              val raw = input.trim()
+              if (raw.isEmpty()) {
+                composerNotice = "Enter a task description first to enhance it."
+              } else {
+                input = "Automate: $raw\n• Trigger: specify schedule or event\n• Actions & destination: confirm target app/channel\n• Approval: require confirmation before external writes"
+                composerNotice = null
+              }
+            },
+            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_enhance_button"),
+          ) {
+            Icon(Icons.Default.AutoAwesome, contentDescription = "Enhance prompt")
+          }
+          OutlinedTextField(
+            value = input,
+            onValueChange = { input = it },
+            placeholder = { Text("Describe a workflow or ask LWflow AI") },
+            minLines = 1,
+            maxLines = 5,
+            modifier = Modifier.weight(1f).testTag("ai_chat_input"),
+          )
+          IconButton(
+            onClick = {
+              try {
+                val intent =
+                  Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your workflow request")
+                  }
+                voiceLauncher.launch(intent)
+              } catch (_: Exception) {
+                composerNotice = "Speech recognition is unavailable on this device."
+              }
+            },
+            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_mic_button"),
+          ) {
+            Icon(Icons.Default.Mic, contentDescription = "Voice input")
+          }
+          Button(
+            onClick = {
+              val text = input.trim()
+              if (text.isNotEmpty()) {
+                val withAttachments =
+                  if (attachedNames.isEmpty()) text
+                  else "$text\n[Attached: ${attachedNames.joinToString(", ")}]"
+                input = ""
+                attachedNames = emptyList()
+                composerNotice = null
+                onSendMessage(withAttachments, defaultModelId)
+              }
+            },
+            enabled = input.isNotBlank() && !isSending,
+            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_send_button"),
+          ) {
+            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
+          }
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.Start,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          TextButton(
+            onClick = onOpenModels,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            modifier = Modifier.testTag("ai_chat_model_selector"),
+          ) {
+            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Model: $defaultModelId", style = MaterialTheme.typography.labelSmall)
+          }
         }
       }
     }
