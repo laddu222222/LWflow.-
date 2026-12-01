@@ -1,0 +1,398 @@
+package com.example.data.remote.ai
+
+import com.example.data.security.AndroidKeystoreVault
+import com.example.domain.model.AiConnectionMode
+import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiModelConnectionStatus
+import com.example.domain.model.AiProtocol
+
+class NoConnectedAiModelException(
+  message: String = "No connected AI model configured. Open AI Models to connect and test a model.",
+) : IllegalStateException(message)
+
+interface AiSecretStore {
+  fun storeSecret(alias: String, rawSecret: String): Boolean
+  fun readSecret(alias: String): String?
+  fun deleteSecret(alias: String)
+}
+
+class KeystoreAiSecretStore(
+  private val vault: AndroidKeystoreVault,
+) : AiSecretStore {
+  override fun storeSecret(alias: String, rawSecret: String): Boolean = vault.storeSecret(alias, rawSecret)
+  override fun readSecret(alias: String): String? = vault.readSecret(alias)
+  override fun deleteSecret(alias: String) = vault.deleteSecret(alias)
+}
+
+data class SaveModelOutcome(
+  val updatedModels: List<AiModelConfig>,
+  val savedConfig: AiModelConfig?,
+  val testResult: AiConnectionTestResult?,
+  val validationError: String? = null,
+)
+
+class AiModelService(
+  private val secretStore: AiSecretStore,
+  private val adapterRouter: AiAdapterRouter = AiAdapterRouter(),
+) {
+  suspend fun saveAndTestModel(
+    existingModels: List<AiModelConfig>,
+    editingModelId: String?,
+    mode: AiConnectionMode,
+    modelName: String,
+    rawApiKey: String,
+    rawBaseUrl: String,
+  ): SaveModelOutcome {
+    val cleanModel = modelName.trim()
+    val cleanKey = rawApiKey.trim()
+    if (cleanModel.isEmpty()) {
+      return SaveModelOutcome(
+        updatedModels = existingModels,
+        savedConfig = null,
+        testResult = null,
+        validationError = "Model Name is required.",
+      )
+    }
+
+    val existingTarget = editingModelId?.let { id -> existingModels.firstOrNull { it.id == id } }
+    if (cleanKey.isEmpty() && (existingTarget == null || !existingTarget.hasKey)) {
+      return SaveModelOutcome(
+        updatedModels = existingModels,
+        savedConfig = null,
+        testResult = null,
+        validationError = "API Key is required.",
+      )
+    }
+
+    val normalizedUrl: String
+    val providerName: String
+    val protocol: AiProtocol
+
+    when (mode) {
+      AiConnectionMode.CUSTOM -> {
+        val urlCheck = AiProviderRegistry.validateCustomEndpointUrl(rawBaseUrl)
+        if (urlCheck.isFailure) {
+          return SaveModelOutcome(
+            updatedModels = existingModels,
+            savedConfig = null,
+            testResult = null,
+            validationError = urlCheck.exceptionOrNull()?.message ?: "Invalid Base URL.",
+          )
+        }
+        normalizedUrl = urlCheck.getOrThrow()
+        providerName = "Custom HTTPS"
+        protocol = AiProtocol.OPENAI_COMPATIBLE
+      }
+      AiConnectionMode.DIRECT_API -> {
+        val resolved = AiProviderRegistry.resolveDirectApiProvider(cleanModel)
+        if (resolved.isFailure) {
+          return SaveModelOutcome(
+            updatedModels = existingModels,
+            savedConfig = null,
+            testResult = null,
+            validationError = resolved.exceptionOrNull()?.message ?: "Unsupported Direct API model.",
+          )
+        }
+        val spec = resolved.getOrThrow()
+        normalizedUrl = ""
+        providerName = spec.providerName
+        protocol = spec.protocol
+      }
+    }
+
+    val candidateDraft =
+      (existingTarget ?: AiModelConfig(mode = mode, modelName = cleanModel)).copy(
+        mode = mode,
+        modelName = cleanModel,
+        baseUrl = normalizedUrl,
+        resolvedProviderName = providerName,
+        resolvedProtocol = protocol,
+      )
+
+    val duplicate =
+      existingModels.firstOrNull {
+        it.id != candidateDraft.id && it.duplicateSignature() == candidateDraft.duplicateSignature()
+      }
+    if (duplicate != null) {
+      return SaveModelOutcome(
+        updatedModels = existingModels,
+        savedConfig = null,
+        testResult = null,
+        validationError = "A ${mode.label} configuration for '$cleanModel' already exists.",
+      )
+    }
+
+    val effectiveKey =
+      if (cleanKey.isNotEmpty()) {
+        if (!secretStore.storeSecret(candidateDraft.secretAlias(), cleanKey)) {
+          return SaveModelOutcome(
+            updatedModels = existingModels,
+            savedConfig = null,
+            testResult = null,
+            validationError = "Unable to store API Key securely in Android Keystore.",
+          )
+        }
+        cleanKey
+      } else {
+        secretStore.readSecret(candidateDraft.secretAlias())?.trim().orEmpty()
+      }
+
+    if (effectiveKey.isEmpty()) {
+      return SaveModelOutcome(
+        updatedModels = existingModels,
+        savedConfig = null,
+        testResult = null,
+        validationError = "Stored API Key is unavailable. Please re-enter your API Key.",
+      )
+    }
+
+    val testResult = adapterRouter.testConnection(candidateDraft, effectiveKey)
+    val shouldBeActive = testResult.ok
+    val hasOtherDefault = existingModels.any { it.id != candidateDraft.id && it.isDefault && it.isUsableForInference }
+    val shouldBeDefault =
+      when {
+        !testResult.ok -> false
+        existingTarget?.isDefault == true -> true
+        !hasOtherDefault -> true
+        else -> false
+      }
+
+    val finalConfig =
+      candidateDraft.copy(
+        hasKey = true,
+        maskedKeyHint = AndroidKeystoreVault.maskSecret(effectiveKey),
+        status = if (testResult.ok) AiModelConnectionStatus.CONNECTED else AiModelConnectionStatus.FAILED,
+        isActive = shouldBeActive,
+        isDefault = shouldBeDefault,
+        lastResponseTimeMs = testResult.responseTimeMs,
+        lastTestedEpochMs = testResult.testedAtEpochMs,
+        lastErrorMessage = if (testResult.ok) null else testResult.errorMessage,
+      )
+
+    val nextList =
+      if (existingTarget != null) {
+        existingModels.map { item ->
+          when {
+            item.id == finalConfig.id -> finalConfig
+            shouldBeDefault -> item.copy(isDefault = false)
+            else -> item
+          }
+        }
+      } else {
+        val base =
+          if (shouldBeDefault) existingModels.map { it.copy(isDefault = false) }
+          else existingModels
+        listOf(finalConfig) + base
+      }
+
+    return SaveModelOutcome(
+      updatedModels = normalizeDefaultSelection(nextList),
+      savedConfig = finalConfig,
+      testResult = testResult,
+    )
+  }
+
+  suspend fun testExistingModel(
+    existingModels: List<AiModelConfig>,
+    modelId: String,
+  ): SaveModelOutcome {
+    val target =
+      existingModels.firstOrNull { it.id == modelId }
+        ?: return SaveModelOutcome(existingModels, null, null, "Model configuration not found.")
+
+    val key = secretStore.readSecret(target.secretAlias())?.trim().orEmpty()
+    if (key.isEmpty()) {
+      val failed =
+        target.copy(
+          hasKey = false,
+          maskedKeyHint = "",
+          status = AiModelConnectionStatus.FAILED,
+          isActive = false,
+          isDefault = false,
+          lastErrorMessage = "No API Key found in Keystore. Edit or reconnect to provide an API Key.",
+          lastTestedEpochMs = System.currentTimeMillis(),
+        )
+      return SaveModelOutcome(
+        updatedModels = normalizeDefaultSelection(existingModels.map { if (it.id == modelId) failed else it }),
+        savedConfig = failed,
+        testResult =
+          AiConnectionTestResult(
+            ok = false,
+            httpStatusCode = 0,
+            responseTimeMs = 0L,
+            testedAtEpochMs = failed.lastTestedEpochMs,
+            errorMessage = failed.lastErrorMessage,
+          ),
+      )
+    }
+
+    val testResult = adapterRouter.testConnection(target, key)
+    val hasOtherDefault = existingModels.any { it.id != target.id && it.isDefault && it.isUsableForInference }
+    val nextActive = testResult.ok
+    val nextDefault = if (testResult.ok) (target.isDefault || !hasOtherDefault) else false
+
+    val updatedTarget =
+      target.copy(
+        hasKey = true,
+        maskedKeyHint = AndroidKeystoreVault.maskSecret(key),
+        status = if (testResult.ok) AiModelConnectionStatus.CONNECTED else AiModelConnectionStatus.FAILED,
+        isActive = nextActive,
+        isDefault = nextDefault,
+        lastResponseTimeMs = testResult.responseTimeMs,
+        lastTestedEpochMs = testResult.testedAtEpochMs,
+        lastErrorMessage = if (testResult.ok) null else testResult.errorMessage,
+      )
+
+    val nextList =
+      existingModels.map { item ->
+        when {
+          item.id == updatedTarget.id -> updatedTarget
+          nextDefault -> item.copy(isDefault = false)
+          else -> item
+        }
+      }
+    return SaveModelOutcome(
+      updatedModels = normalizeDefaultSelection(nextList),
+      savedConfig = updatedTarget,
+      testResult = testResult,
+    )
+  }
+
+  fun disconnectModel(
+    existingModels: List<AiModelConfig>,
+    modelId: String,
+  ): List<AiModelConfig> {
+    val target = existingModels.firstOrNull { it.id == modelId } ?: return existingModels
+    secretStore.deleteSecret(target.secretAlias())
+    val updated =
+      existingModels.map { item ->
+        if (item.id == modelId) {
+          item.copy(
+            hasKey = false,
+            maskedKeyHint = "",
+            isActive = false,
+            isDefault = false,
+            status = AiModelConnectionStatus.DISCONNECTED,
+            lastErrorMessage = null,
+          )
+        } else {
+          item
+        }
+      }
+    return normalizeDefaultSelection(updated)
+  }
+
+  fun deleteModel(
+    existingModels: List<AiModelConfig>,
+    modelId: String,
+  ): List<AiModelConfig> {
+    val target = existingModels.firstOrNull { it.id == modelId } ?: return existingModels
+    secretStore.deleteSecret(target.secretAlias())
+    return normalizeDefaultSelection(existingModels.filterNot { it.id == modelId })
+  }
+
+  fun setDefaultModel(
+    existingModels: List<AiModelConfig>,
+    modelId: String,
+  ): Result<List<AiModelConfig>> {
+    val target =
+      existingModels.firstOrNull { it.id == modelId }
+        ?: return Result.failure(IllegalArgumentException("Model not found."))
+    if (!target.isVerifiedConnected) {
+      return Result.failure(IllegalStateException("Test and connect '${target.modelName}' before setting it as default."))
+    }
+    val updated =
+      existingModels.map { item ->
+        if (item.id == modelId) item.copy(isDefault = true, isActive = true)
+        else item.copy(isDefault = false)
+      }
+    return Result.success(updated)
+  }
+
+  fun setModelActive(
+    existingModels: List<AiModelConfig>,
+    modelId: String,
+    active: Boolean,
+  ): Result<List<AiModelConfig>> {
+    val target =
+      existingModels.firstOrNull { it.id == modelId }
+        ?: return Result.failure(IllegalArgumentException("Model not found."))
+    if (active && !target.isVerifiedConnected) {
+      return Result.failure(IllegalStateException("Connect '${target.modelName}' via Save & Test before activating."))
+    }
+    val updated =
+      existingModels.map { item ->
+        if (item.id == modelId) {
+          item.copy(
+            isActive = active,
+            isDefault = if (active) item.isDefault else false,
+          )
+        } else {
+          item
+        }
+      }
+    return Result.success(normalizeDefaultSelection(updated))
+  }
+
+  fun resolveUsableModel(
+    models: List<AiModelConfig>,
+    preferredIdOrName: String? = null,
+  ): Result<AiModelConfig> {
+    val cleanPref = preferredIdOrName?.trim().orEmpty()
+    val usable = models.filter { it.isUsableForInference }
+    if (usable.isEmpty()) {
+      return Result.failure(NoConnectedAiModelException())
+    }
+    val matched =
+      if (cleanPref.isNotEmpty()) {
+        usable.firstOrNull { it.id == cleanPref }
+          ?: usable.firstOrNull { it.modelName.equals(cleanPref, ignoreCase = true) }
+      } else {
+        null
+      }
+    return Result.success(
+      matched
+        ?: usable.firstOrNull { it.isDefault }
+        ?: usable.first()
+    )
+  }
+
+  suspend fun generateWithConfiguredModel(
+    models: List<AiModelConfig>,
+    preferredIdOrName: String? = null,
+    systemPrompt: String,
+    messages: List<AiChatTurn>,
+    temperature: Float = 0.7f,
+    maxTokens: Int = 2048,
+    expectJson: Boolean = false,
+  ): Result<AiGenerationResponse> {
+    val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
+    val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
+    if (apiKey.isEmpty()) {
+      return Result.failure(
+        NoConnectedAiModelException("API Key for '${resolved.modelName}' is missing. Reconnect it in AI Models.")
+      )
+    }
+    return adapterRouter.generateText(
+      config = resolved,
+      apiKey = apiKey,
+      systemPrompt = systemPrompt,
+      messages = messages,
+      temperature = temperature,
+      maxTokens = maxTokens,
+      expectJson = expectJson,
+    )
+  }
+
+  private fun normalizeDefaultSelection(list: List<AiModelConfig>): List<AiModelConfig> {
+    val usableIds = list.filter { it.isUsableForInference }.map { it.id }
+    if (usableIds.isEmpty()) {
+      return list.map { if (it.isDefault) it.copy(isDefault = false) else it }
+    }
+    val currentDefaultId = list.firstOrNull { it.isDefault && it.isUsableForInference }?.id ?: usableIds.first()
+    return list.map { item ->
+      val shouldBeDefault = item.id == currentDefaultId
+      if (item.isDefault != shouldBeDefault) item.copy(isDefault = shouldBeDefault) else item
+    }
+  }
+}

@@ -500,144 +500,6 @@ data class PendingApprovalRequest(
   val createdAtEpochMs: Long = System.currentTimeMillis(),
 )
 
-data class AiProviderConnection(
-  val providerId: String,
-  val displayName: String,
-  val endpointUrl: String,
-  val selectedModel: String,
-  val availableModels: List<String>,
-  val maskedKeyHint: String = "",
-  val hasKey: Boolean = false,
-  val verified: Boolean = false,
-  val lastStatusNote: String = "Not tested",
-  val lastCheckedEpochMs: Long = 0L,
-) {
-  fun toJson(): JSONObject =
-    JSONObject()
-      .put("providerId", providerId)
-      .put("displayName", displayName)
-      .put("endpointUrl", endpointUrl)
-      .put("selectedModel", selectedModel)
-      .put("availableModels", JSONArray(availableModels))
-      .put("maskedKeyHint", maskedKeyHint)
-      .put("hasKey", hasKey)
-      .put("verified", verified)
-      .put("lastStatusNote", lastStatusNote)
-      .put("lastCheckedEpochMs", lastCheckedEpochMs)
-
-  companion object {
-    fun defaultCatalog(): List<AiProviderConnection> =
-      listOf(
-        AiProviderConnection(
-          providerId = "gemini",
-          displayName = "Google Gemini (Firebase AI Logic)",
-          endpointUrl = "firebase://ai-logic",
-          selectedModel = "gemini-3.8-flash",
-          availableModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon"),
-          hasKey = true,
-          verified = true,
-          lastStatusNote = "Active via Firebase AI Logic & App Check",
-        ),
-        AiProviderConnection(
-          providerId = "openai",
-          displayName = "OpenAI API",
-          endpointUrl = "https://api.openai.com/v1",
-          selectedModel = "gpt-4.1-mini",
-          availableModels = listOf("gpt-4.1-mini", "gpt-4o", "o4-mini"),
-          lastStatusNote = "Add API key & test HTTPS connection",
-        ),
-        AiProviderConnection(
-          providerId = "anthropic",
-          displayName = "Anthropic Claude",
-          endpointUrl = "https://api.anthropic.com/v1",
-          selectedModel = "claude-sonnet-4",
-          availableModels = listOf("claude-sonnet-4", "claude-3-7-sonnet", "claude-3-5-haiku"),
-          lastStatusNote = "Add API key & test HTTPS connection",
-        ),
-        AiProviderConnection(
-          providerId = "groq",
-          displayName = "Groq Cloud",
-          endpointUrl = "https://api.groq.com/openai/v1",
-          selectedModel = "llama-3.3-70b-versatile",
-          availableModels = listOf("llama-3.3-70b-versatile", "mixtral-8x7b-32768"),
-          lastStatusNote = "Add API key & test HTTPS connection",
-        ),
-        AiProviderConnection(
-          providerId = "openrouter",
-          displayName = "OpenRouter",
-          endpointUrl = "https://openrouter.ai/api/v1",
-          selectedModel = "anthropic/claude-sonnet-4",
-          availableModels = listOf("anthropic/claude-sonnet-4", "openai/gpt-4.1-mini", "meta-llama/llama-3.3-70b-instruct"),
-          lastStatusNote = "Add API key & test HTTPS connection",
-        ),
-        AiProviderConnection(
-          providerId = "ollama",
-          displayName = "Ollama / Custom OpenAI-Compatible",
-          endpointUrl = "http://10.0.2.2:11434",
-          selectedModel = "llama3.2",
-          availableModels = listOf("llama3.2", "qwen2.5-coder", "mistral"),
-          lastStatusNote = "Test local tunnel or HTTPS endpoint",
-        ),
-      )
-
-    fun parseList(raw: String): List<AiProviderConnection> {
-      val defaults = defaultCatalog()
-      if (raw.isBlank() || raw == "[]") return defaults
-      return runCatching {
-        val arr = JSONArray(raw)
-        val byId =
-          buildMap {
-            for (i in 0 until arr.length()) {
-              val obj = arr.optJSONObject(i) ?: continue
-              val id = obj.optString("providerId")
-              if (id.isBlank()) continue
-              val modelsArr = obj.optJSONArray("availableModels")
-              val models =
-                buildList {
-                  if (modelsArr != null) {
-                    for (m in 0 until modelsArr.length()) {
-                      val v = modelsArr.optString(m)
-                      if (v.isNotBlank()) add(v)
-                    }
-                  }
-                }
-              put(
-                id,
-                AiProviderConnection(
-                  providerId = id,
-                  displayName = obj.optString("displayName", id),
-                  endpointUrl = obj.optString("endpointUrl"),
-                  selectedModel = obj.optString("selectedModel"),
-                  availableModels = models,
-                  maskedKeyHint = obj.optString("maskedKeyHint"),
-                  hasKey = obj.optBoolean("hasKey", false),
-                  verified = obj.optBoolean("verified", false),
-                  lastStatusNote = obj.optString("lastStatusNote", "Not tested"),
-                  lastCheckedEpochMs = obj.optLong("lastCheckedEpochMs", 0L),
-                ),
-              )
-            }
-          }
-        defaults.map { base ->
-          val saved = byId[base.providerId] ?: return@map base
-          base.copy(
-            endpointUrl = saved.endpointUrl.ifBlank { base.endpointUrl },
-            selectedModel = saved.selectedModel.ifBlank { base.selectedModel },
-            maskedKeyHint = saved.maskedKeyHint,
-            hasKey = saved.hasKey,
-            verified = saved.verified,
-            lastStatusNote = saved.lastStatusNote.ifBlank { base.lastStatusNote },
-            lastCheckedEpochMs = saved.lastCheckedEpochMs,
-          )
-        }
-      }.getOrDefault(defaults)
-    }
-
-    fun serializeList(list: List<AiProviderConnection>): String =
-      JSONArray(list.map { it.toJson() }).toString()
-  }
-}
-
 data class AiUsageStats(
   val totalRequests: Int = 0,
   val successfulRequests: Int = 0,
@@ -714,8 +576,8 @@ data class AiUsageStats(
 }
 
 data class AiPreferencesState(
-  val defaultModelId: String = "gemini-3.8-flash",
-  val fallbackModelId: String = "gemini-3.5-flash-lite",
+  val defaultModelId: String = "",
+  val fallbackModelId: String = "",
   val streamingEnabled: Boolean = true,
   val privacyRedactionEnabled: Boolean = true,
   val inlineAutoSuggest: Boolean = true,

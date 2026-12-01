@@ -1,8 +1,11 @@
 package com.example.domain.engine
 
-import android.content.Context
 import android.util.Log
-import com.example.data.remote.initializeFirebaseSafely
+import com.example.data.remote.ai.AiChatTurn
+import com.example.data.remote.ai.AiModelService
+import com.example.data.remote.ai.AiProviderRegistry
+import com.example.data.remote.ai.NoConnectedAiModelException
+import com.example.domain.model.AiModelConfig
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowDocument
@@ -10,18 +13,7 @@ import com.example.domain.model.WorkflowExecution
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
 import com.example.domain.model.WorkflowValidationResult
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -82,238 +74,226 @@ data class AiErrorDiagnosis(
 object AiWorkflowGenerator {
   private const val TAG = "AiWorkflowGenerator"
 
-  fun resolveGeminiModelId(displayOrWire: String): String {
-    val lower = displayOrWire.lowercase()
-    return when {
-      lower.contains("3.5") || lower.contains("lite") -> "gemini-3.5-flash-lite"
-      lower.contains("4") || lower.contains("argon") -> "gemini-4-argon"
-      else -> "gemini-3.8-flash"
-    }
-  }
-
-  private val enhanceSchema by lazy {
-    Schema.obj(
-      properties =
-        mapOf(
-          "structuredPrompt" to Schema.string(description = "Clean rewritten automation specification without inventing emails/secrets"),
-          "triggerSummary" to Schema.string(description = "Plain-language summary of the starting trigger"),
-          "actionsSummary" to Schema.string(description = "Ordered plain-language summary of workflow actions"),
-          "assumptions" to Schema.array(items = Schema.string(), description = "Explicit operational assumptions or integration prerequisites"),
-          "clarificationQuestion" to Schema.string(description = "Optional question if critical user info is missing", nullable = true),
-        ),
-      optionalProperties = listOf("clarificationQuestion"),
-    )
-  }
-
-  private val workflowSchema by lazy {
-    val nodeSchema =
-      Schema.obj(
-        properties =
-          mapOf(
-            "id" to Schema.string(description = "Short unique node identifier like node_1"),
-            "label" to Schema.string(description = "Human-readable step title"),
-            "nodeType" to
-              Schema.enumeration(
-                values = WorkflowNodeType.entries.map { it.wireValue },
-                description = "Canonical LWflow node type wireValue",
-              ),
-            "integrationId" to Schema.string(description = "App/integration ID if applicable, else empty string"),
-            "configSummary" to Schema.string(description = "Concise step configuration summary"),
-            "endpointOrExpression" to Schema.string(description = "HTTPS endpoint, cron expression, or condition expression"),
-            "payloadTemplate" to Schema.string(description = "JSON payload template or prompt instruction"),
-          ),
-        optionalProperties = listOf("integrationId", "endpointOrExpression", "payloadTemplate"),
-      )
-
-    Schema.obj(
-      properties =
-        mapOf(
-          "title" to Schema.string(description = "Short descriptive workflow title"),
-          "description" to Schema.string(description = "Clear summary of what this automation does"),
-          "requiredAppIds" to Schema.array(items = Schema.string(), description = "Integration IDs needed e.g. gmail, telegram, slack, gemini, http"),
-          "steps" to Schema.array(items = nodeSchema, description = "Ordered list of workflow nodes starting with a trigger"),
-          "testPlan" to Schema.array(items = Schema.string(), description = "Safe verification steps for testing the workflow"),
-          "clarificationQuestion" to Schema.string(description = "Optional missing requirement question", nullable = true),
-        ),
-      optionalProperties = listOf("testPlan", "clarificationQuestion"),
-    )
-  }
-
-  private val diagnosisSchema by lazy {
-    Schema.obj(
-      properties =
-        mapOf(
-          "errorCategory" to Schema.string(description = "Category like Authentication Error, Timeout Error, Connection Error, Invalid Data, Workflow Logic Error"),
-          "plainLanguageSummary" to Schema.string(description = "Beginner-friendly explanation of what failed"),
-          "likelyRootCause" to Schema.string(description = "Technical & functional root cause without exposing secrets"),
-          "recommendedFix" to Schema.string(description = "Step-by-step fix recommendation"),
-          "proposedNodePatchSummary" to Schema.string(description = "Concrete safe adjustment to apply to workflow draft"),
-          "requiresUserReauth" to Schema.boolean(description = "True if user must re-authorize an app or secret"),
-          "safeToRetry" to Schema.boolean(description = "True if retrying with backoff is safe"),
-        )
-    )
+  private fun extractJsonObject(raw: String): JSONObject {
+    val trimmed = raw.trim()
+      .removePrefix("```json")
+      .removePrefix("```JSON")
+      .removePrefix("```")
+      .removeSuffix("```")
+      .trim()
+    val start = trimmed.indexOf('{')
+    val end = trimmed.lastIndexOf('}')
+    val slice = if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
+    return JSONObject(slice)
   }
 
   suspend fun enhancePromptWithAi(
-    context: Context,
+    aiModelService: AiModelService,
+    models: List<AiModelConfig>,
     input: String,
-    modelChoice: String = "gemini-3.8-flash",
-  ): EnhancedPromptResult {
-    val clean = input.trim()
-    if (clean.isEmpty()) return enhancePrompt(clean)
-    if (!initializeFirebaseSafely(context)) {
-      return enhancePrompt(clean).copy(
-        isAiGenerated = false,
-        sourceNote = "Offline local enhancer (Firebase AI Logic unavailable)",
-      )
+    preferredModel: String? = null,
+    privacyRedactionEnabled: Boolean = true,
+  ): Result<EnhancedPromptResult> {
+    val clean = sanitizePromptText(input.trim(), privacyRedactionEnabled)
+    if (clean.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Enter a prompt draft before enhancing."))
     }
+    val resolvedModel =
+      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
+    val systemPrompt =
+      """
+      You are LWflow's AI Prompt Enhancer. Rewrite the user's automation idea into a clear, safe, structured workflow specification.
+      Never invent email addresses, chat IDs, URLs, credentials, or permissions.
+      Return ONLY valid JSON with keys:
+      {
+        "structuredPrompt": "string",
+        "triggerSummary": "string",
+        "actionsSummary": "string",
+        "assumptions": ["string"],
+        "clarificationQuestion": "string or null"
+      }
+      """.trimIndent()
 
-    val modelId = resolveGeminiModelId(modelChoice)
     return try {
-      val model =
-        Firebase.ai.generativeModel(
-          modelName = modelId,
-          generationConfig =
-            generationConfig {
-              temperature = 0.2f
-              responseMimeType = "application/json"
-              responseSchema = enhanceSchema
-            },
-          systemInstruction =
-            content {
-              text(
-                "You are LWflow's AI Prompt Enhancer. Rewrite the user's automation idea (including multilingual or informal phrasing) into a clear, safe, structured workflow specification. Never invent email addresses, chat IDs, URLs, credentials, or permissions."
-              )
-            },
-        )
       val response =
-        withTimeout(45_000L) {
-          model.generateContent(
-            "Rewrite and structure this workflow request without deleting user intent:\n\"\"\"$clean\"\"\""
-          )
-        }
-      val jsonText = response.text?.trim().orEmpty()
-      parseEnhancedPromptJson(clean, jsonText, modelId)
-    } catch (e: TimeoutCancellationException) {
-      Log.w(TAG, "Prompt enhancement timed out", e)
-      enhancePrompt(clean).copy(sourceNote = "Local fallback (AI request timed out)")
+        aiModelService.generateWithConfiguredModel(
+          models = models,
+          preferredIdOrName = resolvedModel.id,
+          systemPrompt = systemPrompt,
+          messages =
+            listOf(
+              AiChatTurn(
+                isUser = true,
+                text = "Rewrite and structure this workflow request without deleting user intent:\n\"\"\"$clean\"\"\"",
+              )
+            ),
+          temperature = 0.2f,
+          maxTokens = 1400,
+          expectJson = true,
+        ).getOrElse { return Result.failure(it) }
+
+      Result.success(parseEnhancedPromptJson(clean, response.text, response.modelUsed))
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "Prompt enhancement failed via Gemini", e)
-      enhancePrompt(clean).copy(
-        sourceNote = "Local fallback (${e.localizedMessage?.take(60) ?: "AI unavailable"})"
+      Log.e(TAG, "Prompt enhancement failed for ${resolvedModel.modelName}", e)
+      Result.failure(
+        IllegalStateException(
+          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed enhancing prompt.")
+        )
       )
     }
   }
 
   suspend fun generateWorkflowProposalWithAi(
-    context: Context,
+    aiModelService: AiModelService,
+    models: List<AiModelConfig>,
     prompt: String,
-    modelChoice: String,
+    preferredModel: String? = null,
     connectedAccounts: List<ConnectedAccount>,
     attachments: List<String> = emptyList(),
-  ): GeneratedWorkflowProposal {
-    val clean = prompt.trim()
-    if (!initializeFirebaseSafely(context)) {
-      return generateWorkflowProposal(clean, modelChoice, connectedAccounts).copy(
-        isAiGenerated = false,
-        sourceNote = "Offline template builder (Firebase AI Logic unavailable)",
-      )
+    privacyRedactionEnabled: Boolean = true,
+  ): Result<GeneratedWorkflowProposal> {
+    val clean = sanitizePromptText(prompt.trim(), privacyRedactionEnabled)
+    if (clean.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Describe a workflow first."))
     }
-
-    val modelId = resolveGeminiModelId(modelChoice)
+    val resolvedModel =
+      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
     val connectedIds = connectedAccounts.map { it.integrationId }.distinct().joinToString(", ").ifBlank { "none" }
     val attachContext =
       if (attachments.isNotEmpty()) "\nAttached references: ${attachments.joinToString(", ")}" else ""
+    val allowedNodeTypes = WorkflowNodeType.entries.joinToString(", ") { it.wireValue }
+    val systemPrompt =
+      """
+      You are LWflow's AI Workflow Architect. Convert natural-language requests into a valid directed automation pipeline JSON.
+      Always start step 1 with a trigger_* type. Keep endpoint URLs HTTPS-only and never fabricate secret tokens.
+      Allowed nodeType values: $allowedNodeTypes
+      Return ONLY valid JSON with keys:
+      {
+        "title": "string",
+        "description": "string",
+        "requiredAppIds": ["string"],
+        "steps": [
+          {
+            "id": "node_1",
+            "label": "string",
+            "nodeType": "trigger_manual",
+            "integrationId": "string",
+            "configSummary": "string",
+            "endpointOrExpression": "string",
+            "payloadTemplate": "{}"
+          }
+        ],
+        "testPlan": ["string"],
+        "clarificationQuestion": "string or null"
+      }
+      """.trimIndent()
 
     return try {
-      val model =
-        Firebase.ai.generativeModel(
-          modelName = modelId,
-          generationConfig =
-            generationConfig {
-              temperature = 0.2f
-              responseMimeType = "application/json"
-              responseSchema = workflowSchema
-            },
-          systemInstruction =
-            content {
-              text(
-                "You are LWflow's AI Workflow Architect. Convert natural-language requests into a valid directed automation pipeline JSON. Always start step 1 with one trigger_* type. Keep endpoint URLs HTTPS-only (never fake secret tokens). Support human approval gates for external messages."
-              )
-            },
-        )
       val response =
-        withTimeout(60_000L) {
-          model.generateContent(
-            "User goal: $clean$attachContext\nConnected workspace apps: $connectedIds\nReturn an executable multi-step LWflow pipeline."
-          )
-        }
-      val jsonText = response.text?.trim().orEmpty()
-      parseWorkflowProposalJson(clean, modelId, jsonText, connectedAccounts)
-    } catch (e: TimeoutCancellationException) {
-      Log.w(TAG, "Workflow generation timed out", e)
-      generateWorkflowProposal(clean, modelChoice, connectedAccounts).copy(
-        sourceNote = "Offline fallback (Gemini request timed out after 60s)"
+        aiModelService.generateWithConfiguredModel(
+          models = models,
+          preferredIdOrName = resolvedModel.id,
+          systemPrompt = systemPrompt,
+          messages =
+            listOf(
+              AiChatTurn(
+                isUser = true,
+                text = "User goal: $clean$attachContext\nConnected workspace apps: $connectedIds\nReturn an executable multi-step LWflow pipeline JSON.",
+              )
+            ),
+          temperature = 0.2f,
+          maxTokens = 2400,
+          expectJson = true,
+        ).getOrElse { return Result.failure(it) }
+
+      Result.success(
+        parseWorkflowProposalJson(
+          originalPrompt = clean,
+          modelId = response.modelUsed,
+          jsonRaw = response.text,
+          connectedAccounts = connectedAccounts,
+        )
       )
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "Workflow generation failed via Gemini", e)
-      generateWorkflowProposal(clean, modelChoice, connectedAccounts).copy(
-        sourceNote = "Offline fallback (${e.localizedMessage?.take(60) ?: "Gemini unavailable"})"
+      Log.e(TAG, "Workflow generation failed for ${resolvedModel.modelName}", e)
+      Result.failure(
+        IllegalStateException(
+          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed generating workflow proposal.")
+        )
       )
     }
   }
 
   suspend fun diagnoseExecutionWithAi(
-    context: Context,
+    aiModelService: AiModelService,
+    models: List<AiModelConfig>,
     execution: WorkflowExecution,
     workflow: WorkflowDocument?,
-  ): AiErrorDiagnosis {
+    preferredModel: String? = null,
+    privacyRedactionEnabled: Boolean = true,
+  ): Result<AiErrorDiagnosis> {
+    val resolvedModel =
+      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
     val stepsSummary =
       execution.parsedNodeResults().joinToString("\n") { step ->
-        "- ${step.nodeLabel} (${step.nodeType}): status=${step.status}, err=${step.errorMessage ?: "none"}"
+        val err = sanitizePromptText(step.errorMessage ?: "none", privacyRedactionEnabled)
+        "- ${step.nodeLabel} (${step.nodeType}): status=${step.status}, err=$err"
       }
-    if (!initializeFirebaseSafely(context)) {
-      return heuristicDiagnosis(execution, workflow, isAiGenerated = false)
-    }
+    val errSummary = sanitizePromptText(execution.errorSummary ?: "Unknown failure", privacyRedactionEnabled)
+    val systemPrompt =
+      """
+      You diagnose failed LWflow workflow runs safely. Never fabricate API keys or passwords.
+      Return ONLY valid JSON with keys:
+      {
+        "errorCategory": "string",
+        "plainLanguageSummary": "string",
+        "likelyRootCause": "string",
+        "recommendedFix": "string",
+        "proposedNodePatchSummary": "string",
+        "requiresUserReauth": false,
+        "safeToRetry": true
+      }
+      """.trimIndent()
+
     return try {
-      val model =
-        Firebase.ai.generativeModel(
-          modelName = "gemini-3.8-flash",
-          generationConfig =
-            generationConfig {
-              temperature = 0.1f
-              responseMimeType = "application/json"
-              responseSchema = diagnosisSchema
-            },
-          systemInstruction =
-            content {
-              text(
-                "You diagnose failed LWflow workflow runs safely. Never fabricate API keys or passwords. Always prioritize safe diagnostics and recommend human re-authorization when tokens fail."
-              )
-            },
-        )
       val response =
-        withTimeout(45_000L) {
-          model.generateContent(
-            """
-            Workflow: ${execution.workflowName} (id=${execution.workflowId})
-            Execution Status: ${execution.status}
-            Error Summary: ${execution.errorSummary ?: "Unknown failure"}
-            Steps:
-            $stepsSummary
-            """.trimIndent()
-          )
-        }
-      parseErrorDiagnosisJson(execution, response.text?.trim().orEmpty())
+        aiModelService.generateWithConfiguredModel(
+          models = models,
+          preferredIdOrName = resolvedModel.id,
+          systemPrompt = systemPrompt,
+          messages =
+            listOf(
+              AiChatTurn(
+                isUser = true,
+                text =
+                  """
+                  Workflow: ${execution.workflowName} (id=${execution.workflowId}, version=${workflow?.version ?: 1})
+                  Execution Status: ${execution.status}
+                  Error Summary: $errSummary
+                  Steps:
+                  $stepsSummary
+                  """.trimIndent(),
+              )
+            ),
+          temperature = 0.1f,
+          maxTokens = 1400,
+          expectJson = true,
+        ).getOrElse { return Result.failure(it) }
+
+      Result.success(parseErrorDiagnosisJson(execution, response.text))
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "AI error diagnosis failed", e)
-      heuristicDiagnosis(execution, workflow, isAiGenerated = false)
+      Log.e(TAG, "AI error diagnosis failed for ${resolvedModel.modelName}", e)
+      Result.failure(
+        IllegalStateException(
+          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed diagnosing execution.")
+        )
+      )
     }
   }
 
@@ -322,7 +302,7 @@ object AiWorkflowGenerator {
     jsonRaw: String,
     modelId: String,
   ): EnhancedPromptResult {
-    val json = JSONObject(jsonRaw)
+    val json = extractJsonObject(jsonRaw)
     val assumptionsArr = json.optJSONArray("assumptions")
     val assumptions =
       buildList {
@@ -342,7 +322,7 @@ object AiWorkflowGenerator {
       assumptions = assumptions,
       clarificationQuestion = clarification,
       isAiGenerated = true,
-      sourceNote = "Enhanced by $modelId (Firebase AI Logic)",
+      sourceNote = "Enhanced by $modelId",
     )
   }
 
@@ -352,7 +332,7 @@ object AiWorkflowGenerator {
     jsonRaw: String,
     connectedAccounts: List<ConnectedAccount>,
   ): GeneratedWorkflowProposal {
-    val json = JSONObject(jsonRaw)
+    val json = extractJsonObject(jsonRaw)
     val title = json.optString("title").trim().ifBlank { "AI Automation Draft" }
     val description = json.optString("description").trim().ifBlank { originalPrompt }
     val reqAppsArr = json.optJSONArray("requiredAppIds")
@@ -405,7 +385,7 @@ object AiWorkflowGenerator {
     }
 
     if (nodes.isEmpty()) {
-      return generateWorkflowProposal(originalPrompt, modelId, connectedAccounts)
+      throw IllegalStateException("AI model returned a workflow without valid steps.")
     }
 
     val edges =
@@ -425,14 +405,14 @@ object AiWorkflowGenerator {
       description = description,
       requestedPrompt = originalPrompt,
       modelUsed = modelId,
-      requiredAppIds = requiredApps.ifEmpty { listOf("gemini") },
+      requiredAppIds = requiredApps,
       nodes = nodes,
       connections = edges,
       validation = validation,
       testPlan = testPlan,
       clarificationQuestion = clarification,
       isAiGenerated = true,
-      sourceNote = "Generated by $modelId (Firebase AI Logic)",
+      sourceNote = "Generated by $modelId",
     )
   }
 
@@ -440,7 +420,7 @@ object AiWorkflowGenerator {
     execution: WorkflowExecution,
     jsonRaw: String,
   ): AiErrorDiagnosis {
-    val json = JSONObject(jsonRaw)
+    val json = extractJsonObject(jsonRaw)
     return AiErrorDiagnosis(
       executionId = execution.executionId,
       workflowId = execution.workflowId,
@@ -769,107 +749,66 @@ object AiWorkflowGenerator {
     val sourceNote: String,
   )
 
-  data class AiProviderProbeResult(
-    val ok: Boolean,
-    val statusCode: Int,
-    val message: String,
-    val latencyMs: Long,
-  )
-
   suspend fun generateAiFieldSuggestion(
-    context: Context,
+    aiModelService: AiModelService,
+    models: List<AiModelConfig>,
     node: WorkflowNode,
     fieldName: String,
     currentValue: String,
-    modelChoice: String = "gemini-3.8-flash",
-  ): AiFieldSuggestion {
+    preferredModel: String? = null,
+    privacyRedactionEnabled: Boolean = true,
+  ): Result<AiFieldSuggestion> {
     val cleanField = fieldName.trim()
-    val modelId = resolveGeminiModelId(modelChoice)
-    if (initializeFirebaseSafely(context)) {
-      try {
-        val model =
-          Firebase.ai.generativeModel(
-            modelName = modelId,
-            generationConfig =
-              generationConfig {
-                temperature = 0.25f
-              },
-            systemInstruction =
-              content {
-                text(
-                  "You are LWflow's Node Field Assistant. Output ONLY a single clean value for the requested node configuration field — no markdown fences or preamble. Keep URLs HTTPS, preserve {{ \$json.* }} bindings, and never invent secrets."
-                )
-              },
-          )
-        val prompt =
-          """
-          Node Label: ${node.label}
-          Node Type: ${node.type.label} (${node.type.wireValue})
-          Integration: ${node.integrationId.ifBlank { "none" }}
-          Target Field: $cleanField
-          Current Value: ${currentValue.ifBlank { "<empty>" }}
-          Config Summary: ${node.configSummary.ifBlank { "none" }}
+    val resolved =
+      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
+    val systemPrompt =
+      "You are LWflow's Node Field Assistant. Output ONLY a single clean value for the requested node configuration field — no markdown fences or preamble. Keep URLs HTTPS, preserve {{ \$json.* }} bindings, and never invent secrets."
+    val prompt =
+      sanitizePromptText(
+        """
+        Node Label: ${node.label}
+        Node Type: ${node.type.label} (${node.type.wireValue})
+        Integration: ${node.integrationId.ifBlank { "none" }}
+        Target Field: $cleanField
+        Current Value: ${currentValue.ifBlank { "<empty>" }}
+        Config Summary: ${node.configSummary.ifBlank { "none" }}
 
-          Suggest the cleanest production-ready value for '$cleanField'.
-          """.trimIndent()
-        val resp = withTimeout(30_000L) { model.generateContent(prompt) }
-        val suggested = resp.text?.trim()?.removeSurrounding("```")?.trim().orEmpty()
-        if (suggested.isNotBlank()) {
-          return AiFieldSuggestion(
-            fieldName = cleanField,
-            suggestedValue = suggested,
-            rationale = "Generated by $modelId for ${node.label}",
-            isAiGenerated = true,
-            sourceNote = "AI Field Assistant ($modelId)",
-          )
-        }
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        Log.w(TAG, "Field suggestion fallback triggered", e)
-      }
+        Suggest the cleanest production-ready value for '$cleanField'.
+        """.trimIndent(),
+        privacyRedactionEnabled,
+      )
+
+    val resp =
+      aiModelService.generateWithConfiguredModel(
+        models = models,
+        preferredIdOrName = resolved.id,
+        systemPrompt = systemPrompt,
+        messages = listOf(AiChatTurn(isUser = true, text = prompt)),
+        temperature = 0.25f,
+        maxTokens = 800,
+      ).getOrElse { return Result.failure(it) }
+
+    val suggested =
+      resp.text.trim()
+        .removePrefix("```json")
+        .removePrefix("```")
+        .removeSuffix("```")
+        .trim()
+    if (suggested.isEmpty()) {
+      return Result.failure(IllegalStateException("${resolved.modelName} returned an empty field suggestion."))
     }
-
-    val deterministic =
-      when {
-        cleanField.contains("endpoint", ignoreCase = true) || cleanField.contains("url", ignoreCase = true) ->
-          when (node.type) {
-            WorkflowNodeType.ACTION_HTTP -> currentValue.ifBlank { "https://httpbin.org/post" }
-            WorkflowNodeType.TRIGGER_SCHEDULE -> currentValue.ifBlank { "0 9 * * 1-5" }
-            WorkflowNodeType.TRIGGER_WEBHOOK -> currentValue.ifBlank { "/hooks/${node.id}" }
-            WorkflowNodeType.LOGIC_IF, WorkflowNodeType.DATA_FILTER ->
-              currentValue.ifBlank { "{{ \$json.status }} == ok" }
-            else -> currentValue.ifBlank { "gemini-3.8-flash" }
-          }
-        cleanField.contains("payload", ignoreCase = true) || cleanField.contains("json", ignoreCase = true) ->
-          when (node.type) {
-            WorkflowNodeType.ACTION_HTTP, WorkflowNodeType.ACTION_APP ->
-              "{\n  \"source\": \"lwflow\",\n  \"node\": \"${node.label}\",\n  \"summary\": \"{{ \$json.n1 }}\"\n}"
-            WorkflowNodeType.DATA_TRANSFORM ->
-              "{\n  \"normalized\": true,\n  \"payload\": \"{{ \$json.n1 }}\"\n}"
-            else -> currentValue.ifBlank { "{\n  \"input\": \"{{ \$json.n1 }}\"\n}" }
-          }
-        else ->
-          when (node.type) {
-            WorkflowNodeType.AI_MODEL, WorkflowNodeType.AI_AGENT ->
-              "Analyze the incoming JSON payload, highlight risks in 3 concise bullet points, and format the summary cleanly."
-            WorkflowNodeType.ACTION_HTTP ->
-              "POST with JSON payload and retry once on transient 5xx responses"
-            WorkflowNodeType.TRIGGER_SCHEDULE ->
-              "Run every weekday at 09:00 UTC"
-            else ->
-              currentValue.ifBlank { "Process validated payload for ${node.label}" }
-          }
-      }
-
-    return AiFieldSuggestion(
-      fieldName = cleanField,
-      suggestedValue = deterministic,
-      rationale = "Structured template suggestion for ${node.type.label}",
-      isAiGenerated = false,
-      sourceNote = "Local Field Helper",
+    return Result.success(
+      AiFieldSuggestion(
+        fieldName = cleanField,
+        suggestedValue = suggested,
+        rationale = "Generated by ${responseModelLabel(resolved)} for ${node.label}",
+        isAiGenerated = true,
+        sourceNote = "AI Field Assistant (${resolved.modelName})",
+      )
     )
   }
+
+  private fun responseModelLabel(config: AiModelConfig): String = config.modelName
 
   private const val GENERAL_CHAT_SYSTEM_PROMPT =
     "You are a helpful, accurate, and versatile AI assistant inside LWflow. Help users with any topic—general questions, coding, writing, math, research, brainstorming, and troubleshooting—as well as LWflow automation workflows, nodes, APIs, and debugging when asked. Respond clearly, directly, and conversationally."
@@ -878,19 +817,19 @@ object AiWorkflowGenerator {
     if (!redactSecrets) return raw
     return raw
       .replace(Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-+/=]{12,}"), "$1[REDACTED]")
-      .replace(Regex("\\b(sk-[A-Za-z0-9_\\-]{12,}|AIza[0-9A-Za-z_\\-]{20,}|xox[baprs]-[A-Za-z0-9\\-]{10,}|ghp_[A-Za-z0-9]{16,})\\b"), "[REDACTED_SECRET]")
+      .replace(
+        Regex("\\b(sk-ant-[A-Za-z0-9_\\-]{8,}|sk-[A-Za-z0-9_\\-]{8,}|AIza[0-9A-Za-z_\\-]{12,}|xox[baprs]-[A-Za-z0-9\\-]{10,}|ghp_[A-Za-z0-9]{16,})\\b"),
+        "[REDACTED_SECRET]",
+      )
   }
 
   suspend fun streamChatMessage(
-    context: Context,
+    aiModelService: AiModelService,
+    models: List<AiModelConfig>,
     userPrompt: String,
     history: List<AiConversationMessage>,
-    modelChoice: String = "gemini-3.8-flash",
-    providers: List<com.example.domain.model.AiProviderConnection> = emptyList(),
-    secretLookup: (providerId: String) -> String? = { null },
-    streamingEnabled: Boolean = true,
+    preferredModel: String? = null,
     privacyRedactionEnabled: Boolean = true,
-    onPartialResponse: (String) -> Unit = {},
   ): Result<String> {
     val clean = sanitizePromptText(userPrompt.trim(), privacyRedactionEnabled)
     if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Enter a message first."))
@@ -900,309 +839,20 @@ object AiWorkflowGenerator {
         .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
         .takeLast(20)
         .map { msg ->
-          msg.isUser to sanitizePromptText(msg.text.trim(), privacyRedactionEnabled)
-        }
-
-    val chosenTrimmed = modelChoice.trim().ifBlank { "gemini-3.8-flash" }
-    val matchingExternal =
-      providers.firstOrNull { provider ->
-        provider.providerId != "gemini" &&
-          (provider.selectedModel.equals(chosenTrimmed, ignoreCase = true) ||
-            provider.availableModels.any { it.equals(chosenTrimmed, ignoreCase = true) })
-      }
-
-    if (matchingExternal != null) {
-      val apiKey = secretLookup(matchingExternal.providerId)?.trim().orEmpty()
-      if (matchingExternal.providerId != "ollama" && apiKey.isEmpty()) {
-        return Result.failure(
-          IllegalStateException(
-            "Configure an API key for ${matchingExternal.displayName} in AI Models & Providers to use $chosenTrimmed."
+          AiChatTurn(
+            isUser = msg.isUser,
+            text = sanitizePromptText(msg.text.trim(), privacyRedactionEnabled),
           )
-        )
-      }
-      return callExternalProviderChat(
-        provider = matchingExternal,
-        modelName = chosenTrimmed,
-        apiKey = apiKey,
-        history = validHistory,
-        userPrompt = clean,
-      )
-    }
-
-    if (!initializeFirebaseSafely(context)) {
-      return Result.failure(
-        IllegalStateException("Firebase AI Logic is unavailable. Check network connectivity and configuration.")
-      )
-    }
-
-    val geminiProviderModel =
-      providers.firstOrNull { it.providerId == "gemini" }?.selectedModel?.trim().orEmpty()
-    val modelId =
-      when {
-        chosenTrimmed.startsWith("gemini-", ignoreCase = true) -> resolveGeminiModelId(chosenTrimmed)
-        geminiProviderModel.startsWith("gemini-", ignoreCase = true) -> resolveGeminiModelId(geminiProviderModel)
-        else -> resolveGeminiModelId(chosenTrimmed)
-      }
-
-    return try {
-      val model =
-        Firebase.ai.generativeModel(
-          modelName = modelId,
-          generationConfig =
-            generationConfig {
-              temperature = 0.7f
-            },
-          systemInstruction =
-            content {
-              text(GENERAL_CHAT_SYSTEM_PROMPT)
-            },
-        )
-      val chatHistory =
-        validHistory.map { (isUser, text) ->
-          content(role = if (isUser) "user" else "model") {
-            text(text)
-          }
         }
-      val chat = model.startChat(history = chatHistory)
-      val finalText =
-        withTimeout(60_000L) {
-          if (streamingEnabled) {
-            val acc = StringBuilder()
-            chat.sendMessageStream(clean).collect { chunk ->
-              val piece = chunk.text.orEmpty()
-              if (piece.isNotEmpty()) {
-                acc.append(piece)
-                onPartialResponse(acc.toString())
-              }
-            }
-            acc.toString().trim()
-          } else {
-            chat.sendMessage(clean).text?.trim().orEmpty()
-          }
-        }
-      if (finalText.isNotEmpty()) {
-        Result.success(finalText)
-      } else {
-        Result.failure(IllegalStateException("$modelId returned an empty response."))
-      }
-    } catch (e: TimeoutCancellationException) {
-      Log.e(TAG, "AI chat timed out for $modelId", e)
-      Result.failure(IllegalStateException("Request timed out after 60 seconds. Tap Retry to try again."))
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      Log.e(TAG, "Firebase AI chat failed for $modelId", e)
-      Result.failure(IllegalStateException(e.localizedMessage ?: "Failed to generate AI response."))
-    }
+
+    return aiModelService.generateWithConfiguredModel(
+      models = models,
+      preferredIdOrName = preferredModel,
+      systemPrompt = GENERAL_CHAT_SYSTEM_PROMPT,
+      messages = validHistory + AiChatTurn(isUser = true, text = clean),
+      temperature = 0.7f,
+      maxTokens = 2048,
+    ).map { it.text }
   }
-
-  private suspend fun callExternalProviderChat(
-    provider: com.example.domain.model.AiProviderConnection,
-    modelName: String,
-    apiKey: String,
-    history: List<Pair<Boolean, String>>,
-    userPrompt: String,
-  ): Result<String> =
-    withContext(Dispatchers.IO) {
-      val baseUrl = provider.endpointUrl.trim().trimEnd('/')
-      val lower = baseUrl.lowercase()
-      val validScheme =
-        lower.startsWith("https://") ||
-          lower.startsWith("http://10.0.2.2") ||
-          lower.startsWith("http://127.0.0.1") ||
-          lower.startsWith("http://localhost")
-      if (!validScheme) {
-        return@withContext Result.failure(
-          IllegalStateException("Endpoint for ${provider.displayName} must use HTTPS.")
-        )
-      }
-
-      try {
-        withTimeout(60_000L) {
-          val client =
-            okhttp3.OkHttpClient.Builder()
-              .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-              .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-              .build()
-          val mediaType = "application/json; charset=utf-8".toMediaType()
-
-          val request =
-            if (provider.providerId == "anthropic") {
-              val msgs = JSONArray()
-              history.forEach { (isUser, text) ->
-                msgs.put(JSONObject().put("role", if (isUser) "user" else "assistant").put("content", text))
-              }
-              msgs.put(JSONObject().put("role", "user").put("content", userPrompt))
-              val payload =
-                JSONObject()
-                  .put("model", modelName)
-                  .put("max_tokens", 2048)
-                  .put("system", GENERAL_CHAT_SYSTEM_PROMPT)
-                  .put("messages", msgs)
-                  .toString()
-              okhttp3.Request.Builder()
-                .url("$baseUrl/messages")
-                .post(payload.toRequestBody(mediaType))
-                .header("x-api-key", apiKey)
-                .header("anthropic-version", "2023-06-01")
-                .header("Content-Type", "application/json")
-                .build()
-            } else {
-              val msgs = JSONArray()
-              msgs.put(JSONObject().put("role", "system").put("content", GENERAL_CHAT_SYSTEM_PROMPT))
-              history.forEach { (isUser, text) ->
-                msgs.put(JSONObject().put("role", if (isUser) "user" else "assistant").put("content", text))
-              }
-              msgs.put(JSONObject().put("role", "user").put("content", userPrompt))
-              val payload =
-                JSONObject()
-                  .put("model", modelName)
-                  .put("messages", msgs)
-                  .toString()
-              val chatUrl =
-                when {
-                  provider.providerId == "ollama" && !baseUrl.endsWith("/v1") -> "$baseUrl/v1/chat/completions"
-                  else -> "$baseUrl/chat/completions"
-                }
-              val builder =
-                okhttp3.Request.Builder()
-                  .url(chatUrl)
-                  .post(payload.toRequestBody(mediaType))
-                  .header("Content-Type", "application/json")
-              if (apiKey.isNotBlank()) {
-                builder.header("Authorization", "Bearer $apiKey")
-              }
-              builder.build()
-            }
-
-          client.newCall(request).execute().use { resp ->
-            val rawBody = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-              val apiErr =
-                runCatching {
-                  val obj = JSONObject(rawBody)
-                  obj.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
-                    ?: obj.optString("message").takeIf { it.isNotBlank() }
-                }.getOrNull()
-              return@withTimeout Result.failure(
-                IllegalStateException(apiErr ?: "${provider.displayName} returned HTTP ${resp.code}")
-              )
-            }
-            val parsed =
-              if (provider.providerId == "anthropic") {
-                val contentArr = JSONObject(rawBody).optJSONArray("content")
-                buildString {
-                  if (contentArr != null) {
-                    for (i in 0 until contentArr.length()) {
-                      val block = contentArr.optJSONObject(i) ?: continue
-                      if (block.optString("type") == "text") {
-                        append(block.optString("text"))
-                      }
-                    }
-                  }
-                }.trim()
-              } else {
-                val choices = JSONObject(rawBody).optJSONArray("choices")
-                choices?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.trim().orEmpty()
-              }
-            if (parsed.isNotEmpty()) {
-              Result.success(parsed)
-            } else {
-              Result.failure(IllegalStateException("${provider.displayName} returned an empty response."))
-            }
-          }
-        }
-      } catch (e: TimeoutCancellationException) {
-        Log.e(TAG, "External AI provider chat timed out", e)
-        Result.failure(IllegalStateException("Request timed out after 60 seconds. Tap Retry to try again."))
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        Log.e(TAG, "External AI provider chat failed", e)
-        Result.failure(IllegalStateException(e.localizedMessage ?: "Failed to contact ${provider.displayName}."))
-      }
-    }
-
-  suspend fun answerAutomationChat(
-    context: Context,
-    userPrompt: String,
-    history: List<Pair<Boolean, String>>,
-    modelChoice: String = "gemini-3.8-flash",
-  ): Result<String> {
-    val convertedHistory =
-      history.map { (isUser, text) ->
-        AiConversationMessage(isUser = isUser, text = text)
-      }
-    return streamChatMessage(
-      context = context,
-      userPrompt = userPrompt,
-      history = convertedHistory,
-      modelChoice = modelChoice,
-      streamingEnabled = false,
-    )
-  }
-
-  suspend fun testProviderEndpoint(
-    context: Context,
-    providerId: String,
-    endpointUrl: String,
-    apiKey: String,
-  ): AiProviderProbeResult =
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-      val started = System.currentTimeMillis()
-      if (providerId == "gemini") {
-        val ready = initializeFirebaseSafely(context)
-        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-        return@withContext if (ready) {
-          AiProviderProbeResult(true, 200, "Firebase AI Logic initialized cleanly.", elapsed)
-        } else {
-          AiProviderProbeResult(false, 0, "Firebase AI Logic unavailable (check google-services.json).", elapsed)
-        }
-      }
-      val cleanBase = endpointUrl.trim().trimEnd('/')
-      val lower = cleanBase.lowercase()
-      val validScheme =
-        lower.startsWith("https://") ||
-          lower.startsWith("http://10.0.2.2") ||
-          lower.startsWith("http://127.0.0.1") ||
-          lower.startsWith("http://localhost")
-      if (!validScheme) {
-        return@withContext AiProviderProbeResult(false, 0, "Endpoint must use HTTPS (or local dev tunnel).", 0L)
-      }
-      val probeUrl =
-        when (providerId) {
-          "ollama" -> "$cleanBase/api/tags"
-          else -> "$cleanBase/models"
-        }
-      val client =
-        okhttp3.OkHttpClient.Builder()
-          .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-          .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-          .build()
-      val builder = okhttp3.Request.Builder().url(probeUrl).get().header("Accept", "application/json")
-      if (apiKey.isNotBlank()) {
-        if (providerId == "anthropic") {
-          builder.header("x-api-key", apiKey.trim())
-          builder.header("anthropic-version", "2023-06-01")
-        } else {
-          builder.header("Authorization", "Bearer ${apiKey.trim()}")
-        }
-      }
-      return@withContext try {
-        client.newCall(builder.build()).execute().use { resp ->
-          val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-          if (resp.isSuccessful) {
-            AiProviderProbeResult(true, resp.code, "Verified HTTP ${resp.code} (${elapsed}ms)", elapsed)
-          } else {
-            AiProviderProbeResult(false, resp.code, "Server returned HTTP ${resp.code}", elapsed)
-          }
-        }
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-        AiProviderProbeResult(false, 0, e.localizedMessage ?: "Connection failed", elapsed)
-      }
-    }
 }
 

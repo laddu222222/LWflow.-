@@ -86,7 +86,7 @@ import com.example.ui.screens.AiAgentsScreen
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AiExecutionAssistantScreen
 import com.example.ui.screens.AiFieldAssistantScreen
-import com.example.ui.screens.AiModelsProvidersScreen
+import com.example.ui.screens.AiModelsScreen
 import com.example.ui.screens.AiPreferencesScreen
 import com.example.ui.screens.AiUsageAnalyticsScreen
 import com.example.ui.screens.AiWorkflowCreatorScreen
@@ -316,12 +316,13 @@ private fun LwflowMainShell(
   val isDiagnosingError by viewModel.isDiagnosingError.collectAsStateWithLifecycle()
   val approvalPolicy by viewModel.approvalPolicy.collectAsStateWithLifecycle()
   val pendingApprovals by viewModel.pendingApprovals.collectAsStateWithLifecycle()
-  val aiProviders by viewModel.aiProviders.collectAsStateWithLifecycle()
+  val aiModels by viewModel.aiModels.collectAsStateWithLifecycle()
   val aiUsageStats by viewModel.aiUsageStats.collectAsStateWithLifecycle()
   val aiPreferences by viewModel.aiPreferences.collectAsStateWithLifecycle()
   val aiChatMessages by viewModel.aiChatMessages.collectAsStateWithLifecycle()
   val isSendingAiChat by viewModel.isSendingAiChat.collectAsStateWithLifecycle()
-  val probingAiProviderId by viewModel.probingAiProviderId.collectAsStateWithLifecycle()
+  val testingAiModelId by viewModel.testingAiModelId.collectAsStateWithLifecycle()
+  val testingConnectionMode by viewModel.testingConnectionMode.collectAsStateWithLifecycle()
   val testingSingleNodeId by viewModel.testingSingleNodeId.collectAsStateWithLifecycle()
   val chromeBookmarks by viewModel.chromeBookmarks.collectAsStateWithLifecycle()
   val chromeHistory by viewModel.chromeHistory.collectAsStateWithLifecycle()
@@ -549,7 +550,7 @@ private fun LwflowMainShell(
                     onClearChat = viewModel::clearAiChat,
                     onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
-                    providers = aiProviders,
+                    models = aiModels,
                     onSelectModel = viewModel::selectAiModel,
                     onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
                     isPrimaryTab = true,
@@ -624,6 +625,8 @@ private fun LwflowMainShell(
                     onConsumeInitialDraft = { pendingCreatorDraftPrompt = "" },
                     onBack = { navController.popBackStack() },
                     onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
+                    aiModels = aiModels,
+                    onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onEnhancePrompt = viewModel::enhancePrompt,
                     onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
                     onSubmitPrompt = { prompt, model, attachments ->
@@ -649,7 +652,7 @@ private fun LwflowMainShell(
                     onClearChat = viewModel::clearAiChat,
                     onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
-                    providers = aiProviders,
+                    models = aiModels,
                     onSelectModel = viewModel::selectAiModel,
                     onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
                     isPrimaryTab = false,
@@ -701,17 +704,17 @@ private fun LwflowMainShell(
                 }
 
                 composable(LwflowRoutes.AI_MODELS) {
-                  AiModelsProvidersScreen(
-                    providers = aiProviders,
-                    probingProviderId = probingAiProviderId,
-                    onSaveAndTestProvider = viewModel::saveAndTestAiProvider,
-                    onDisconnectProvider = viewModel::disconnectAiProvider,
+                  AiModelsScreen(
+                    models = aiModels,
+                    testingModelId = testingAiModelId,
+                    testingMode = testingConnectionMode,
+                    onSaveAndTest = viewModel::saveAndTestAiModel,
+                    onTestModel = viewModel::testExistingAiModel,
+                    onSetDefaultModel = viewModel::setDefaultAiModel,
+                    onSetModelActive = viewModel::setAiModelActive,
+                    onDisconnectModel = viewModel::disconnectAiModel,
+                    onDeleteModel = viewModel::deleteAiModel,
                     onBack = { navController.popBackStack() },
-                    activeModelId = aiPreferences.defaultModelId,
-                    onSelectActiveModel = { modelId ->
-                      viewModel.selectAiModel(modelId)
-                      viewModel.showMessage("Active AI model switched to $modelId")
-                    },
                   )
                 }
 
@@ -725,6 +728,7 @@ private fun LwflowMainShell(
                 composable(LwflowRoutes.AI_PREFERENCES) {
                   AiPreferencesScreen(
                     preferences = aiPreferences,
+                    models = aiModels,
                     onSavePreferences = viewModel::updateAiPreferences,
                     onBack = { navController.popBackStack() },
                   )
@@ -735,6 +739,8 @@ private fun LwflowMainShell(
                     dashboardState = dashboardState,
                     aiTestState = aiTestState,
                     isSavingAgent = isSavingAiAgent,
+                    aiModels = aiModels,
+                    onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onBack = { navController.popBackStack() },
                     onSaveAgent = viewModel::saveAiAgent,
                     onRunAgentTest = viewModel::runAiAgentTest,

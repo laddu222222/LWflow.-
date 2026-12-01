@@ -111,10 +111,10 @@ class UserPreferencesDataStore(private val context: Context) {
     context.lwflowDataStore.data.map { prefs -> prefs[activeEnvKey] ?: "sandbox" }
 
   val aiDefaultModelId: Flow<String> =
-    context.lwflowDataStore.data.map { prefs -> prefs[aiDefaultModelKey] ?: "gemini-3.8-flash" }
+    context.lwflowDataStore.data.map { prefs -> prefs[aiDefaultModelKey] ?: "" }
 
   val aiFallbackModelId: Flow<String> =
-    context.lwflowDataStore.data.map { prefs -> prefs[aiFallbackModelKey] ?: "gemini-3.5-flash-lite" }
+    context.lwflowDataStore.data.map { prefs -> prefs[aiFallbackModelKey] ?: "" }
 
   val aiStreamingEnabled: Flow<Boolean> =
     context.lwflowDataStore.data.map { prefs -> prefs[aiStreamingKey] ?: true }
@@ -215,9 +215,7 @@ class UserPreferencesDataStore(private val context: Context) {
 
   suspend fun setAiDefaultModelId(modelId: String) {
     val clean = modelId.trim()
-    if (clean.isNotEmpty()) {
-      context.lwflowDataStore.edit { prefs -> prefs[aiDefaultModelKey] = clean }
-    }
+    context.lwflowDataStore.edit { prefs -> prefs[aiDefaultModelKey] = clean }
   }
 
   suspend fun saveAiProvidersRaw(json: String) {

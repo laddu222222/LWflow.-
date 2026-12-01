@@ -2,7 +2,9 @@ package com.example
 
 import com.example.domain.engine.ApprovalCheckOutcome
 import com.example.domain.engine.WorkflowEngine
-import com.example.domain.model.AiProviderConnection
+import com.example.domain.model.AiConnectionMode
+import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiModelConnectionStatus
 import com.example.domain.model.AiUsageStats
 import com.example.domain.model.ApprovalMode
 import com.example.domain.model.ApprovalPolicyConfig
@@ -99,12 +101,28 @@ class LwflowFeatureSpecsTest {
 
   @Test
   fun aiModelsAndChromeBookmarks_roundTripCleanly() {
-    val providers = AiProviderConnection.defaultCatalog()
-    val rawProviders = AiProviderConnection.serializeList(providers)
-    val parsedProviders = AiProviderConnection.parseList(rawProviders)
-    assertEquals(providers.size, parsedProviders.size)
+    val models =
+      listOf(
+        AiModelConfig(
+          mode = AiConnectionMode.CUSTOM,
+          modelName = "gpt-4o-mini",
+          baseUrl = "https://api.openai.com/v1",
+          status = AiModelConnectionStatus.CONNECTED,
+          hasKey = true,
+        ),
+        AiModelConfig(
+          mode = AiConnectionMode.DIRECT_API,
+          modelName = "claude-3-5-sonnet-latest",
+          status = AiModelConnectionStatus.CONNECTED,
+          hasKey = true,
+        ),
+      )
+    val rawModels = AiModelConfig.serializeList(models)
+    val parsedModels = AiModelConfig.parseList(rawModels)
+    assertEquals(models.size, parsedModels.size)
+    assertEquals("gpt-4o-mini", parsedModels[0].modelName)
 
-    val stats = AiUsageStats().record("gemini-3.8-flash", "AI Chat", succeeded = true, latencyMs = 240L)
+    val stats = AiUsageStats().record("gpt-4o-mini", "AI Chat", succeeded = true, latencyMs = 240L)
     val parsedStats = AiUsageStats.fromJsonString(stats.toJsonString())
     assertEquals(1, parsedStats.totalRequests)
     assertEquals(240L, parsedStats.averageLatencyMs)

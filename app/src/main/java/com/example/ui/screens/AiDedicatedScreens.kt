@@ -97,8 +97,8 @@ import com.example.domain.engine.AiConversationMessage
 import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.engine.AiWorkflowGenerator
 import com.example.domain.engine.EnhancedPromptResult
+import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiPreferencesState
-import com.example.domain.model.AiProviderConnection
 import com.example.domain.model.AiUsageStats
 import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.UiState
@@ -128,7 +128,7 @@ fun AiChatScreen(
   onClearChat: () -> Unit,
   onOpenModels: () -> Unit = {},
   onOpenWorkflows: () -> Unit = {},
-  providers: List<AiProviderConnection> = emptyList(),
+  models: List<AiModelConfig> = emptyList(),
   onSelectModel: ((String) -> Unit)? = null,
   onRetryMessage: ((AiConversationMessage) -> Unit)? = null,
   isPrimaryTab: Boolean = false,
@@ -147,17 +147,9 @@ fun AiChatScreen(
   val listState = rememberLazyListState()
 
   val selectableModels =
-    remember(providers, defaultModelId) {
-      val geminiDefaults = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
-      val configuredExternal =
-        providers
-          .filter { it.providerId != "gemini" && (it.verified || it.hasKey) }
-          .flatMap { listOf(it.selectedModel) + it.availableModels }
-          .map { it.trim() }
-          .filter { it.isNotBlank() }
-      (listOf(defaultModelId.trim()) + geminiDefaults + configuredExternal)
-        .filter { it.isNotBlank() }
-        .distinct()
+    remember(models, defaultModelId) {
+      val configured = models.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() }
+      (listOf(defaultModelId.trim()) + configured).distinct()
     }
 
   val docPickerLauncher =
@@ -1064,292 +1056,20 @@ fun AiFieldAssistantScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiModelsProvidersScreen(
-  providers: List<AiProviderConnection>,
-  probingProviderId: String?,
-  onSaveAndTestProvider: (providerId: String, endpointUrl: String, selectedModel: String, rawApiKey: String) -> Unit,
-  onDisconnectProvider: (String) -> Unit,
-  onBack: () -> Unit,
-  activeModelId: String = "",
-  onSelectActiveModel: ((String) -> Unit)? = null,
-  modifier: Modifier = Modifier,
-) {
-  BackHandler(onBack = onBack)
-
-  Scaffold(
-    modifier = modifier.fillMaxSize(),
-    containerColor = Color.Transparent,
-    topBar = {
-      TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-        title = { Text("AI Models & Providers", fontWeight = FontWeight.Bold) },
-        navigationIcon = {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-          }
-        },
-      )
-    },
-  ) { innerPadding ->
-    LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding).imePadding(),
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      item {
-        Surface(
-          shape = RoundedCornerShape(14.dp),
-          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-        ) {
-          Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-            Spacer(Modifier.width(10.dp))
-            Text(
-              text = "All third-party API keys are encrypted with Android Keystore AES-256-GCM and verified against live provider endpoints.",
-              style = MaterialTheme.typography.bodySmall,
-            )
-          }
-        }
-      }
-
-      items(providers, key = { it.providerId }) { item ->
-        var endpoint by remember(item.providerId, item.endpointUrl) { mutableStateOf(item.endpointUrl) }
-        var selectedModel by remember(item.providerId, item.selectedModel) { mutableStateOf(item.selectedModel) }
-        var apiKeyInput by remember(item.providerId) { mutableStateOf("") }
-        var confirmClear by remember(item.providerId) { mutableStateOf(false) }
-        val isProbing = probingProviderId == item.providerId
-        val isErrorState =
-          !item.verified &&
-            (item.lastStatusNote.contains("error", ignoreCase = true) ||
-              item.lastStatusNote.contains("fail", ignoreCase = true) ||
-              item.lastStatusNote.contains("invalid", ignoreCase = true))
-
-        LwflowGlassCard(highlightBorder = item.verified, modifier = Modifier.fillMaxWidth()) {
-          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = item.displayName,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-              )
-              Spacer(Modifier.width(8.dp))
-              StatusPill(
-                label =
-                  when {
-                    item.verified -> "Connected"
-                    isErrorState -> "Error"
-                    else -> "Not Verified"
-                  },
-                tone =
-                  when {
-                    item.verified -> PillTone.SUCCESS
-                    isErrorState -> PillTone.ERROR
-                    else -> PillTone.WARNING
-                  },
-              )
-            }
-            if (item.lastStatusNote.isNotBlank() || item.maskedKeyHint.isNotBlank()) {
-              Text(
-                text = "${item.lastStatusNote}${if (item.maskedKeyHint.isNotBlank()) " • Key ${item.maskedKeyHint}" else ""}",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isErrorState) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-
-            OutlinedTextField(
-              value = selectedModel,
-              onValueChange = { selectedModel = it },
-              label = { Text("Model Name") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("provider_model_${item.providerId}"),
-            )
-            OutlinedTextField(
-              value = apiKeyInput,
-              onValueChange = { apiKeyInput = it },
-              label = { Text(if (item.hasKey) "API Key (${item.maskedKeyHint})" else "API Key") },
-              visualTransformation = PasswordVisualTransformation(),
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("provider_key_${item.providerId}"),
-            )
-            OutlinedTextField(
-              value = endpoint,
-              onValueChange = { endpoint = it },
-              label = { Text("Base URL") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("provider_url_${item.providerId}"),
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-              Button(
-                onClick = {
-                  onSaveAndTestProvider(item.providerId, endpoint.trim(), selectedModel.trim(), apiKeyInput.trim())
-                  apiKeyInput = ""
-                },
-                enabled = probingProviderId == null,
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("provider_test_${item.providerId}"),
-              ) {
-                if (isProbing) {
-                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                  Spacer(Modifier.width(6.dp))
-                  Text("Testing...")
-                } else {
-                  Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(Modifier.width(6.dp))
-                  Text("Save & Test")
-                }
-              }
-              if (onSelectActiveModel != null && (item.verified || item.providerId == "gemini") && selectedModel.isNotBlank()) {
-                val isCurrentlyActive = activeModelId == selectedModel.trim()
-                OutlinedButton(
-                  onClick = { onSelectActiveModel(selectedModel.trim()) },
-                  enabled = !isCurrentlyActive,
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("provider_use_${item.providerId}"),
-                ) {
-                  Text(if (isCurrentlyActive) "Active" else "Use Model")
-                }
-              }
-              if (item.hasKey || item.verified) {
-                OutlinedButton(
-                  onClick = { confirmClear = true },
-                  colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("provider_clear_${item.providerId}"),
-                ) {
-                  Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(Modifier.width(4.dp))
-                  Text("Clear")
-                }
-              }
-            }
-          }
-        }
-
-        if (confirmClear) {
-          androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("Clear ${item.displayName}?") },
-            text = { Text("Workflows or AI nodes using ${item.displayName} will stop working until you re-enter and verify credentials.") },
-            confirmButton = {
-              TextButton(
-                onClick = {
-                  confirmClear = false
-                  apiKeyInput = ""
-                  onDisconnectProvider(item.providerId)
-                }
-              ) {
-                Text("Clear", color = MaterialTheme.colorScheme.error)
-              }
-            },
-            dismissButton = {
-              TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
-            },
-          )
-        }
-      }
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AiUsageAnalyticsScreen(
-  stats: AiUsageStats,
-  onBack: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  BackHandler(onBack = onBack)
-
-  Scaffold(
-    modifier = modifier.fillMaxSize(),
-    containerColor = Color.Transparent,
-    topBar = {
-      TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-        title = { Text("Model Usage & Analytics", fontWeight = FontWeight.Bold) },
-        navigationIcon = {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-          }
-        },
-      )
-    },
-  ) { innerPadding ->
-    LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(innerPadding),
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      item {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-          MetricTile("Total AI Requests", stats.totalRequests.toString(), Icons.Default.Analytics, PillTone.PRIMARY, Modifier.weight(1f))
-          MetricTile("Avg Latency", "${stats.averageLatencyMs}ms", Icons.Default.Refresh, PillTone.VIOLET, Modifier.weight(1f))
-        }
-      }
-      item {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-          MetricTile("Succeeded", stats.successfulRequests.toString(), Icons.Default.CheckCircle, PillTone.SUCCESS, Modifier.weight(1f))
-          MetricTile("Failed", stats.failedRequests.toString(), Icons.Default.Close, PillTone.ERROR, Modifier.weight(1f))
-        }
-      }
-
-      if (stats.totalRequests == 0) {
-        item {
-          EmptyStateCard(
-            icon = Icons.Default.Analytics,
-            title = "0 AI requests recorded yet",
-            message = "Real counts and latency averages appear here as you run AI Chat, Prompt Enhancer, Field Assistant, or AI Workflow Creator.",
-          )
-        }
-      } else {
-        item {
-          LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Text("By Feature", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-              stats.perFeatureCounts.forEach { (feature, count) ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                  Text(feature, style = MaterialTheme.typography.bodySmall)
-                  StatusPill(label = "$count calls", tone = PillTone.PRIMARY)
-                }
-              }
-            }
-          }
-        }
-        item {
-          LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Text("By Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-              stats.perModelCounts.forEach { (model, count) ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                  Text(model, style = MaterialTheme.typography.bodySmall)
-                  StatusPill(label = "$count calls", tone = PillTone.VIOLET)
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 fun AiPreferencesScreen(
   preferences: AiPreferencesState,
+  models: List<AiModelConfig> = emptyList(),
   onSavePreferences: (AiPreferencesState) -> Unit,
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
   var draft by remember(preferences) { mutableStateOf(preferences) }
-  val availableModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
+  val availableModels =
+    remember(models) {
+      val names = models.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() }
+      (names + listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")).distinct()
+    }
 
   Scaffold(
     modifier = modifier.fillMaxSize(),

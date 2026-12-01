@@ -116,6 +116,7 @@ import androidx.core.content.ContextCompat
 import com.example.domain.engine.AiConversationMessage
 import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
+import com.example.domain.model.AiModelConfig
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.UiState
 import com.example.domain.model.WorkflowDocument
@@ -159,16 +160,6 @@ private fun validateAndResolveAttachment(context: android.content.Context, uri: 
   return ValidatedAttachment(label)
 }
 
-private val modelChoices = listOf(
-  "Gemini 3.8 Flash (Active)",
-  "Gemini 3.5 Flash-Lite",
-  "OpenAI GPT-4.1 Mini",
-  "Claude 3.7 Sonnet",
-  "Groq Llama 3.3 70B",
-  "DeepSeek V3",
-  "Ollama Local",
-)
-
 private val starterPrompts = listOf(
   "Whenever a new email arrives, summarize it using AI and send the summary to Telegram.",
   "Monitor Bitcoin price every hour; if it drops >2%, alert Slack.",
@@ -188,6 +179,8 @@ fun AiWorkflowCreatorScreen(
   onConsumeInitialDraft: () -> Unit = {},
   onBack: (() -> Unit)? = null,
   onOpenAiAgents: (() -> Unit)? = null,
+  aiModels: List<AiModelConfig> = emptyList(),
+  onOpenModels: () -> Unit = {},
   onEnhancePrompt: (String, String) -> Unit,
   onClearEnhancedPrompt: () -> Unit,
   onSubmitPrompt: (prompt: String, model: String, attachments: List<String>) -> Unit,
@@ -205,7 +198,12 @@ fun AiWorkflowCreatorScreen(
   var editableEnhancedText by remember(enhancedPrompt) {
     mutableStateOf(enhancedPrompt?.structuredPrompt.orEmpty())
   }
-  var selectedModel by remember { mutableStateOf("Gemini 3.8 Flash (Active)") }
+  val modelChoices =
+    remember(aiModels) {
+      val names = aiModels.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() }
+      (names + listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")).distinct()
+    }
+  var selectedModel by remember(modelChoices) { mutableStateOf(modelChoices.firstOrNull() ?: "gemini-3.8-flash") }
   var isExpanded by remember { mutableStateOf(false) }
   var isVoiceListening by remember { mutableStateOf(false) }
   var voiceStatusNote by remember { mutableStateOf<String?>(null) }
@@ -757,6 +755,13 @@ fun AiWorkflowCreatorScreen(
                           },
                         )
                       }
+                      DropdownMenuItem(
+                        text = { Text("Configure Models...") },
+                        onClick = {
+                          showModelMenu = false
+                          onOpenModels()
+                        },
+                      )
                     }
                   }
                 }

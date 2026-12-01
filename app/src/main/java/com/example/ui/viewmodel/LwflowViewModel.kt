@@ -12,6 +12,10 @@ import com.example.data.remote.AutomationRepository
 import android.os.Bundle
 import com.example.data.remote.ChromeDiscoverFeedService
 import com.example.data.remote.McpDiscoveryResult
+import com.example.data.remote.ai.AiConnectionTestResult
+import com.example.data.remote.ai.AiModelService
+import com.example.data.remote.ai.KeystoreAiSecretStore
+import com.example.data.remote.ai.SaveModelOutcome
 import com.example.data.security.AndroidKeystoreVault
 import com.example.domain.engine.AiConversationMessage
 import com.example.domain.engine.AiErrorDiagnosis
@@ -20,8 +24,10 @@ import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
 import com.example.domain.engine.WorkflowEngine
 import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiConnectionMode
+import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiModelConnectionStatus
 import com.example.domain.model.AiPreferencesState
-import com.example.domain.model.AiProviderConnection
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.AiUsageStats
 import com.example.domain.model.ApprovalPolicyConfig
@@ -215,6 +221,7 @@ class LwflowViewModel(
   val isDiagnosingError: StateFlow<Boolean> = _isDiagnosingError.asStateFlow()
 
   private val vault by lazy { AndroidKeystoreVault(appContext) }
+  private val aiModelService by lazy { AiModelService(KeystoreAiSecretStore(vault)) }
 
   private val _pendingApprovals = MutableStateFlow<List<PendingApprovalRequest>>(emptyList())
   val pendingApprovals: StateFlow<List<PendingApprovalRequest>> = _pendingApprovals.asStateFlow()
@@ -227,8 +234,11 @@ class LwflowViewModel(
 
   private var activeAiChatJob: Job? = null
 
-  private val _probingAiProviderId = MutableStateFlow<String?>(null)
-  val probingAiProviderId: StateFlow<String?> = _probingAiProviderId.asStateFlow()
+  private val _testingAiModelId = MutableStateFlow<String?>(null)
+  val testingAiModelId: StateFlow<String?> = _testingAiModelId.asStateFlow()
+
+  private val _testingConnectionMode = MutableStateFlow<AiConnectionMode?>(null)
+  val testingConnectionMode: StateFlow<AiConnectionMode?> = _testingConnectionMode.asStateFlow()
 
   private val _testingSingleNodeId = MutableStateFlow<String?>(null)
   val testingSingleNodeId: StateFlow<String?> = _testingSingleNodeId.asStateFlow()
@@ -258,13 +268,13 @@ class LwflowViewModel(
       .map { ApprovalPolicyConfig.fromJsonString(it) }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ApprovalPolicyConfig())
 
-  val aiProviders: StateFlow<List<AiProviderConnection>> =
+  val aiModels: StateFlow<List<AiModelConfig>> =
     preferences.aiProvidersRaw
-      .map { AiProviderConnection.parseList(it) }
+      .map { AiModelConfig.parseList(it) }
       .stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000L),
-        AiProviderConnection.defaultCatalog(),
+        emptyList(),
       )
 
   val aiUsageStats: StateFlow<AiUsageStats> =
@@ -1043,22 +1053,41 @@ class LwflowViewModel(
   ) {
     viewModelScope.launch {
       val started = System.currentTimeMillis()
-      val modelId = aiPreferences.value.defaultModelId
-      val suggestion =
+      val models = aiModels.value
+      val preferred = aiPreferences.value.defaultModelId
+      val privacy = aiPreferences.value.privacyRedactionEnabled
+      val res =
         AiWorkflowGenerator.generateAiFieldSuggestion(
-          context = appContext,
+          aiModelService = aiModelService,
+          models = models,
           node = node,
           fieldName = fieldName,
           currentValue = currentValue,
-          modelChoice = modelId,
+          preferredModel = preferred,
+          privacyRedactionEnabled = privacy,
         )
-      recordAiUsage(
-        modelId = modelId,
-        featureName = "AI Field Assistant",
-        succeeded = suggestion.suggestedValue.isNotBlank(),
-        latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+      val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+      res.fold(
+        onSuccess = { suggestion ->
+          val resolvedName = AiModelConfig.resolveDefaultModel(models)?.modelName ?: preferred
+          recordAiUsage(
+            modelId = resolvedName,
+            featureName = "AI Field Assistant",
+            succeeded = true,
+            latencyMs = elapsed,
+          )
+          onSuggested(suggestion)
+        },
+        onFailure = { err ->
+          recordAiUsage(
+            modelId = preferred,
+            featureName = "AI Field Assistant",
+            succeeded = false,
+            latencyMs = elapsed,
+          )
+          _snackbarMessage.value = err.localizedMessage ?: "Configure and connect a model in AI Models first."
+        },
       )
-      onSuggested(suggestion)
     }
   }
 
@@ -1549,7 +1578,7 @@ class LwflowViewModel(
     }
   }
 
-  fun enhancePrompt(input: String, modelChoice: String = "gemini-3.8-flash") {
+  fun enhancePrompt(input: String, modelChoice: String = aiPreferences.value.defaultModelId) {
     val clean = input.trim()
     if (clean.isBlank()) {
       _snackbarMessage.value = "Enter a prompt draft before enhancing"
@@ -1560,14 +1589,37 @@ class LwflowViewModel(
     viewModelScope.launch {
       val started = System.currentTimeMillis()
       try {
-        val enhanced = AiWorkflowGenerator.enhancePromptWithAi(appContext, clean, modelChoice)
-        _enhancedPrompt.value = enhanced
-        _snackbarMessage.value = enhanced.sourceNote
-        recordAiUsage(
-          modelId = AiWorkflowGenerator.resolveGeminiModelId(modelChoice),
-          featureName = "Prompt Enhancer",
-          succeeded = enhanced.structuredPrompt.isNotBlank(),
-          latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+        val models = aiModels.value
+        val privacy = aiPreferences.value.privacyRedactionEnabled
+        val res =
+          AiWorkflowGenerator.enhancePromptWithAi(
+            aiModelService = aiModelService,
+            models = models,
+            input = clean,
+            preferredModel = modelChoice,
+            privacyRedactionEnabled = privacy,
+          )
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        res.fold(
+          onSuccess = { enhanced ->
+            _enhancedPrompt.value = enhanced
+            _snackbarMessage.value = enhanced.sourceNote
+            recordAiUsage(
+              modelId = modelChoice.ifBlank { AiModelConfig.resolveDefaultModel(models)?.modelName.orEmpty() },
+              featureName = "Prompt Enhancer",
+              succeeded = true,
+              latencyMs = elapsed,
+            )
+          },
+          onFailure = { err ->
+            _snackbarMessage.value = err.localizedMessage ?: "Configure a connected AI model in AI Models."
+            recordAiUsage(
+              modelId = modelChoice,
+              featureName = "Prompt Enhancer",
+              succeeded = false,
+              latencyMs = elapsed,
+            )
+          },
         )
       } finally {
         _isEnhancingPrompt.value = false
@@ -1596,36 +1648,58 @@ class LwflowViewModel(
       try {
         val snapshot = (dashboardState.value as? UiState.Success)?.data
         val connections = snapshot?.connections.orEmpty()
-        val proposal =
+        val models = aiModels.value
+        val privacy = aiPreferences.value.privacyRedactionEnabled
+        val res =
           AiWorkflowGenerator.generateWorkflowProposalWithAi(
-            context = appContext,
+            aiModelService = aiModelService,
+            models = models,
             prompt = clean,
-            modelChoice = model,
+            preferredModel = model,
             connectedAccounts = connections,
             attachments = attachments,
+            privacyRedactionEnabled = privacy,
           )
-        recordAiUsage(
-          modelId = AiWorkflowGenerator.resolveGeminiModelId(model),
-          featureName = "AI Workflow Creator",
-          succeeded = proposal.nodes.isNotEmpty(),
-          latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
-        )
-        val summaryText =
-          buildString {
-            append("Generated '${proposal.title}' (${proposal.nodes.size} steps • ${proposal.sourceNote}).")
-            if (!proposal.clarificationQuestion.isNullOrBlank()) {
-              append("\nClarification needed: ${proposal.clarificationQuestion}")
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        res.fold(
+          onSuccess = { proposal ->
+            recordAiUsage(
+              modelId = proposal.modelUsed,
+              featureName = "AI Workflow Creator",
+              succeeded = proposal.nodes.isNotEmpty(),
+              latencyMs = elapsed,
+            )
+            val summaryText =
+              buildString {
+                append("Generated '${proposal.title}' (${proposal.nodes.size} steps • ${proposal.sourceNote}).")
+                if (!proposal.clarificationQuestion.isNullOrBlank()) {
+                  append("\nClarification needed: ${proposal.clarificationQuestion}")
+                }
+              }
+            val aiMsg =
+              AiConversationMessage(
+                isUser = false,
+                text = summaryText,
+                proposal = proposal,
+              )
+            _aiConversation.update { it + aiMsg }
+            _snackbarMessage.value = "Draft proposal ready: '${proposal.title}'"
+            onProposed(proposal)
+          },
+          onFailure = { err ->
+            val errMsg = err.localizedMessage ?: "Configure and test a model in AI Models first."
+            recordAiUsage(
+              modelId = model,
+              featureName = "AI Workflow Creator",
+              succeeded = false,
+              latencyMs = elapsed,
+            )
+            _aiConversation.update {
+              it + AiConversationMessage(isUser = false, text = errMsg, isError = true, failedPrompt = clean)
             }
-          }
-        val aiMsg =
-          AiConversationMessage(
-            isUser = false,
-            text = summaryText,
-            proposal = proposal,
-          )
-        _aiConversation.update { it + aiMsg }
-        _snackbarMessage.value = "Draft proposal ready: '${proposal.title}'"
-        onProposed(proposal)
+            _snackbarMessage.value = errMsg
+          },
+        )
       } finally {
         _isGeneratingWorkflow.value = false
       }
@@ -1685,13 +1759,38 @@ class LwflowViewModel(
     viewModelScope.launch {
       val started = System.currentTimeMillis()
       try {
-        val diagnosis = AiWorkflowGenerator.diagnoseExecutionWithAi(appContext, exec, wf)
-        _aiErrorDiagnosis.value = diagnosis
-        recordAiUsage(
-          modelId = "gemini-3.8-flash",
-          featureName = "AI Execution Assistant",
-          succeeded = true,
-          latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+        val models = aiModels.value
+        val preferred = aiPreferences.value.defaultModelId
+        val privacy = aiPreferences.value.privacyRedactionEnabled
+        val res =
+          AiWorkflowGenerator.diagnoseExecutionWithAi(
+            aiModelService = aiModelService,
+            models = models,
+            execution = exec,
+            workflow = wf,
+            preferredModel = preferred,
+            privacyRedactionEnabled = privacy,
+          )
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        res.fold(
+          onSuccess = { diagnosis ->
+            _aiErrorDiagnosis.value = diagnosis
+            recordAiUsage(
+              modelId = preferred.ifBlank { AiModelConfig.resolveDefaultModel(models)?.modelName.orEmpty() },
+              featureName = "AI Execution Assistant",
+              succeeded = true,
+              latencyMs = elapsed,
+            )
+          },
+          onFailure = { err ->
+            _snackbarMessage.value = err.localizedMessage ?: "Configure a connected AI model in AI Models."
+            recordAiUsage(
+              modelId = preferred,
+              featureName = "AI Execution Assistant",
+              succeeded = false,
+              latencyMs = elapsed,
+            )
+          },
         )
       } finally {
         _isDiagnosingError.value = false
@@ -1940,11 +2039,24 @@ class LwflowViewModel(
     }
   }
 
-  fun selectAiModel(modelId: String) {
-    val clean = modelId.trim()
-    if (clean.isEmpty()) return
+  fun selectAiModel(modelIdOrName: String) {
+    val clean = modelIdOrName.trim()
+    val models = aiModels.value
+    val matched =
+      models.firstOrNull { it.id == clean }
+        ?: models.firstOrNull { it.modelName.equals(clean, ignoreCase = true) && it.isUsableForInference }
     viewModelScope.launch {
-      preferences.setAiDefaultModelId(clean)
+      if (matched != null) {
+        aiModelService.setDefaultModel(models, matched.id).onSuccess { updated ->
+          preferences.saveAiProvidersRaw(AiModelConfig.serializeList(updated))
+          preferences.setAiDefaultModelId(matched.modelName)
+          _snackbarMessage.value = "Active AI model switched to ${matched.modelName}"
+        }.onFailure { err ->
+          _snackbarMessage.value = err.localizedMessage ?: "Unable to select model"
+        }
+      } else {
+        preferences.setAiDefaultModelId(clean)
+      }
     }
   }
 
@@ -1984,53 +2096,40 @@ class LwflowViewModel(
     history: List<AiConversationMessage>,
     modelChoice: String,
   ) {
-    val activeModel = modelChoice.trim().ifBlank { aiPreferences.value.defaultModelId }
+    val modelsSnapshot = aiModels.value
+    val activeModel =
+      modelChoice.trim().ifBlank {
+        AiModelConfig.resolveDefaultModel(modelsSnapshot)?.modelName.orEmpty()
+      }
     _isSendingAiChat.value = true
     activeAiChatJob?.cancel()
     activeAiChatJob =
       viewModelScope.launch {
         val started = System.currentTimeMillis()
-        val streamMsgId = java.util.UUID.randomUUID().toString()
+        val replyMsgId = UUID.randomUUID().toString()
         val prefsSnapshot = aiPreferences.value
-        val providersSnapshot = aiProviders.value
         try {
           val result =
             AiWorkflowGenerator.streamChatMessage(
-              context = appContext,
+              aiModelService = aiModelService,
+              models = modelsSnapshot,
               userPrompt = clean,
               history = history,
-              modelChoice = activeModel,
-              providers = providersSnapshot,
-              secretLookup = { providerId -> vault.readSecret("ai_provider_$providerId") },
-              streamingEnabled = prefsSnapshot.streamingEnabled,
+              preferredModel = activeModel,
               privacyRedactionEnabled = prefsSnapshot.privacyRedactionEnabled,
-              onPartialResponse = { partial ->
-                _aiChatMessages.update { list ->
-                  val existingIdx = list.indexOfFirst { it.id == streamMsgId }
-                  if (existingIdx >= 0) {
-                    list.toMutableList().apply {
-                      this[existingIdx] = this[existingIdx].copy(text = partial, isStreaming = true)
-                    }
-                  } else {
-                    list + AiConversationMessage(id = streamMsgId, isUser = false, text = partial, isStreaming = true)
-                  }
-                }
-              },
             )
           val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
           result.fold(
             onSuccess = { reply ->
               _aiChatMessages.update { list ->
-                val withoutStream = list.filterNot { it.id == streamMsgId }
-                withoutStream + AiConversationMessage(id = streamMsgId, isUser = false, text = reply, isStreaming = false)
+                list + AiConversationMessage(id = replyMsgId, isUser = false, text = reply, isStreaming = false)
               }
-              recordAiUsage(activeModel, "AI Chat", true, elapsed)
+              recordAiUsage(activeModel.ifBlank { "default" }, "AI Chat", true, elapsed)
             },
             onFailure = { err ->
-              val msg = err.localizedMessage ?: "Unable to reach $activeModel."
+              val msg = err.localizedMessage ?: "Unable to reach configured AI model."
               _aiChatMessages.update { list ->
-                val withoutPartial = list.filterNot { it.id == streamMsgId }
-                withoutPartial +
+                list +
                   AiConversationMessage(
                     isUser = false,
                     text = msg,
@@ -2038,7 +2137,7 @@ class LwflowViewModel(
                     failedPrompt = clean,
                   )
               }
-              recordAiUsage(activeModel, "AI Chat", false, elapsed)
+              recordAiUsage(activeModel.ifBlank { "unconfigured" }, "AI Chat", false, elapsed)
             },
           )
         } finally {
@@ -2067,78 +2166,119 @@ class LwflowViewModel(
     }
   }
 
-  fun saveAndTestAiProvider(
-    providerId: String,
-    endpointUrl: String,
-    selectedModel: String,
+  fun saveAndTestAiModel(
+    editingModelId: String?,
+    mode: AiConnectionMode,
+    modelName: String,
     rawApiKey: String,
+    rawBaseUrl: String,
+    onCompleted: (SaveModelOutcome) -> Unit = {},
   ) {
-    if (_probingAiProviderId.value != null) return
+    if (_testingConnectionMode.value != null || _testingAiModelId.value != null) return
     viewModelScope.launch {
-      _probingAiProviderId.value = providerId
+      _testingConnectionMode.value = mode
+      _testingAiModelId.value = editingModelId ?: "pending_${mode.wireValue}"
       try {
-        val secretAlias = "ai_provider_$providerId"
-        val cleanKey = rawApiKey.trim()
-        if (cleanKey.isNotEmpty()) {
-          vault.storeSecret(secretAlias, cleanKey)
-        }
-        val activeKey = cleanKey.ifEmpty { vault.readSecret(secretAlias).orEmpty() }
-        val probe =
-          AiWorkflowGenerator.testProviderEndpoint(
-            context = appContext,
-            providerId = providerId,
-            endpointUrl = endpointUrl,
-            apiKey = activeKey,
+        val outcome =
+          aiModelService.saveAndTestModel(
+            existingModels = aiModels.value,
+            editingModelId = editingModelId,
+            mode = mode,
+            modelName = modelName,
+            rawApiKey = rawApiKey,
+            rawBaseUrl = rawBaseUrl,
           )
-        val currentList = aiProviders.value
-        val updated =
-          currentList.map { item ->
-            if (item.providerId == providerId) {
-              item.copy(
-                endpointUrl = endpointUrl.trim().ifBlank { item.endpointUrl },
-                selectedModel = selectedModel.ifBlank { item.selectedModel },
-                hasKey = activeKey.isNotBlank() || providerId == "gemini",
-                maskedKeyHint = if (activeKey.isNotBlank()) AndroidKeystoreVault.maskSecret(activeKey) else "",
-                verified = probe.ok,
-                lastStatusNote = probe.message,
-                lastCheckedEpochMs = System.currentTimeMillis(),
-              )
-            } else {
-              item
-            }
+        if (outcome.validationError == null) {
+          preferences.saveAiProvidersRaw(AiModelConfig.serializeList(outcome.updatedModels))
+          val defaultName = AiModelConfig.resolveDefaultModel(outcome.updatedModels)?.modelName.orEmpty()
+          preferences.setAiDefaultModelId(defaultName)
+          val saved = outcome.savedConfig
+          val test = outcome.testResult
+          if (saved != null && test != null) {
+            _snackbarMessage.value =
+              if (test.ok) "${saved.modelName} connected (${test.responseTimeMs}ms)"
+              else "${saved.modelName} test failed: ${test.errorMessage ?: "Connection failed"}"
           }
-        preferences.saveAiProvidersRaw(AiProviderConnection.serializeList(updated))
-        if (probe.ok && selectedModel.isNotBlank()) {
-          preferences.setAiDefaultModelId(selectedModel.trim())
         }
-        _snackbarMessage.value =
-          if (probe.ok) "${providerId.uppercase()} connected: ${probe.message}"
-          else "${providerId.uppercase()} check: ${probe.message}"
+        onCompleted(outcome)
       } finally {
-        _probingAiProviderId.value = null
+        _testingConnectionMode.value = null
+        _testingAiModelId.value = null
       }
     }
   }
 
-  fun disconnectAiProvider(providerId: String) {
+  fun testExistingAiModel(modelId: String) {
+    if (_testingConnectionMode.value != null || _testingAiModelId.value != null) return
+    val target = aiModels.value.firstOrNull { it.id == modelId } ?: return
     viewModelScope.launch {
-      vault.deleteSecret("ai_provider_$providerId")
-      val updated =
-        aiProviders.value.map { item ->
-          if (item.providerId == providerId) {
-            item.copy(
-              hasKey = false,
-              maskedKeyHint = "",
-              verified = false,
-              lastStatusNote = "Disconnected",
-              lastCheckedEpochMs = System.currentTimeMillis(),
-            )
-          } else {
-            item
-          }
-        }
-      preferences.saveAiProvidersRaw(AiProviderConnection.serializeList(updated))
-      _snackbarMessage.value = "Removed key & disconnected $providerId"
+      _testingConnectionMode.value = target.mode
+      _testingAiModelId.value = modelId
+      try {
+        val outcome = aiModelService.testExistingModel(aiModels.value, modelId)
+        preferences.saveAiProvidersRaw(AiModelConfig.serializeList(outcome.updatedModels))
+        val defaultName = AiModelConfig.resolveDefaultModel(outcome.updatedModels)?.modelName.orEmpty()
+        preferences.setAiDefaultModelId(defaultName)
+        val res = outcome.testResult
+        _snackbarMessage.value =
+          if (res?.ok == true) "${target.modelName} connected (${res.responseTimeMs}ms)"
+          else "${target.modelName} failed: ${res?.errorMessage ?: outcome.validationError ?: "Check configuration"}"
+      } finally {
+        _testingConnectionMode.value = null
+        _testingAiModelId.value = null
+      }
+    }
+  }
+
+  fun disconnectAiModel(modelId: String) {
+    viewModelScope.launch {
+      val updated = aiModelService.disconnectModel(aiModels.value, modelId)
+      preferences.saveAiProvidersRaw(AiModelConfig.serializeList(updated))
+      val defaultName = AiModelConfig.resolveDefaultModel(updated)?.modelName.orEmpty()
+      preferences.setAiDefaultModelId(defaultName)
+      _snackbarMessage.value = "Model disconnected & API key removed"
+    }
+  }
+
+  fun deleteAiModel(modelId: String) {
+    viewModelScope.launch {
+      val updated = aiModelService.deleteModel(aiModels.value, modelId)
+      preferences.saveAiProvidersRaw(AiModelConfig.serializeList(updated))
+      val defaultName = AiModelConfig.resolveDefaultModel(updated)?.modelName.orEmpty()
+      preferences.setAiDefaultModelId(defaultName)
+      _snackbarMessage.value = "Model configuration deleted"
+    }
+  }
+
+  fun setDefaultAiModel(modelId: String) {
+    viewModelScope.launch {
+      aiModelService.setDefaultModel(aiModels.value, modelId).fold(
+        onSuccess = { updated ->
+          preferences.saveAiProvidersRaw(AiModelConfig.serializeList(updated))
+          val defaultName = AiModelConfig.resolveDefaultModel(updated)?.modelName.orEmpty()
+          preferences.setAiDefaultModelId(defaultName)
+          _snackbarMessage.value = "Default model updated to $defaultName"
+        },
+        onFailure = { err ->
+          _snackbarMessage.value = err.localizedMessage ?: "Unable to set default model"
+        },
+      )
+    }
+  }
+
+  fun setAiModelActive(modelId: String, active: Boolean) {
+    viewModelScope.launch {
+      aiModelService.setModelActive(aiModels.value, modelId, active).fold(
+        onSuccess = { updated ->
+          preferences.saveAiProvidersRaw(AiModelConfig.serializeList(updated))
+          val defaultName = AiModelConfig.resolveDefaultModel(updated)?.modelName.orEmpty()
+          preferences.setAiDefaultModelId(defaultName)
+          _snackbarMessage.value = if (active) "Model activated" else "Model deactivated"
+        },
+        onFailure = { err ->
+          _snackbarMessage.value = err.localizedMessage ?: "Unable to update active status"
+        },
+      )
     }
   }
 

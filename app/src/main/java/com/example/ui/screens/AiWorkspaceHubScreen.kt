@@ -55,8 +55,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiPreferencesState
-import com.example.domain.model.AiProviderConnection
 import com.example.domain.model.AiUsageStats
 import com.example.domain.model.UiState
 import com.example.ui.components.LwflowGlassCard
@@ -69,7 +69,7 @@ import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 @Composable
 fun AiWorkspaceHubScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
-  aiProviders: List<AiProviderConnection>,
+  aiModels: List<AiModelConfig>,
   aiPreferences: AiPreferencesState,
   aiUsageStats: AiUsageStats,
   onOpenWorkflowCreator: () -> Unit,
@@ -86,11 +86,12 @@ fun AiWorkspaceHubScreen(
 ) {
   var showHelpDialog by remember { mutableStateOf(false) }
 
-  val verifiedProviders = remember(aiProviders) { aiProviders.filter { it.verified } }
+  val connectedModels = remember(aiModels) { aiModels.filter { it.isVerifiedConnected } }
+  val activeDefault = remember(aiModels) { AiModelConfig.resolveDefaultModel(aiModels) }
   val activeProviderLabel =
-    verifiedProviders.firstOrNull()?.let { "${it.displayName} • ${it.selectedModel}" }
+    activeDefault?.let { "${it.resolvedProviderName.ifBlank { it.mode.label }} • ${it.modelName}" }
       ?: "Default: ${aiPreferences.defaultModelId}"
-  val isAnyConnected = verifiedProviders.isNotEmpty()
+  val isAnyConnected = connectedModels.isNotEmpty()
   val snapshot = (dashboardState as? UiState.Success)?.data
   val mcpCount = snapshot?.mcpServers?.size ?: 0
   val agentsCount = snapshot?.aiAgents?.size ?: 0
@@ -160,9 +161,9 @@ fun AiWorkspaceHubScreen(
               Text(
                 text =
                   if (isAnyConnected) {
-                    "${verifiedProviders.size} verified provider(s) active • $activeProviderLabel"
+                    "${connectedModels.size} connected model(s) active • $activeProviderLabel"
                   } else {
-                    "No model provider verified yet ($activeProviderLabel). Configure and test a provider before running cloud AI actions."
+                    "No model connected yet ($activeProviderLabel). Configure and test a model before running cloud AI actions."
                   },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -271,7 +272,7 @@ fun AiWorkspaceHubScreen(
               AiManagementRow(
                 icon = Icons.Default.Key,
                 title = "AI Models & Providers",
-                subtitle = "${verifiedProviders.size}/${aiProviders.size} verified • Keystore protected",
+                subtitle = "${connectedModels.size}/${aiModels.size} connected • Keystore protected",
                 tag = "ai_mgmt_models",
                 onClick = onOpenModels,
               )

@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.UiState
@@ -87,6 +88,8 @@ fun AiAgentsScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   aiTestState: AiTestUiState,
   isSavingAgent: Boolean = false,
+  aiModels: List<AiModelConfig> = emptyList(),
+  onOpenModels: () -> Unit = {},
   onBack: (() -> Unit)? = null,
   onSaveAgent: (
     workspaceId: String,
@@ -109,7 +112,8 @@ fun AiAgentsScreen(
 
   var name by remember { mutableStateOf("") }
   var provider by remember { mutableStateOf(AiProviderType.GEMINI) }
-  var modelId by remember { mutableStateOf("gemini-3.8-flash") }
+  val usableModels = remember(aiModels) { aiModels.filter { it.isUsableForInference } }
+  var modelId by remember(usableModels) { mutableStateOf(usableModels.firstOrNull()?.modelName ?: "gemini-3.8-flash") }
   var systemPrompt by remember { mutableStateOf("You are an enterprise automation assistant. Return concise structured outputs.") }
   var requireApproval by remember { mutableStateOf(true) }
   var temperature by remember { mutableFloatStateOf(0.3f) }
@@ -164,35 +168,25 @@ fun AiAgentsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("ai_agent_name_input"),
                   )
-                  LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(AiProviderType.entries) { p ->
-                      FilterChip(
-                        selected = provider == p,
-                        onClick = {
-                          provider = p
-                          modelId = p.defaultModel
-                        },
-                        label = { Text(p.name) },
-                      )
-                    }
-                  }
-                  if (provider == AiProviderType.GEMINI) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                      items(geminiModels) { gm ->
-                        FilterChip(
-                          selected = modelId == gm,
-                          onClick = { modelId = gm },
-                          label = { Text(gm) },
-                        )
-                      }
-                    }
-                  } else {
-                    Text(
-                      text = "${provider.label} executes through your backend worker or Custom API key in AI Models & Providers.",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
+                   if (usableModels.isEmpty()) {
+                     OutlinedButton(
+                       onClick = onOpenModels,
+                       modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                     ) {
+                       Text("No connected models — Configure AI Models")
+                     }
+                   } else {
+                     Text("Select Connected Model:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                       items(usableModels, key = { it.id }) { m ->
+                         FilterChip(
+                           selected = modelId == m.modelName,
+                           onClick = { modelId = m.modelName },
+                           label = { Text("${m.modelName} (${m.mode.label})") },
+                         )
+                       }
+                     }
+                   }
                   OutlinedTextField(
                     value = systemPrompt,
                     onValueChange = { systemPrompt = it },

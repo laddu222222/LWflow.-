@@ -4,10 +4,15 @@ import android.content.Context
 import com.example.data.local.CachedWorkflowEntity
 import com.example.data.local.LwflowLocalDao
 import com.example.data.local.NotificationAlertEntity
+import com.example.data.local.UserPreferencesDataStore
+import com.example.data.remote.ai.AiChatTurn
+import com.example.data.remote.ai.AiModelService
+import com.example.data.remote.ai.KeystoreAiSecretStore
 import com.example.data.security.AndroidKeystoreVault
 import com.example.domain.engine.ApprovalCheckOutcome
 import com.example.domain.engine.WorkflowEngine
 import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.ApprovalPolicyConfig
 import com.example.domain.model.ApprovalRequestStatus
@@ -43,6 +48,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -56,6 +62,8 @@ class AutomationRepository(
   private val vault: AndroidKeystoreVault,
   private val httpClient: AutomationHttpClient,
   private val aiExecutor: AiAgentExecutor,
+  private val preferences: UserPreferencesDataStore? = null,
+  private val aiModelService: AiModelService = AiModelService(KeystoreAiSecretStore(vault)),
 ) {
   constructor(
     context: Context,
@@ -67,7 +75,14 @@ class AutomationRepository(
     vault = AndroidKeystoreVault(context),
     httpClient = AutomationHttpClient(AndroidKeystoreVault(context)),
     aiExecutor = AiAgentExecutor(context.applicationContext),
+    preferences = UserPreferencesDataStore(context.applicationContext),
+    aiModelService = AiModelService(KeystoreAiSecretStore(AndroidKeystoreVault(context))),
   )
+
+  private suspend fun loadConfiguredAiModels(): List<AiModelConfig> {
+    val raw = preferences?.aiProvidersRaw?.first().orEmpty()
+    return AiModelConfig.parseList(raw)
+  }
 
   private val offlineWorkspaces =
     MutableStateFlow(
@@ -1033,21 +1048,16 @@ class AutomationRepository(
         }
       }
 
+    val configuredModels = loadConfiguredAiModels()
     val aiResult =
-      if (provider.runsOnDeviceClient) {
-        aiExecutor.runPrompt(
-          modelId = agent.modelId,
-          systemPrompt = effectiveSystemPrompt,
-          userInput = userPrompt,
-          temperature = agent.temperature,
-        )
-      } else {
-        Result.failure(
-          IllegalStateException(
-            "${provider.label} runs via your LWflow backend worker. Use Google Gemini for direct in-app Firebase AI Logic execution."
-          )
-        )
-      }
+      aiModelService.generateWithConfiguredModel(
+        models = configuredModels,
+        preferredIdOrName = agent.modelId,
+        systemPrompt = effectiveSystemPrompt,
+        messages = listOf(AiChatTurn(isUser = true, text = userPrompt.ifBlank { "Summarize workspace readiness." })),
+        temperature = agent.temperature.toFloat().coerceIn(0f, 2f),
+        maxTokens = 1600,
+      ).map { it.text }
 
     val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
     val succeeded = aiResult.isSuccess
@@ -1275,7 +1285,20 @@ class AutomationRepository(
                 node.configSummary.ifBlank { node.endpointOrExpression }.ifBlank { "Summarize workflow input." },
                 contextValues,
               )
-            val res = aiExecutor.runPrompt("gemini-3.8-flash", "You are an LWflow workflow step.", prompt, 0.3)
+            val configuredModels = loadConfiguredAiModels()
+            val preferred =
+              node.endpointOrExpression.trim().takeIf {
+                configuredModels.any { m -> m.modelName.equals(it, ignoreCase = true) || m.id == it }
+              }
+            val res =
+              aiModelService.generateWithConfiguredModel(
+                models = configuredModels,
+                preferredIdOrName = preferred,
+                systemPrompt = "You are an LWflow workflow step.",
+                messages = listOf(AiChatTurn(isUser = true, text = prompt)),
+                temperature = 0.3f,
+                maxTokens = 1200,
+              ).map { it.text }
             val elapsed = System.currentTimeMillis() - stepStart
             ExecutionNodeResult(
               nodeId = node.id,
