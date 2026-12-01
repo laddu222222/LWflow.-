@@ -621,9 +621,17 @@ fun ChromeAutomationScreen(
         // Live Android WebView
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
           AndroidView(
+            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
               WebView(ctx).apply {
+                layoutParams =
+                  android.view.ViewGroup.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                  )
                 settings.javaScriptEnabled = true
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
                 settings.domStorageEnabled = !activeTab.isIncognito
                 settings.builtInZoomControls = true
                 settings.displayZoomControls = false

@@ -474,41 +474,66 @@ private fun ConnectAccountSheet(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.primary,
       )
-      OutlinedTextField(
-        value = accountLabel,
-        onValueChange = { accountLabel = it },
-        label = { Text("Account / Connection Label (e.g. Ops Slack Bot)") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("connect_label_input"),
-      )
-      OutlinedTextField(
-        value = rawSecret,
-        onValueChange = { rawSecret = it },
-        label = { Text("API Key / Bot Token / OAuth Secret (Keystore encrypted)") },
-        visualTransformation = PasswordVisualTransformation(),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("connect_secret_input"),
-      )
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(
-          text = "Raw credentials are encrypted with Android Keystore AES-256-GCM and never written to Firestore.",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+      if (definition.id.equals("gmail", ignoreCase = true)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text = "Direct Google OAuth sign-in. LWflow never asks for your Gmail password or manual tokens.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Button(
+          onClick = { onSubmit("Google Account", "") },
+          enabled = !isConnecting,
+          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("gmail_continue_google_button"),
+        ) {
+          if (isConnecting) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+            Spacer(Modifier.width(8.dp))
+            Text("Connecting Google Account...")
+          } else {
+            Text("Continue with Google")
+          }
+        }
+      } else {
+        OutlinedTextField(
+          value = accountLabel,
+          onValueChange = { accountLabel = it },
+          label = { Text("Account / Connection Label (e.g. Ops Slack Bot)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("connect_label_input"),
         )
-      }
-      Button(
-        onClick = { onSubmit(accountLabel, rawSecret) },
-        enabled = !isConnecting && accountLabel.trim().isNotEmpty(),
-        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("confirm_connect_button"),
-      ) {
-        if (isConnecting) {
-          CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-          Spacer(Modifier.width(8.dp))
-          Text("Saving...")
-        } else {
-          Text("Save Encrypted Connection")
+        OutlinedTextField(
+          value = rawSecret,
+          onValueChange = { rawSecret = it },
+          label = { Text("API Key / Bot Token / OAuth Secret (Keystore encrypted)") },
+          visualTransformation = PasswordVisualTransformation(),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("connect_secret_input"),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text = "Raw credentials are encrypted with Android Keystore AES-256-GCM and never written to Firestore.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Button(
+          onClick = { onSubmit(accountLabel, rawSecret) },
+          enabled = !isConnecting && accountLabel.trim().isNotEmpty(),
+          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("confirm_connect_button"),
+        ) {
+          if (isConnecting) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+            Spacer(Modifier.width(8.dp))
+            Text("Saving...")
+          } else {
+            Text("Save Encrypted Connection")
+          }
         }
       }
       Spacer(Modifier.height(16.dp))
