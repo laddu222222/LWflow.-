@@ -2,7 +2,7 @@
 
 | Module | Status | Implementation Notes |
 | --- | --- | --- |
-| Firebase Auth (Google Sign-In) + Safe Fallback | Implemented | `AuthManager.kt` using `CredentialManager` + `GetSignInWithGoogleOption`; safe runtime fallback to Local Sandbox when `google-services.json` is absent/placeholder. |
+| Firebase Auth (Google Sign-In) + Safe Fallback | Implemented | `GoogleSignInManager.kt` uses `CredentialManager` + `GetGoogleIdOption` to show the native Google account picker over every account on the device (`filterByAuthorizedAccounts = false`, auto-select disabled), falling back to `GetSignInWithGoogleOption` only when the picker cannot be displayed (no accounts, re-auth, Android 14+ `TransactionTooLargeException`). A per-request `SecureRandom` nonce mitigates replay attacks; cancellations are never auto-retried; tokens are never logged. Safe runtime fallback to Local Sandbox when `google-services.json` is absent/placeholder. |
 | Firebase App Check | Implemented | `AppCheckConfig.kt` installs Debug provider in debug builds (synchronous `.commit()` debug token) and Play Integrity / reCAPTCHA in release. |
 | Firestore Cloud Persistence & Rules | Implemented & Tested | 8 collections under `/users/{userId}` with strict `firestore.rules` verified by 4/4 tests in `firestore.test.js` and deployed. |
 | Android Keystore Secrets Vault | Implemented & Tested | `AndroidKeystoreVault.kt` (`AES/GCM/NoPadding`) stores tokens locally; `maskSecret` and `redactSecrets` verified by unit tests. |

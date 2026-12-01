@@ -151,6 +151,65 @@ class GoogleSignInConfigAndErrorTest {
   }
 
   @Test
+  fun accountPickerOption_listsEveryDeviceAccountAndRequiresExplicitSelection() {
+    val clientId = "1234567890-abcdef.apps.googleusercontent.com"
+    val option = GoogleSignInManager.buildAccountPickerOption(clientId, "test-nonce")
+
+    // The picker must offer every Google account on the device, not only authorized ones.
+    assertFalse(
+      "picker must not restrict the list to previously authorized accounts",
+      option.filterByAuthorizedAccounts,
+    )
+    // The operator must explicitly choose an account.
+    assertFalse("picker must not auto-select an account", option.autoSelectEnabled)
+    assertEquals(clientId, option.serverClientId)
+    assertEquals("test-nonce", option.nonce)
+  }
+
+  @Test
+  fun googleButtonOption_isBuiltWithTheSameNonceForReplayProtection() {
+    val clientId = "1234567890-abcdef.apps.googleusercontent.com"
+    val option = GoogleSignInManager.buildGoogleButtonOption(clientId, "test-nonce")
+
+    // The button flow must also carry the nonce so the fallback is equally protected.
+    assertEquals("test-nonce", option.nonce)
+  }
+
+  @Test
+  fun secureRandomNonce_isUrlSafeUniqueAndLongEnough() {
+    val nonceA = GoogleSignInManager.generateSecureRandomNonce()
+    val nonceB = GoogleSignInManager.generateSecureRandomNonce()
+
+    assertTrue("nonce must be at least 32 characters", nonceA.length >= 32)
+    assertTrue("each nonce must be unique", nonceA != nonceB)
+    assertTrue("nonce must be URL-safe base64", nonceA.matches(Regex("^[A-Za-z0-9_-]+$")))
+    assertTrue("nonce must be URL-safe base64", nonceB.matches(Regex("^[A-Za-z0-9_-]+$")))
+  }
+
+  @Test
+  fun cancellationCausedByAuthorizationMisconfiguration_isReportedAsFailureNotCancellation() {
+    val notAuthorized =
+      GoogleSignInManager.classifyCredentialException(
+        GetCredentialCancellationException("Account not authorized for this client")
+      )
+    assertTrue("authorization misconfiguration must not be reported as a user cancellation", notAuthorized is GoogleCredentialResult.Failure)
+
+    val oauthMismatch =
+      GoogleSignInManager.classifyCredentialException(
+        GetCredentialCancellationException("Invalid OAuth client id")
+      )
+    assertTrue(oauthMismatch is GoogleCredentialResult.Failure)
+
+    // A genuine user cancellation must still map to Cancelled.
+    assertEquals(
+      GoogleCredentialResult.Cancelled,
+      GoogleSignInManager.classifyCredentialException(
+        GetCredentialCancellationException("Activity is cancelled by the user")
+      ),
+    )
+  }
+
+  @Test
   fun placeholderClientIdAndFirebaseOptions_areRejectedCorrectly() {
     assertTrue(isPlaceholderClientId(""))
     assertTrue(isPlaceholderClientId("   "))

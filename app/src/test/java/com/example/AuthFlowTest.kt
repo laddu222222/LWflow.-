@@ -210,6 +210,14 @@ class AuthFlowTest {
   }
 
   @Test
+  fun accountSelectionAndAuthenticatingStates_stayOnTheWelcomeScreen() {
+    assertEquals(AuthRoute.WELCOME, resolveAuthRoute(AuthUiState.GoogleAccountSelection))
+    assertEquals(AuthRoute.WELCOME, resolveAuthRoute(AuthUiState.Authenticating))
+    assertEquals(AuthRoute.ACCOUNT_SETUP, resolveAuthRoute(AuthUiState.CreatingAccount))
+    assertEquals(AuthRoute.ACCOUNT_SETUP, resolveAuthRoute(AuthUiState.LoadingWorkspace))
+  }
+
+  @Test
   fun postLoginNavigation_displaysFiveMainDestinationsInExactOrder() {
     assertEquals(5, primaryTabs.size)
     assertEquals(

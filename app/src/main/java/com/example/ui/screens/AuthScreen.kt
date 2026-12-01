@@ -251,7 +251,7 @@ fun AuthScreen(
           Text(
             text =
               if (isFirebaseConfigured)
-                "Continue with your Google account to sync workflows, connections, MCP servers, and execution logs."
+                "Choose an account from your device's Google account picker to sync workflows, connections, MCP servers, and execution logs."
               else
                 firebaseConfigError?.takeIf { it.isNotBlank() }
                   ?: "Google Sign-In requires a valid Firebase OAuth configuration. You can launch Local Sandbox mode to build and test workflows locally.",
@@ -264,11 +264,22 @@ fun AuthScreen(
             GoogleSignInButton(
               isLoading = isBusy,
               loadingLabel =
-                if (isSelectingAccount) "Selecting Google account…"
+                if (isSelectingAccount) "Choose a Google account…"
                 else "Authenticating with LWflow…",
               onClick = onGoogleSignInClick,
               modifier = Modifier.fillMaxWidth().testTag("google_sign_in_button"),
             )
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+              onClick = onContinueSandboxClick,
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .defaultMinSize(minHeight = 48.dp)
+                  .testTag("continue_offline_button"),
+            ) {
+              Text("Continue without an account (Local Sandbox)")
+            }
           } else {
             Button(
               onClick = onContinueSandboxClick,
