@@ -257,6 +257,7 @@ fun LwflowAppRoot() {
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LwflowMainShell(
   session: AuthSession,
