@@ -30,7 +30,8 @@ enum class AiModelConnectionStatus(val wireValue: String, val label: String) {
 enum class AiProtocol(val wireValue: String, val displayLabel: String) {
   OPENAI_COMPATIBLE("openai_compatible", "OpenAI-Compatible REST"),
   ANTHROPIC_MESSAGES("anthropic_messages", "Anthropic Messages API"),
-  GOOGLE_GEMINI("google_gemini", "Google Gemini REST");
+  GOOGLE_GEMINI("google_gemini", "Google Gemini REST"),
+  HUGGING_FACE("hugging_face", "Hugging Face Inference API");
 
   companion object {
     fun fromWire(raw: String?): AiProtocol =

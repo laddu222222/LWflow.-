@@ -69,6 +69,7 @@ object AiProviderRegistry {
       host.contains("generativelanguage.googleapis.com") -> AiProtocol.GOOGLE_GEMINI
       host.contains("api.openai.com") -> AiProtocol.OPENAI_COMPATIBLE
       host.contains("api.anthropic.com") -> AiProtocol.ANTHROPIC_MESSAGES
+      host.contains("api-inference.huggingface.co") -> AiProtocol.HUGGING_FACE
       else -> AiProtocol.OPENAI_COMPATIBLE
     }
   }

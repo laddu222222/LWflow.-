@@ -95,4 +95,28 @@ class AiProviderRegistryTest {
       AiProviderRegistry.isKnownWebUiUrl("https://api.example.com/v1")
     )
   }
+
+  @Test
+  fun detectProtocolFromUrl_identifiesHuggingFaceEndpoint() {
+    assertEquals(
+      AiProtocol.HUGGING_FACE,
+      AiProviderRegistry.detectProtocolFromUrl("https://api-inference.huggingface.co/models/Qwen/Qwen2.5-1.5B-Instruct")
+    )
+    assertEquals(
+      AiProtocol.HUGGING_FACE,
+      AiProviderRegistry.detectProtocolFromUrl("https://api-inference.huggingface.co/models/meta-llama/Llama-3.1-8B-Instruct")
+    )
+  }
+
+  @Test
+  fun detectProtocolFromUrl_doesNotMistakeHfForOtherProviders() {
+    assertNotEquals(
+      AiProtocol.OPENAI_COMPATIBLE,
+      AiProviderRegistry.detectProtocolFromUrl("https://api-inference.huggingface.co/models/Qwen/Qwen2.5-1.5B-Instruct")
+    )
+  }
+
+  private fun assertNotEquals(expected: AiProtocol, actual: AiProtocol) {
+    org.junit.Assert.assertNotEquals(expected, actual)
+  }
 }

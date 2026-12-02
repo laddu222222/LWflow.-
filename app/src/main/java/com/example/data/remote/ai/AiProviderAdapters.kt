@@ -62,6 +62,7 @@ class AiAdapterRouter(
   private val openAiAdapter = OpenAiCompatibleAdapter(httpClient)
   private val anthropicAdapter = AnthropicMessagesAdapter(httpClient)
   private val geminiAdapter = GoogleGeminiRestAdapter(httpClient)
+  private val huggingFaceAdapter = HuggingFaceAdapter(httpClient)
 
   suspend fun testConnection(
     config: AiModelConfig,
@@ -131,6 +132,7 @@ class AiAdapterRouter(
       AiProtocol.OPENAI_COMPATIBLE -> openAiAdapter
       AiProtocol.ANTHROPIC_MESSAGES -> anthropicAdapter
       AiProtocol.GOOGLE_GEMINI -> geminiAdapter
+      AiProtocol.HUGGING_FACE -> huggingFaceAdapter
     }
 
   private fun resolveEndpointAndProtocol(config: AiModelConfig): Result<Pair<String, AiProtocol>> =
@@ -903,6 +905,264 @@ internal class GoogleGeminiRestAdapter(
           append(parts.optJSONObject(i)?.optString("text").orEmpty())
         }
       }.trim()
+    }.getOrDefault("")
+}
+
+internal class HuggingFaceAdapter(
+  private val httpClient: OkHttpClient,
+) : AiProviderAdapter {
+  private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+  override suspend fun testConnection(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    apiKey: String,
+  ): AiConnectionTestResult =
+    withContext(Dispatchers.IO) {
+      val startedAt = System.currentTimeMillis()
+      val secrets = listOf(apiKey)
+      try {
+        withTimeout(30_000L) {
+          val encodedModel = URLEncoder.encode(config.modelName.trim(), Charsets.UTF_8.name())
+          val url = if (endpointBaseUrl.contains("/models/")) {
+            endpointBaseUrl
+          } else {
+            "$endpointBaseUrl/models/$encodedModel"
+          }
+          val payload =
+            JSONObject()
+              .put("inputs", "Reply with OK.")
+              .put(
+                "parameters",
+                JSONObject().put("max_new_tokens", 10).put("temperature", 0.0)
+              )
+          val request =
+            Request.Builder()
+              .url(url)
+              .post(payload.toString().toRequestBody(jsonMediaType))
+              .header("Accept", "application/json")
+              .header("Content-Type", "application/json")
+              .header("Authorization", "Bearer $apiKey")
+              .build()
+
+          httpClient.newCall(request).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            if (resp.isSuccessful && parseHfText(rawBody).isNotEmpty()) {
+              return@withTimeout AiConnectionTestResult(
+                ok = true,
+                httpStatusCode = resp.code,
+                responseTimeMs = elapsed,
+                testedAtEpochMs = System.currentTimeMillis(),
+              )
+            }
+            if (resp.code == 401 || resp.code == 403) {
+              return@withTimeout AiConnectionTestResult(
+                ok = false,
+                httpStatusCode = resp.code,
+                responseTimeMs = elapsed,
+                testedAtEpochMs = System.currentTimeMillis(),
+                errorMessage = extractHttpErrorMessage(resp.code, rawBody, secrets),
+              )
+            }
+            return@withTimeout AiConnectionTestResult(
+              ok = false,
+              httpStatusCode = resp.code,
+              responseTimeMs = elapsed,
+              testedAtEpochMs = System.currentTimeMillis(),
+              errorMessage = AiProviderRegistry.sanitizeErrorForUi(
+                "Hugging Face returned HTTP ${resp.code}: ${parseHfError(rawBody).ifBlank { rawBody.take(200) }}",
+                secrets,
+              ),
+            )
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        AiConnectionTestResult(
+          ok = false,
+          httpStatusCode = 0,
+          responseTimeMs = elapsed,
+          testedAtEpochMs = System.currentTimeMillis(),
+          errorMessage = AiProviderRegistry.sanitizeErrorForUi(
+            e.localizedMessage ?: "Hugging Face connection failed",
+            secrets,
+          ),
+        )
+      }
+    }
+
+  override suspend fun generateText(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    apiKey: String,
+    systemPrompt: String,
+    messages: List<AiChatTurn>,
+    temperature: Float,
+    maxTokens: Int,
+    expectJson: Boolean,
+  ): Result<AiGenerationResponse> =
+    withContext(Dispatchers.IO) {
+      val startedAt = System.currentTimeMillis()
+      val secrets = listOf(apiKey)
+      var lastError: Throwable? = null
+      try {
+        withTimeout(65_000L) {
+          for (attempt in 1..3) {
+            val res =
+              executeHfInference(
+                endpointBaseUrl = endpointBaseUrl,
+                modelName = config.modelName.trim(),
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                temperature = temperature,
+                maxTokens = maxTokens,
+                expectJson = expectJson,
+              )
+            if (res.isSuccess) {
+              val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+              return@withTimeout Result.success(
+                AiGenerationResponse(
+                  text = res.getOrThrow(),
+                  modelUsed = config.modelName.trim(),
+                  latencyMs = elapsed,
+                )
+              )
+            }
+            val err = res.exceptionOrNull()
+            lastError = err
+            val retryable =
+              (err is HttpStatusException && err.statusCode in setOf(429, 502, 503, 504)) ||
+                err is IOException
+            if (!retryable || attempt == 3) {
+              return@withTimeout Result.failure(
+                IllegalStateException(
+                  AiProviderRegistry.sanitizeErrorForUi(err?.message ?: "Hugging Face request failed", secrets)
+                )
+              )
+            }
+            delay(500L * attempt)
+          }
+          Result.failure(
+            IllegalStateException(
+              AiProviderRegistry.sanitizeErrorForUi(lastError?.message ?: "Hugging Face request failed", secrets)
+            )
+          )
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Result.failure(
+          IllegalStateException(
+            AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Hugging Face request failed", secrets)
+          )
+        )
+      }
+    }
+
+  private fun executeHfInference(
+    endpointBaseUrl: String,
+    modelName: String,
+    apiKey: String,
+    systemPrompt: String,
+    messages: List<AiChatTurn>,
+    temperature: Float,
+    maxTokens: Int,
+    expectJson: Boolean,
+  ): Result<String> {
+    val secrets = listOf(apiKey)
+    val url = if (endpointBaseUrl.contains("/models/")) {
+      endpointBaseUrl
+    } else {
+      "$endpointBaseUrl/models/${URLEncoder.encode(modelName, Charsets.UTF_8.name())}"
+    }
+
+    val promptBuilder = StringBuilder()
+    if (systemPrompt.isNotBlank()) {
+      promptBuilder.append(systemPrompt).append("\n\n")
+    }
+    messages.forEach { turn ->
+      val role = if (turn.isUser) "User" else "Assistant"
+      promptBuilder.append("$role: ${turn.text}\n")
+    }
+    promptBuilder.append("Assistant: ")
+    val prompt = promptBuilder.toString()
+
+    val parameters = JSONObject()
+      .put("max_new_tokens", maxTokens.coerceAtLeast(1))
+      .put("temperature", temperature.coerceIn(0.0f, 2.0f).toDouble())
+      .put("return_full_text", false)
+    if (expectJson) {
+      parameters.put("response_format", JSONObject().put("type", "json_object"))
+    }
+
+    val payload =
+      JSONObject()
+        .put("inputs", prompt)
+        .put("parameters", parameters)
+
+    val request =
+      Request.Builder()
+        .url(url)
+        .post(payload.toString().toRequestBody(jsonMediaType))
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer $apiKey")
+        .build()
+
+    return try {
+      httpClient.newCall(request).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          return Result.failure(
+            HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, rawBody, secrets))
+          )
+        }
+        val text = parseHfText(rawBody)
+        if (text.isEmpty()) {
+          return Result.failure(
+            IllegalStateException(
+              "Hugging Face returned HTTP ${resp.code} with no generated text."
+            )
+          )
+        } else {
+          Result.success(text)
+        }
+      }
+    } catch (e: IOException) {
+      Result.failure(e)
+    } catch (e: Exception) {
+      Result.failure(
+        IllegalStateException(
+          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Invalid Hugging Face response", secrets)
+        )
+      )
+    }
+  }
+
+  private fun parseHfText(rawBody: String): String =
+    runCatching {
+      val trimmed = rawBody.trim()
+      if (trimmed.startsWith("[")) {
+        val arr = JSONArray(trimmed)
+        if (arr.length() > 0) {
+          arr.optJSONObject(0)?.optString("generated_text")?.trim().orEmpty()
+        } else {
+          ""
+        }
+      } else {
+        val obj = JSONObject(trimmed)
+        obj.optString("generated_text").trim()
+      }
+    }.getOrDefault("")
+
+  private fun parseHfError(rawBody: String): String =
+    runCatching {
+      val obj = JSONObject(rawBody)
+      obj.optString("error").takeIf { it.isNotBlank() }.orEmpty()
     }.getOrDefault("")
 }
 
