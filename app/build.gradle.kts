@@ -21,6 +21,7 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "APPCHECK_DEBUG_TOKEN", "\"\"")
+    buildConfigField("String", "GEMINI_API_KEY", "\"\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -56,6 +57,8 @@ android {
       signingConfig = signingConfigs.getByName("debugConfig")
       val appCheckDebugToken = System.getenv("APPCHECK_DEBUG_TOKEN")?.trim().orEmpty()
       buildConfigField("String", "APPCHECK_DEBUG_TOKEN", "\"$appCheckDebugToken\"")
+      val geminiApiKey = System.getenv("GEMINI_API_KEY")?.trim().orEmpty()
+      buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
     }
   }
   compileOptions {
