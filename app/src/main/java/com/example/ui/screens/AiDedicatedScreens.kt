@@ -148,6 +148,7 @@ fun AiChatScreen(
   onRetryMessage: ((AiConversationMessage) -> Unit)? = null,
   isPrimaryTab: Boolean = false,
   onBack: (() -> Unit)? = null,
+  onOpenHistory: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   if (onBack != null) {
@@ -337,6 +338,11 @@ fun AiChatScreen(
           }
           IconButton(onClick = onClearChat, modifier = Modifier.testTag("ai_chat_clear_button")) {
             Icon(Icons.Default.DeleteSweep, contentDescription = "Clear AI Chat")
+          }
+          if (onOpenHistory != null) {
+            IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_chat_history_button")) {
+              Icon(Icons.Default.History, contentDescription = "AI Chat History")
+            }
           }
         },
       )

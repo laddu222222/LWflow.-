@@ -2,9 +2,21 @@ package com.example.data.remote
 
 import android.content.Context
 import com.example.data.local.CachedWorkflowEntity
+import com.example.data.local.AiChatConversationEntity
+import com.example.data.local.AiChatMessageEntity
+import com.example.data.local.AiWorkflowConversationEntity
+import com.example.data.local.AiWorkflowMessageEntity
+import com.example.data.local.AiWorkflowVersionEntity
 import com.example.data.local.LwflowLocalDao
 import com.example.data.local.NotificationAlertEntity
 import com.example.data.local.UserPreferencesDataStore
+import com.example.domain.model.AiChatConversation
+import com.example.domain.model.AiChatMessage
+import com.example.domain.model.AiHistoryItem
+import com.example.domain.model.AiHistoryType
+import com.example.domain.model.AiWorkflowConversation
+import com.example.domain.model.AiWorkflowMessage
+import com.example.domain.model.AiWorkflowVersion
 import com.example.data.remote.ai.AiChatTurn
 import com.example.data.remote.ai.AiModelService
 import com.example.data.remote.ai.KeystoreAiSecretStore
@@ -1607,4 +1619,248 @@ class AutomationRepository(
     }
     throw error
   }
+
+  // ============================================================================
+  // AI Chat History Repository Methods
+  // ============================================================================
+
+  suspend fun saveChatConversation(
+    userId: String,
+    workspaceId: String,
+    conversationId: String?,
+    title: String,
+  ): Result<String> {
+    val now = System.currentTimeMillis()
+    val id = conversationId?.takeIf { it.isNotBlank() } ?: "chat_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+    val existing = localDao.getChatConversation(id)
+    val entity =
+      AiChatConversationEntity(
+        conversationId = id,
+        userId = userId,
+        workspaceId = workspaceId,
+        title = title.trim().take(120),
+        isArchived = existing?.isArchived ?: false,
+        isPinned = existing?.isPinned ?: false,
+        createdAtEpochMs = existing?.createdAtEpochMs ?: now,
+        updatedAtEpochMs = now,
+      )
+    return try {
+      localDao.upsertChatConversation(entity)
+      Result.success(id)
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun getChatConversation(conversationId: String): AiChatConversation? =
+    localDao.getChatConversation(id = conversationId)?.let { AiChatConversation.fromEntity(it) }
+
+  suspend fun observeActiveChatConversations(userId: String, workspaceId: String):
+    kotlinx.coroutines.flow.Flow<List<AiChatConversation>> =
+    localDao.observeActiveChatConversations(userId, workspaceId)
+      .map { it.map { AiChatConversation.fromEntity(it) } }
+
+  suspend fun observeArchivedChatConversations(userId: String, workspaceId: String):
+    kotlinx.coroutines.flow.Flow<List<AiChatConversation>> =
+    localDao.observeArchivedChatConversations(userId, workspaceId)
+      .map { it.map { AiChatConversation.fromEntity(it) } }
+
+  suspend fun searchChatConversations(userId: String, workspaceId: String, query: String):
+    kotlinx.coroutines.flow.Flow<List<AiChatConversation>> =
+    localDao.searchChatConversations(userId, workspaceId, "%$query%")
+      .map { it.map { AiChatConversation.fromEntity(it) } }
+
+  suspend fun saveChatMessage(
+    conversationId: String,
+    isUser: Boolean,
+    text: String,
+    attachments: List<String> = emptyList(),
+    proposalJson: String? = null,
+    isError: Boolean = false,
+  ): Result<String> {
+    val now = System.currentTimeMillis()
+    val id = "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+    val entity =
+      AiChatMessageEntity(
+        messageId = id,
+        conversationId = conversationId,
+        isUser = isUser,
+        text = text,
+        attachments = attachments.joinToString(","),
+        proposalJson = proposalJson,
+        isError = isError,
+        timestamp = now,
+      )
+    return try {
+      localDao.upsertChatMessage(entity)
+      // Update conversation updatedAt
+      localDao.updateChatConversation(
+        AiChatConversationEntity(
+          conversationId = conversationId,
+          userId = "",
+          workspaceId = "",
+          title = "",
+          isArchived = false,
+          isPinned = false,
+          createdAtEpochMs = now,
+          updatedAtEpochMs = now,
+        )
+      )
+      Result.success(id)
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun getChatMessages(conversationId: String): List<AiChatMessage> =
+    localDao.observeChatMessages(conversationId).first().map { AiChatMessage.fromEntity(it) }
+
+  suspend fun archiveChatConversation(conversationId: String) =
+    localDao.archiveChatConversation(conversationId)
+
+  suspend fun unarchiveChatConversation(conversationId: String) =
+    localDao.unarchiveChatConversation(conversationId)
+
+  suspend fun pinChatConversation(conversationId: String) =
+    localDao.pinChatConversation(conversationId)
+
+  suspend fun unpinChatConversation(conversationId: String) =
+    localDao.unpinChatConversation(conversationId)
+
+  suspend fun renameChatConversation(conversationId: String, title: String) =
+    localDao.renameChatConversation(conversationId, title)
+
+  suspend fun deleteChatConversation(conversationId: String) =
+    localDao.deleteChatConversation(conversationId)
+
+  // ============================================================================
+  // AI Workflow History Repository Methods
+  // ============================================================================
+
+  suspend fun saveWorkflowConversation(
+    userId: String,
+    workspaceId: String,
+    conversationId: String?,
+    title: String,
+  ): Result<String> {
+    val now = System.currentTimeMillis()
+    val id = conversationId?.takeIf { it.isNotBlank() } ?: "wf_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+    val existing = localDao.getWorkflowConversation(id)
+    val entity =
+      AiWorkflowConversationEntity(
+        conversationId = id,
+        userId = userId,
+        workspaceId = workspaceId,
+        title = title.trim().take(120),
+        isArchived = existing?.isArchived ?: false,
+        isPinned = existing?.isPinned ?: false,
+        createdAtEpochMs = existing?.createdAtEpochMs ?: now,
+        updatedAtEpochMs = now,
+      )
+    return try {
+      localDao.upsertWorkflowConversation(entity)
+      Result.success(id)
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun getWorkflowConversation(conversationId: String): AiWorkflowConversation? =
+    localDao.getWorkflowConversation(conversationId)?.let { AiWorkflowConversation.fromEntity(it) }
+
+  suspend fun observeActiveWorkflowConversations(userId: String, workspaceId: String):
+    kotlinx.coroutines.flow.Flow<List<AiWorkflowConversation>> =
+    localDao.observeActiveWorkflowConversations(userId, workspaceId)
+      .map { it.map { AiWorkflowConversation.fromEntity(it) } }
+
+  suspend fun observeArchivedWorkflowConversations(userId: String, workspaceId: String):
+    kotlinx.coroutines.flow.Flow<List<AiWorkflowConversation>> =
+    localDao.observeArchivedWorkflowConversations(userId, workspaceId)
+      .map { it.map { AiWorkflowConversation.fromEntity(it) } }
+
+  suspend fun searchWorkflowConversations(userId: String, workspaceId: String, query: String):
+    kotlinx.coroutines.flow.Flow<List<AiWorkflowConversation>> =
+    localDao.searchWorkflowConversations(userId, workspaceId, "%$query%")
+      .map { it.map { AiWorkflowConversation.fromEntity(it) } }
+
+  suspend fun saveWorkflowMessage(
+    conversationId: String,
+    isUser: Boolean,
+    text: String,
+    proposalJson: String? = null,
+    modelUsed: String? = null,
+  ): Result<String> {
+    val now = System.currentTimeMillis()
+    val id = "wf_msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+    val entity =
+      AiWorkflowMessageEntity(
+        messageId = id,
+        conversationId = conversationId,
+        isUser = isUser,
+        text = text,
+        proposalJson = proposalJson,
+        modelUsed = modelUsed,
+        timestamp = now,
+      )
+    return try {
+      localDao.upsertWorkflowMessage(entity)
+      Result.success(id)
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun getWorkflowMessages(conversationId: String): List<AiWorkflowMessage> =
+    localDao.observeWorkflowMessages(conversationId).first().map { AiWorkflowMessage.fromEntity(it) }
+
+  suspend fun archiveWorkflowConversation(conversationId: String) =
+    localDao.archiveWorkflowConversation(conversationId)
+
+  suspend fun unarchiveWorkflowConversation(conversationId: String) =
+    localDao.unarchiveWorkflowConversation(conversationId)
+
+  suspend fun pinWorkflowConversation(conversationId: String) =
+    localDao.pinWorkflowConversation(conversationId)
+
+  suspend fun unpinWorkflowConversation(conversationId: String) =
+    localDao.unpinWorkflowConversation(conversationId)
+
+  suspend fun renameWorkflowConversation(conversationId: String, title: String) =
+    localDao.renameWorkflowConversation(conversationId, title)
+
+  suspend fun deleteWorkflowConversation(conversationId: String) =
+    localDao.deleteWorkflowConversation(conversationId)
+
+  suspend fun saveWorkflowVersion(
+    conversationId: String,
+    version: Int,
+    workflowName: String,
+    workflowJson: String,
+    promptUsed: String,
+    modelUsed: String,
+  ): Result<String> {
+    val now = System.currentTimeMillis()
+    val id = "wf_ver_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+    val entity =
+      AiWorkflowVersionEntity(
+        versionId = id,
+        conversationId = conversationId,
+        version = version,
+        workflowName = workflowName,
+        workflowJson = workflowJson,
+        promptUsed = promptUsed,
+        modelUsed = modelUsed,
+        createdAtEpochMs = now,
+      )
+    return try {
+      localDao.upsertWorkflowVersion(entity)
+      Result.success(id)
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  suspend fun getWorkflowVersions(conversationId: String): List<AiWorkflowVersion> =
+    localDao.observeWorkflowVersions(conversationId).first().map { AiWorkflowVersion.fromEntity(it) }
 }
+

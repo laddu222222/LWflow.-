@@ -187,6 +187,7 @@ fun AiWorkflowCreatorScreen(
   onSaveProposal: (proposal: GeneratedWorkflowProposal, workspaceId: String, activate: Boolean) -> Unit,
   onOpenWorkflowInEditor: (WorkflowDocument) -> Unit,
   onOpenAppIntegrationHub: () -> Unit,
+  onOpenHistory: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   if (onBack != null) {
@@ -342,6 +343,11 @@ fun AiWorkflowCreatorScreen(
               Icon(Icons.Default.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
               Text("Agents")
+            }
+          }
+          if (onOpenHistory != null) {
+            IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_workflow_history_button")) {
+              Icon(Icons.Default.History, contentDescription = "AI Workflow History")
             }
           }
         },

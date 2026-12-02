@@ -29,6 +29,8 @@ import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
 import com.example.domain.engine.WorkflowEngine
 import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiChatConversation
+import com.example.domain.model.AiChatMessage
 import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionStatus
@@ -69,6 +71,7 @@ import com.example.domain.model.WorkflowStatus
 import com.example.domain.model.WorkflowValidationResult
 import com.example.domain.model.Workspace
 import com.example.domain.model.WorkspaceNotification
+import com.example.domain.model.AiWorkflowConversation
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -405,6 +408,199 @@ class LwflowViewModel(
     localDao.observeRecentSearches()
       .map { rows -> rows.map { it.query } }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+  // ============================================================================
+  // AI Chat History State
+  // ============================================================================
+  private val _aiChatActiveConversations = MutableStateFlow<List<AiChatConversation>>(emptyList())
+  val aiChatActiveConversations: StateFlow<List<AiChatConversation>> = _aiChatActiveConversations.asStateFlow()
+
+  private val _aiChatArchivedConversations = MutableStateFlow<List<AiChatConversation>>(emptyList())
+  val aiChatArchivedConversations: StateFlow<List<AiChatConversation>> = _aiChatArchivedConversations.asStateFlow()
+
+  private val _aiChatSelectedConversationId = MutableStateFlow<String?>(null)
+  val aiChatSelectedConversationId: StateFlow<String?> = _aiChatSelectedConversationId.asStateFlow()
+
+  // ============================================================================
+  // AI Workflow History State
+  // ============================================================================
+  private val _aiWorkflowActiveConversations = MutableStateFlow<List<AiWorkflowConversation>>(emptyList())
+  val aiWorkflowActiveConversations: StateFlow<List<AiWorkflowConversation>> = _aiWorkflowActiveConversations.asStateFlow()
+
+  private val _aiWorkflowArchivedConversations = MutableStateFlow<List<AiWorkflowConversation>>(emptyList())
+  val aiWorkflowArchivedConversations: StateFlow<List<AiWorkflowConversation>> = _aiWorkflowArchivedConversations.asStateFlow()
+
+  private val _aiWorkflowSelectedConversationId = MutableStateFlow<String?>(null)
+  val aiWorkflowSelectedConversationId: StateFlow<String?> = _aiWorkflowSelectedConversationId.asStateFlow()
+
+  // ============================================================================
+  // AI Chat History Methods
+  // ============================================================================
+
+  fun loadAiChatHistory() {
+    viewModelScope.launch {
+      val workspaceId = _selectedOfflineWorkspaceId.value
+      repository.observeActiveChatConversations(currentUserId, workspaceId).collect { conversations ->
+        _aiChatActiveConversations.value = conversations
+      }
+      repository.observeArchivedChatConversations(currentUserId, workspaceId).collect { conversations ->
+        _aiChatArchivedConversations.value = conversations
+      }
+    }
+  }
+
+  fun saveAiChatConversation(title: String, conversationId: String? = null) {
+    viewModelScope.launch {
+      repository.saveChatConversation(
+        userId = currentUserId,
+        workspaceId = _selectedOfflineWorkspaceId.value,
+        conversationId = conversationId,
+        title = title,
+      )
+    }
+  }
+
+  fun saveAiChatMessage(
+    conversationId: String,
+    isUser: Boolean,
+    text: String,
+    attachments: List<String> = emptyList(),
+    proposalJson: String? = null,
+    isError: Boolean = false,
+  ) {
+    viewModelScope.launch {
+      repository.saveChatMessage(
+        conversationId = conversationId,
+        isUser = isUser,
+        text = text,
+        attachments = attachments,
+        proposalJson = proposalJson,
+        isError = isError,
+      )
+    }
+  }
+
+  fun selectAiChatConversation(conversationId: String) {
+    _aiChatSelectedConversationId.value = conversationId
+  }
+
+  fun archiveAiChatConversation(conversationId: String) {
+    viewModelScope.launch { repository.archiveChatConversation(conversationId) }
+  }
+
+  fun unarchiveAiChatConversation(conversationId: String) {
+    viewModelScope.launch { repository.unarchiveChatConversation(conversationId) }
+  }
+
+  fun pinAiChatConversation(conversationId: String) {
+    viewModelScope.launch { repository.pinChatConversation(conversationId) }
+  }
+
+  fun unpinAiChatConversation(conversationId: String) {
+    viewModelScope.launch { repository.unpinChatConversation(conversationId) }
+  }
+
+  fun renameAiChatConversation(conversationId: String, title: String) {
+    viewModelScope.launch { repository.renameChatConversation(conversationId, title) }
+  }
+
+  fun deleteAiChatConversation(conversationId: String) {
+    viewModelScope.launch { repository.deleteChatConversation(conversationId) }
+  }
+
+  // ============================================================================
+  // AI Workflow History Methods
+  // ============================================================================
+
+  fun loadAiWorkflowHistory() {
+    viewModelScope.launch {
+      val workspaceId = _selectedOfflineWorkspaceId.value
+      repository.observeActiveWorkflowConversations(currentUserId, workspaceId).collect { conversations ->
+        _aiWorkflowActiveConversations.value = conversations
+      }
+      repository.observeArchivedWorkflowConversations(currentUserId, workspaceId).collect { conversations ->
+        _aiWorkflowArchivedConversations.value = conversations
+      }
+    }
+  }
+
+  fun saveAiWorkflowConversation(title: String, conversationId: String? = null) {
+    viewModelScope.launch {
+      repository.saveWorkflowConversation(
+        userId = currentUserId,
+        workspaceId = _selectedOfflineWorkspaceId.value,
+        conversationId = conversationId,
+        title = title,
+      )
+    }
+  }
+
+  fun saveAiWorkflowMessage(
+    conversationId: String,
+    isUser: Boolean,
+    text: String,
+    proposalJson: String? = null,
+    modelUsed: String? = null,
+  ) {
+    viewModelScope.launch {
+      repository.saveWorkflowMessage(
+        conversationId = conversationId,
+        isUser = isUser,
+        text = text,
+        proposalJson = proposalJson,
+        modelUsed = modelUsed,
+      )
+    }
+  }
+
+  fun selectAiWorkflowConversation(conversationId: String) {
+    _aiWorkflowSelectedConversationId.value = conversationId
+  }
+
+  fun archiveAiWorkflowConversation(conversationId: String) {
+    viewModelScope.launch { repository.archiveWorkflowConversation(conversationId) }
+  }
+
+  fun unarchiveAiWorkflowConversation(conversationId: String) {
+    viewModelScope.launch { repository.unarchiveWorkflowConversation(conversationId) }
+  }
+
+  fun pinAiWorkflowConversation(conversationId: String) {
+    viewModelScope.launch { repository.pinWorkflowConversation(conversationId) }
+  }
+
+  fun unpinAiWorkflowConversation(conversationId: String) {
+    viewModelScope.launch { repository.unpinWorkflowConversation(conversationId) }
+  }
+
+  fun renameAiWorkflowConversation(conversationId: String, title: String) {
+    viewModelScope.launch { repository.renameWorkflowConversation(conversationId, title) }
+  }
+
+  fun deleteAiWorkflowConversation(conversationId: String) {
+    viewModelScope.launch { repository.deleteWorkflowConversation(conversationId) }
+  }
+
+  fun saveAiWorkflowVersion(
+    conversationId: String,
+    version: Int,
+    workflowName: String,
+    workflowJson: String,
+    promptUsed: String,
+    modelUsed: String,
+  ) {
+    viewModelScope.launch {
+      repository.saveWorkflowVersion(
+        conversationId = conversationId,
+        version = version,
+        workflowName = workflowName,
+        workflowJson = workflowJson,
+        promptUsed = promptUsed,
+        modelUsed = modelUsed,
+      )
+    }
+  }
+
 
   val themePreference: StateFlow<ThemePreference> =
     preferences.themePreference.stateIn(
@@ -1726,6 +1922,23 @@ class LwflowViewModel(
     _aiConversation.update { it + userMsg }
     _isGeneratingWorkflow.value = true
 
+    // Ensure a workflow conversation exists for persistence
+    val conversationId = _aiWorkflowSelectedConversationId.value
+        ?: run {
+          val newId = "wf_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+          saveAiWorkflowConversation(title = "New Workflow", conversationId = newId)
+          _aiWorkflowSelectedConversationId.value = newId
+          newId
+        }
+
+    // Persist user message to workflow history
+    saveAiWorkflowMessage(
+      conversationId = conversationId,
+      isUser = true,
+      text = clean,
+      modelUsed = model,
+    )
+
     viewModelScope.launch {
       val started = System.currentTimeMillis()
       try {
@@ -1768,6 +1981,39 @@ class LwflowViewModel(
             _aiConversation.update { it + aiMsg }
             _snackbarMessage.value = "Draft proposal ready: '${proposal.title}'"
             onProposed(proposal)
+
+            // Persist AI response to workflow history
+            saveAiWorkflowMessage(
+              conversationId = conversationId,
+              isUser = false,
+              text = summaryText,
+              proposalJson = proposal.toJson().toString(),
+              modelUsed = proposal.modelUsed,
+            )
+
+            // Save workflow version
+            val workflowDoc = WorkflowDocument(
+              workflowId = proposal.proposalId,
+              workspaceId = snapshot?.activeWorkspace?.workspaceId ?: "ws_default",
+              name = proposal.title,
+              description = proposal.description,
+              status = WorkflowStatus.DRAFT.wireValue,
+              version = 1,
+              triggerType = proposal.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: WorkflowNodeType.TRIGGER_MANUAL.wireValue,
+              nodeCount = proposal.nodes.size,
+              nodes = proposal.nodes.map { it.toFirestoreMap() },
+              connections = proposal.connections.map { it.toFirestoreMap() },
+              createdAt = com.google.firebase.Timestamp.now(),
+              updatedAt = com.google.firebase.Timestamp.now(),
+            )
+            saveAiWorkflowVersion(
+              conversationId = conversationId,
+              version = 1,
+              workflowName = proposal.title,
+              workflowJson = workflowDoc.toJson().toString(),
+              promptUsed = clean,
+              modelUsed = proposal.modelUsed,
+            )
           },
           onFailure = { err ->
             val errMsg = err.localizedMessage ?: "Configure and test a model in AI Models first."
@@ -1780,6 +2026,13 @@ class LwflowViewModel(
             _aiConversation.update {
               it + AiConversationMessage(isUser = false, text = errMsg, isError = true, failedPrompt = clean)
             }
+            // Persist error message to workflow history
+            saveAiWorkflowMessage(
+              conversationId = conversationId,
+              isUser = false,
+              text = errMsg,
+              modelUsed = model,
+            )
             _snackbarMessage.value = errMsg
           },
         )
@@ -2292,6 +2545,21 @@ class LwflowViewModel(
     val displayLabels = attachments.map { "${it.filename} (${it.mimeType})" }
     val historySnapshot =
       _aiChatMessages.value.filter { !it.isError && !it.isStreaming && (it.text.isNotBlank() || it.attachmentPayloads.isNotEmpty()) }
+    // Ensure a conversation exists for persistence
+    val conversationId = _aiChatSelectedConversationId.value
+        ?: run {
+          val newId = "chat_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+          saveAiChatConversation(title = "New Chat", conversationId = newId)
+          _aiChatSelectedConversationId.value = newId
+          newId
+        }
+    // Persist user message to history
+    saveAiChatMessage(
+      conversationId = conversationId,
+      isUser = true,
+      text = displayText,
+      attachments = displayLabels,
+    )
     _aiChatMessages.update {
       it + AiConversationMessage(
         isUser = true,
@@ -2305,6 +2573,7 @@ class LwflowViewModel(
       history = historySnapshot,
       modelChoice = modelChoice,
       attachments = attachments,
+      conversationId = conversationId,
     )
   }
 
@@ -2316,7 +2585,6 @@ class LwflowViewModel(
     val attachToRetry = errorMessage.attachmentPayloads
     if ((promptToRetry.isBlank() && attachToRetry.isEmpty()) || _isSendingAiChat.value) return
     val withoutError = _aiChatMessages.value.filterNot { it.id == errorMessage.id }
-    _aiChatMessages.value = withoutError
     val historyBeforeRetry =
       if (withoutError.lastOrNull()?.let { it.isUser && it.text == promptToRetry } == true) {
         withoutError.dropLast(1)
@@ -2336,6 +2604,7 @@ class LwflowViewModel(
       history = historyBeforeRetry.filter { !it.isError && !it.isStreaming && (it.text.isNotBlank() || it.attachmentPayloads.isNotEmpty()) },
       modelChoice = modelChoice,
       attachments = attachToRetry,
+      conversationId = _aiChatSelectedConversationId.value,
     )
   }
 
@@ -2344,6 +2613,7 @@ class LwflowViewModel(
     history: List<AiConversationMessage>,
     modelChoice: String,
     attachments: List<AiAttachmentPayload> = emptyList(),
+    conversationId: String? = null,
   ) {
     val modelsSnapshot = aiModels.value
     val activeModel =
@@ -2374,6 +2644,14 @@ class LwflowViewModel(
               _aiChatMessages.update { list ->
                 list + AiConversationMessage(id = replyMsgId, isUser = false, text = reply, isStreaming = false)
               }
+              // Persist AI response to history
+              conversationId?.let { cid ->
+                saveAiChatMessage(
+                  conversationId = cid,
+                  isUser = false,
+                  text = reply,
+                )
+              }
               recordAiUsage(activeModel.ifBlank { "default" }, "AI Chat", true, elapsed)
             },
             onFailure = { err ->
@@ -2387,6 +2665,14 @@ class LwflowViewModel(
                     failedPrompt = clean,
                     attachmentPayloads = attachments,
                   )
+              }
+              conversationId?.let { cid ->
+                saveAiChatMessage(
+                  conversationId = cid,
+                  isUser = false,
+                  text = msg,
+                  isError = true,
+                )
               }
               recordAiUsage(activeModel.ifBlank { "unconfigured" }, "AI Chat", false, elapsed)
             },

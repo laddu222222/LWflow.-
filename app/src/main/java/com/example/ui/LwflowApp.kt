@@ -85,6 +85,7 @@ import com.example.ui.components.FloatingGlassBottomBar
 import com.example.ui.components.LWflowNavigationDrawer
 import com.example.ui.components.LwflowGlassCanvas
 import com.example.ui.screens.AiAgentsScreen
+import com.example.ui.screens.AiChatHistoryScreen
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AiExecutionAssistantScreen
 import com.example.ui.screens.AiFieldAssistantScreen
@@ -93,6 +94,7 @@ import com.example.ui.screens.AiModelsScreen
 import com.example.ui.screens.AiPreferencesScreen
 import com.example.ui.screens.AiUsageAnalyticsScreen
 import com.example.ui.screens.AiWorkflowCreatorScreen
+import com.example.ui.screens.AiWorkflowHistoryScreen
 import com.example.ui.screens.AiWorkspaceHubScreen
 import com.example.ui.screens.ApprovalsCenterScreen
 import com.example.ui.screens.ChromeAutomationScreen
@@ -133,6 +135,8 @@ object LwflowRoutes {
   const val AI_PREFERENCES = "ai_preferences"
   const val AI_AGENTS = "ai_agents"
   const val AI_MEDIA_STUDIO = "ai_media_studio"
+  const val AI_CHAT_HISTORY = "ai_chat_history"
+  const val AI_WORKFLOW_HISTORY = "ai_workflow_history"
 
   const val APPROVALS = "approvals"
   const val EXECUTIONS = "executions"
@@ -666,6 +670,18 @@ private fun LwflowMainShell(
                       navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
                     },
                     onOpenAppIntegrationHub = { navigateTab(LwflowRoutes.INTEGRATIONS) },
+                    onOpenHistory = { navController.navigate(LwflowRoutes.AI_WORKFLOW_HISTORY) { launchSingleTop = true } },
+                  )
+                }
+
+                composable(LwflowRoutes.AI_WORKFLOW_HISTORY) {
+                  AiWorkflowHistoryScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                    onOpenConversation = { conversationId ->
+                      viewModel.selectAiWorkflowConversation(conversationId)
+                      navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true }
+                    },
                   )
                 }
 
@@ -690,6 +706,18 @@ private fun LwflowMainShell(
                     onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
                     isPrimaryTab = false,
                     onBack = { navController.popBackStack() },
+                    onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
+                  )
+                }
+
+                composable(LwflowRoutes.AI_CHAT_HISTORY) {
+                  AiChatHistoryScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                    onOpenConversation = { conversationId ->
+                      viewModel.selectAiChatConversation(conversationId)
+                      navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true }
+                    },
                   )
                 }
 
