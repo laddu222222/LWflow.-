@@ -210,8 +210,8 @@ class AuthFlowTest {
   }
 
   @Test
-  fun postLoginNavigation_displaysFiveMainDestinationsInExactOrder() {
-    assertEquals(5, primaryTabs.size)
+  fun postLoginNavigation_displaysSixMainDestinationsInExactOrder() {
+    assertEquals(6, primaryTabs.size)
     assertEquals(
       listOf(
         LwflowRoutes.HOME,
@@ -219,11 +219,12 @@ class AuthFlowTest {
         LwflowRoutes.AI_HUB,
         LwflowRoutes.INTEGRATIONS,
         LwflowRoutes.CHROME,
+        LwflowRoutes.TERMINAL,
       ),
       primaryTabs.map { it.route },
     )
     assertEquals(
-      listOf("Home", "Workflows", "AI", "App Integration", "Chrome"),
+      listOf("Home", "Workflows", "AI", "App Integration", "Chrome", "Terminal"),
       primaryTabs.map { it.contentDescription },
     )
     assertFalse(resolveAuthRoute(AuthUiState.SignedOut) == AuthRoute.HOME)

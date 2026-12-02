@@ -19,11 +19,13 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -166,6 +168,7 @@ val primaryTabs =
     PrimaryTab(LwflowRoutes.AI_HUB, "AI", "AI", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
     PrimaryTab(LwflowRoutes.INTEGRATIONS, "Apps", "App Integration", Icons.Filled.Extension, Icons.Outlined.Extension),
     PrimaryTab(LwflowRoutes.CHROME, "Chrome", "Chrome", Icons.Filled.Language, Icons.Outlined.Language),
+    PrimaryTab(LwflowRoutes.TERMINAL, "Terminal", "Terminal", Icons.Filled.Terminal, Icons.Outlined.Terminal),
   )
 
 private tailrec fun Context.findActivity(): Activity? =
