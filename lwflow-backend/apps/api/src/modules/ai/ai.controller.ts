@@ -30,7 +30,7 @@ export class AiController {
 
   @Post('complete')
   @RequirePermissions('ai:use')
-  @ApiOperation({ summary: 'Execute a structured AI prompt through the provider gateway with fallback support' })
+  @ApiOperation({ summary: 'Execute a structured or multimodal AI prompt through the provider gateway with fallback support' })
   complete(
     @Req() req: Request & { workspaceId: string },
     @Body(
@@ -39,7 +39,18 @@ export class AiController {
           providerKey: z.enum(AI_PROVIDER_KEYS),
           modelKey: z.string().min(1),
           systemPrompt: z.string().optional(),
-          prompt: z.string().min(1).max(12000),
+          prompt: z.string().min(1).max(24000),
+          attachments: z
+            .array(
+              z.object({
+                filename: z.string().min(1).max(200),
+                mimeType: z.string().min(1).max(120),
+                dataBase64: z.string().max(10_000_000).optional(),
+                textContent: z.string().max(200_000).optional(),
+              }),
+            )
+            .max(6)
+            .optional(),
           temperature: z.number().min(0).max(2).optional(),
           fallbackProviderKey: z.enum(AI_PROVIDER_KEYS).optional(),
         }),
@@ -50,6 +61,7 @@ export class AiController {
       modelKey: string;
       systemPrompt?: string;
       prompt: string;
+      attachments?: Array<{ filename: string; mimeType: string; dataBase64?: string; textContent?: string }>;
       temperature?: number;
       fallbackProviderKey?: AiProviderKey;
     },
@@ -84,6 +96,119 @@ export class AiController {
       actorUserId: user.userId,
       ...body,
     });
+  }
+
+  @Post('edit-workflow')
+  @RequirePermissions('ai:use', 'workflow:edit')
+  @ApiOperation({ summary: 'Modify or patch an existing workflow graph using natural-language instructions' })
+  editWorkflow(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          workflowId: z.string().optional(),
+          instruction: z.string().min(2).max(4000),
+          providerKey: z.enum(AI_PROVIDER_KEYS).default('gemini'),
+          modelKey: z.string().optional(),
+          nodes: z.array(z.record(z.unknown())).default([]),
+          connections: z.array(z.record(z.unknown())).default([]),
+        }),
+      ),
+    )
+    body: {
+      workflowId?: string;
+      instruction: string;
+      providerKey: AiProviderKey;
+      modelKey?: string;
+      nodes: Array<Record<string, unknown>>;
+      connections: Array<Record<string, unknown>>;
+    },
+  ) {
+    return this.service.editWorkflow({
+      workspaceId: req.workspaceId,
+      actorUserId: user.userId,
+      workflowId: body.workflowId,
+      instruction: body.instruction,
+      providerKey: body.providerKey,
+      modelKey: body.modelKey,
+      nodes: body.nodes as never,
+      connections: body.connections as never,
+    });
+  }
+
+  @Post('generate-image')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Generate an image through configured OpenAI or Gemini image model' })
+  generateImage(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          providerKey: z.enum(AI_PROVIDER_KEYS).default('gemini'),
+          modelKey: z.string().optional(),
+          prompt: z.string().min(2).max(4000),
+          aspectRatio: z.string().max(16).optional(),
+          size: z.string().max(24).optional(),
+        }),
+      ),
+    )
+    body: {
+      providerKey: AiProviderKey;
+      modelKey?: string;
+      prompt: string;
+      aspectRatio?: string;
+      size?: string;
+    },
+  ) {
+    return this.service.generateImage({
+      workspaceId: req.workspaceId,
+      actorUserId: user.userId,
+      ...body,
+    });
+  }
+
+  @Post('generate-video')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Start an asynchronous video generation job (Gemini Veo)' })
+  generateVideo(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          providerKey: z.enum(AI_PROVIDER_KEYS).default('gemini'),
+          modelKey: z.string().optional(),
+          prompt: z.string().min(2).max(4000),
+          aspectRatio: z.string().max(16).optional(),
+          durationSeconds: z.number().int().min(2).max(15).optional(),
+        }),
+      ),
+    )
+    body: {
+      providerKey: AiProviderKey;
+      modelKey?: string;
+      prompt: string;
+      aspectRatio?: string;
+      durationSeconds?: number;
+    },
+  ) {
+    return this.service.generateVideo({
+      workspaceId: req.workspaceId,
+      actorUserId: user.userId,
+      ...body,
+    });
+  }
+
+  @Get('jobs/:jobId')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Check status of an AI image or video generation job' })
+  getJobStatus(
+    @Req() req: Request & { workspaceId: string },
+    @Param('jobId') jobId: string,
+  ) {
+    return this.service.getMediaJobStatus(req.workspaceId, jobId);
   }
 
   @Post('assist-field')

@@ -1,6 +1,13 @@
 import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
 import { defaultNodeRegistry } from '@lwflow/node-sdk';
-import { DEFAULT_AI_MODELS, invokeAiProvider } from '@lwflow/provider-adapters';
+import {
+  DEFAULT_AI_MODELS,
+  invokeAiProvider,
+  invokeImageGeneration,
+  invokeVideoGeneration,
+  pollVideoGenerationOperation,
+  type AiAttachmentInput,
+} from '@lwflow/provider-adapters';
 import { validateWorkflowGraph, type GraphConnection, type GraphNode } from '@lwflow/workflow-schema';
 import type { AiProviderKey } from '@lwflow/shared-types';
 import { createId } from '@lwflow/utilities';
@@ -32,6 +39,17 @@ export class AiService {
     });
   }
 
+  private resolveProviderKey(workspaceId: string, pk: AiProviderKey): string | undefined {
+    const wsCred = Array.from(this.store.credentials.values()).find(
+      (c) => c.workspaceId === workspaceId && c.providerKey === pk,
+    );
+    if (wsCred) {
+      const secrets = this.credentials.resolveSecretForWorker(workspaceId, wsCred.id);
+      return secrets.apiKey || secrets.bearer;
+    }
+    return process.env[`${pk.toUpperCase()}_API_KEY`]?.trim();
+  }
+
   async runCompletion(input: {
     workspaceId: string;
     feature: string;
@@ -39,31 +57,22 @@ export class AiService {
     modelKey: string;
     systemPrompt?: string;
     prompt: string;
+    attachments?: AiAttachmentInput[];
     temperature?: number;
     jsonMode?: boolean;
     fallbackProviderKey?: AiProviderKey;
   }) {
     const startedAt = Date.now();
-    const resolveKey = (pk: AiProviderKey) => {
-      const wsCred = Array.from(this.store.credentials.values()).find(
-        (c) => c.workspaceId === input.workspaceId && c.providerKey === pk,
-      );
-      if (wsCred) {
-        const secrets = this.credentials.resolveSecretForWorker(input.workspaceId, wsCred.id);
-        return secrets.apiKey || secrets.bearer;
-      }
-      return process.env[`${pk.toUpperCase()}_API_KEY`]?.trim();
-    };
-
     try {
       const res = await invokeAiProvider({
         providerKey: input.providerKey,
         modelKey: input.modelKey,
         systemPrompt: input.systemPrompt,
         prompt: input.prompt,
+        attachments: input.attachments,
         temperature: input.temperature,
         jsonMode: input.jsonMode,
-        apiKey: resolveKey(input.providerKey),
+        apiKey: this.resolveProviderKey(input.workspaceId, input.providerKey),
       });
       this.recordAiUsage(input.workspaceId, input.feature, res.providerKey, res.modelKey, 'succeeded', res.promptTokens, res.completionTokens, res.estimatedCostUsd, Date.now() - startedAt);
       return res;
@@ -75,9 +84,10 @@ export class AiService {
           modelKey: fbModel,
           systemPrompt: input.systemPrompt,
           prompt: input.prompt,
+          attachments: input.attachments,
           temperature: input.temperature,
           jsonMode: input.jsonMode,
-          apiKey: resolveKey(input.fallbackProviderKey),
+          apiKey: this.resolveProviderKey(input.workspaceId, input.fallbackProviderKey),
         });
         this.recordAiUsage(input.workspaceId, input.feature, fbRes.providerKey, fbRes.modelKey, 'fallback', fbRes.promptTokens, fbRes.completionTokens, fbRes.estimatedCostUsd, Date.now() - startedAt);
         return fbRes;
@@ -291,10 +301,75 @@ export class AiService {
       });
     }
 
+    // Attempt live AI generation first when credentials exist for the chosen provider
+    const knownTypes = defaultNodeRegistry.getKnownTypes();
+    const configuredKey = this.resolveProviderKey(input.workspaceId, input.providerKey);
+    if (configuredKey || input.providerKey === 'ollama') {
+      try {
+        const modelKey =
+          input.modelKey?.trim() ||
+          DEFAULT_AI_MODELS.find((m) => m.providerKey === input.providerKey)?.modelKey ||
+          'gemini-2.5-flash';
+        const aiRes = await this.runCompletion({
+          workspaceId: input.workspaceId,
+          feature: 'workflow_generator',
+          providerKey: input.providerKey,
+          modelKey,
+          jsonMode: true,
+          temperature: 0.2,
+          systemPrompt: `You design valid LWflow DAG workflows using ONLY these node types: ${Array.from(knownTypes).join(', ')}. Return JSON { "name": string, "description": string, "missingInformation": string[], "nodes": [{"id": string, "type": string, "category": string, "label": string, "config": object, "inputPorts": string[], "outputPorts": string[], "posX": number, "posY": number, "enabled": true}], "connections": [{"id": string, "sourceId": string, "targetId": string, "sourceOutputPort": "main", "targetInputPort": "main", "connectionType": "sequential"}] }. Always save as draft; never invent passwords or tokens.`,
+          prompt: `Prompt: ${cleanPrompt}\nConnected accounts: ${JSON.stringify(connectedAccounts.map((a) => ({ id: a.id, providerKey: a.providerKey })))}`,
+        });
+        const parsed = JSON.parse(aiRes.text) as {
+          name?: string;
+          description?: string;
+          missingInformation?: string[];
+          nodes?: GraphNode[];
+          connections?: GraphConnection[];
+        };
+        if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) {
+          const validNodes = parsed.nodes.filter((n) => knownTypes.has(n.type));
+          const validIds = new Set(validNodes.map((n) => n.id));
+          const validEdges = (parsed.connections ?? []).filter((c) => validIds.has(c.sourceId) && validIds.has(c.targetId));
+          if (validNodes.length > 0) {
+            const validation = validateWorkflowGraph(
+              validNodes,
+              validEdges,
+              knownTypes,
+              defaultNodeRegistry.getCredentialRequiredTypes(),
+            );
+            const savedWorkflow = input.saveAsDraft
+              ? this.workflows.createWorkflow({
+                  workspaceId: input.workspaceId,
+                  actorUserId: input.actorUserId,
+                  name: (parsed.name || cleanPrompt).slice(0, 56),
+                  description: parsed.description || `AI-generated Draft: ${cleanPrompt.slice(0, 200)}`,
+                  status: 'draft',
+                  nodes: validNodes,
+                  connections: validEdges,
+                })
+              : null;
+            return {
+              requiresReviewBeforeActivation: true,
+              savedStatus: 'draft',
+              source: 'ai_gateway',
+              workflow: savedWorkflow,
+              preview: { nodes: validNodes, connections: validEdges },
+              validation,
+              missingInformation: parsed.missingInformation ?? [],
+              connectedAccountsChecked: connectedAccounts.map((a) => ({ id: a.id, providerKey: a.providerKey, status: a.status })),
+            };
+          }
+        }
+      } catch {
+        // Fall through cleanly to deterministic planner when live model output is unavailable
+      }
+    }
+
     const validation = validateWorkflowGraph(
       nodes,
       connections,
-      defaultNodeRegistry.getKnownTypes(),
+      knownTypes,
       defaultNodeRegistry.getCredentialRequiredTypes(),
     );
 
@@ -313,12 +388,274 @@ export class AiService {
     return {
       requiresReviewBeforeActivation: true,
       savedStatus: 'draft',
+      source: 'deterministic_fallback',
       workflow: savedWorkflow,
       preview: { nodes, connections },
       validation,
       missingInformation,
       connectedAccountsChecked: connectedAccounts.map((a) => ({ id: a.id, providerKey: a.providerKey, status: a.status })),
     };
+  }
+
+  async editWorkflow(input: {
+    workspaceId: string;
+    actorUserId: string;
+    workflowId?: string;
+    instruction: string;
+    nodes: GraphNode[];
+    connections: GraphConnection[];
+    providerKey: AiProviderKey;
+    modelKey?: string;
+  }) {
+    const cleanInstruction = input.instruction.trim();
+    const knownTypes = defaultNodeRegistry.getKnownTypes();
+    const configuredKey = this.resolveProviderKey(input.workspaceId, input.providerKey);
+
+    let existingNodes = input.nodes;
+    let existingConnections = input.connections;
+    if (input.workflowId && existingNodes.length === 0) {
+      const existing = this.workflows.getWorkflow(input.workspaceId, input.workflowId);
+      existingNodes = existing.activeVersion?.nodes ?? [];
+      if (existingConnections.length === 0) {
+        existingConnections = existing.activeVersion?.connections ?? [];
+      }
+    }
+
+    let nextNodes: GraphNode[] = [...existingNodes];
+    let nextConnections: GraphConnection[] = [...existingConnections];
+    let summary = 'Applied deterministic structural edit.';
+    let source = 'deterministic_fallback';
+
+    if (configuredKey || input.providerKey === 'ollama') {
+      const modelKey =
+        input.modelKey?.trim() ||
+        DEFAULT_AI_MODELS.find((m) => m.providerKey === input.providerKey)?.modelKey ||
+        'gemini-2.5-flash';
+      const aiRes = await this.runCompletion({
+        workspaceId: input.workspaceId,
+        feature: 'workflow_editor_ai',
+        providerKey: input.providerKey,
+        modelKey,
+        jsonMode: true,
+        temperature: 0.2,
+        systemPrompt: `Modify the supplied LWflow graph according to the user's instruction. Keep valid existing IDs where unchanged. Allowed node types: ${Array.from(knownTypes).join(', ')}. Return JSON { "summary": string, "nodes": [...], "connections": [...] }.`,
+        prompt: `Instruction: ${cleanInstruction}\nCurrent nodes: ${JSON.stringify(input.nodes)}\nCurrent connections: ${JSON.stringify(input.connections)}`,
+      });
+      const parsed = JSON.parse(aiRes.text) as {
+        summary?: string;
+        nodes?: GraphNode[];
+        connections?: GraphConnection[];
+      };
+      if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) {
+        const filtered = parsed.nodes.filter((n) => knownTypes.has(n.type));
+        const validIds = new Set(filtered.map((n) => n.id));
+        nextNodes = filtered;
+        nextConnections = (parsed.connections ?? []).filter((c) => validIds.has(c.sourceId) && validIds.has(c.targetId));
+        summary = parsed.summary || 'Updated workflow graph via AI.';
+        source = 'ai_gateway';
+      }
+    } else {
+      const lower = cleanInstruction.toLowerCase();
+      const tailId = nextNodes[nextNodes.length - 1]?.id;
+      const newId = createId('node');
+      if (lower.includes('error') || lower.includes('retry')) {
+        nextNodes.push({
+          id: newId,
+          type: 'logic_error_handler',
+          category: 'testing_validation_nodes',
+          label: 'Error Recovery Guard',
+          config: { retryCount: 2, instruction: cleanInstruction.slice(0, 120) },
+          inputPorts: ['main'],
+          outputPorts: ['main'],
+          posX: 80 + nextNodes.length * 220,
+          posY: 180,
+          enabled: true,
+        });
+        if (tailId) {
+          nextConnections.push({
+            id: createId('edge'),
+            sourceId: tailId,
+            targetId: newId,
+            sourceOutputPort: 'error',
+            targetInputPort: 'main',
+            connectionType: 'error',
+          });
+        }
+        summary = 'Added Error Recovery Guard node wired on the error branch.';
+      } else if (lower.includes('approval') || lower.includes('review')) {
+        nextNodes.push({
+          id: newId,
+          type: 'human_approval',
+          category: 'human_approval_nodes',
+          label: 'Human Approval Gate',
+          config: { actionType: 'workflow.action', riskLevel: 'medium' },
+          inputPorts: ['main'],
+          outputPorts: ['main', 'rejected'],
+          posX: 80 + nextNodes.length * 220,
+          posY: 120,
+          enabled: true,
+        });
+        if (tailId) {
+          nextConnections.push({
+            id: createId('edge'),
+            sourceId: tailId,
+            targetId: newId,
+            sourceOutputPort: 'main',
+            targetInputPort: 'main',
+            connectionType: 'sequential',
+          });
+        }
+        summary = 'Appended Human Approval Gate node.';
+      } else {
+        nextNodes.push({
+          id: newId,
+          type: 'data_transform',
+          category: 'data_transformation_nodes',
+          label: cleanInstruction.slice(0, 42),
+          config: { mapping: { note: cleanInstruction.slice(0, 140) } },
+          inputPorts: ['main'],
+          outputPorts: ['main'],
+          posX: 80 + nextNodes.length * 220,
+          posY: 120,
+          enabled: true,
+        });
+        if (tailId) {
+          nextConnections.push({
+            id: createId('edge'),
+            sourceId: tailId,
+            targetId: newId,
+            sourceOutputPort: 'main',
+            targetInputPort: 'main',
+            connectionType: 'sequential',
+          });
+        }
+        summary = `Added step "${cleanInstruction.slice(0, 42)}".`;
+      }
+    }
+
+    const validation = validateWorkflowGraph(
+      nextNodes,
+      nextConnections,
+      knownTypes,
+      defaultNodeRegistry.getCredentialRequiredTypes(),
+    );
+
+    if (input.workflowId) {
+      this.workflows.updateWorkflow(input.workspaceId, input.workflowId, input.actorUserId, {
+        nodes: nextNodes,
+        connections: nextConnections,
+        changelog: `AI Edit: ${summary}`,
+      });
+    }
+
+    return {
+      source,
+      summary,
+      nodes: nextNodes,
+      connections: nextConnections,
+      validation,
+    };
+  }
+
+  async generateImage(input: {
+    workspaceId: string;
+    actorUserId: string;
+    providerKey: AiProviderKey;
+    modelKey?: string;
+    prompt: string;
+    aspectRatio?: string;
+    size?: string;
+  }) {
+    const startedAt = Date.now();
+    const apiKey = this.resolveProviderKey(input.workspaceId, input.providerKey);
+    const model =
+      input.modelKey?.trim() ||
+      (input.providerKey === 'gemini' ? 'gemini-2.0-flash-preview-image-generation' : 'gpt-image-1');
+    const result = await invokeImageGeneration({
+      providerKey: input.providerKey,
+      modelKey: model,
+      prompt: input.prompt,
+      aspectRatio: input.aspectRatio,
+      size: input.size,
+      apiKey,
+    });
+    const jobId = createId('imgjob');
+    this.store.aiMediaJobs.set(jobId, {
+      id: jobId,
+      workspaceId: input.workspaceId,
+      kind: 'image',
+      providerKey: result.providerKey,
+      modelKey: result.modelKey,
+      status: 'succeeded',
+      mimeType: result.mimeType,
+      mediaUrl: result.imageUrl,
+      mediaBase64: result.imageBase64,
+      createdAt: new Date(),
+    });
+    this.recordAiUsage(input.workspaceId, 'image_generation', result.providerKey, result.modelKey, 'succeeded', 0, 0, null, Date.now() - startedAt);
+    this.store.recordAudit({
+      workspaceId: input.workspaceId,
+      actorUserId: input.actorUserId,
+      action: 'ai.image_generated',
+      resourceType: 'ai_media_job',
+      resourceId: jobId,
+      metadata: { providerKey: result.providerKey, modelKey: result.modelKey },
+    });
+    return { jobId, ...result };
+  }
+
+  async generateVideo(input: {
+    workspaceId: string;
+    actorUserId: string;
+    providerKey: AiProviderKey;
+    modelKey?: string;
+    prompt: string;
+    aspectRatio?: string;
+    durationSeconds?: number;
+  }) {
+    const startedAt = Date.now();
+    const apiKey = this.resolveProviderKey(input.workspaceId, input.providerKey);
+    const model = input.modelKey?.trim() || 'veo-2.0-generate-001';
+    const op = await invokeVideoGeneration({
+      providerKey: input.providerKey,
+      modelKey: model,
+      prompt: input.prompt,
+      aspectRatio: input.aspectRatio,
+      durationSeconds: input.durationSeconds,
+      apiKey,
+    });
+    const jobId = createId('vidjob');
+    const job = {
+      id: jobId,
+      workspaceId: input.workspaceId,
+      kind: 'video' as const,
+      providerKey: op.providerKey,
+      modelKey: op.modelKey,
+      operationName: op.operationName,
+      status: op.status,
+      createdAt: new Date(),
+    };
+    this.store.aiMediaJobs.set(jobId, job);
+    this.recordAiUsage(input.workspaceId, 'video_generation', op.providerKey, op.modelKey, 'succeeded', 0, 0, null, Date.now() - startedAt);
+    return { jobId, status: job.status, operationName: job.operationName, providerKey: job.providerKey, modelKey: job.modelKey };
+  }
+
+  async getMediaJobStatus(workspaceId: string, jobId: string) {
+    const job = this.store.aiMediaJobs.get(jobId);
+    if (!job || job.workspaceId !== workspaceId) {
+      throw new NotFoundException('AI media job not found in workspace.');
+    }
+    if (job.kind === 'video' && job.status === 'running' && job.operationName) {
+      const apiKey = this.resolveProviderKey(workspaceId, job.providerKey);
+      if (apiKey) {
+        const polled = await pollVideoGenerationOperation(job.providerKey, job.modelKey, job.operationName, apiKey);
+        job.status = polled.status;
+        job.mediaUrl = polled.videoUrl;
+        job.mimeType = polled.mimeType;
+        job.errorMessage = polled.errorMessage;
+      }
+    }
+    return job;
   }
 
   assistField(input: {

@@ -1,6 +1,7 @@
 package com.example.domain.engine
 
 import android.util.Log
+import com.example.data.remote.ai.AiAttachmentPayload
 import com.example.data.remote.ai.AiChatTurn
 import com.example.data.remote.ai.AiModelService
 import com.example.data.remote.ai.AiProviderRegistry
@@ -51,6 +52,7 @@ data class AiConversationMessage(
   val isUser: Boolean,
   val text: String,
   val attachments: List<String> = emptyList(),
+  val attachmentPayloads: List<AiAttachmentPayload> = emptyList(),
   val proposal: GeneratedWorkflowProposal? = null,
   val isError: Boolean = false,
   val isStreaming: Boolean = false,
@@ -69,6 +71,18 @@ data class AiErrorDiagnosis(
   val requiresUserReauth: Boolean,
   val safeToRetry: Boolean,
   val isAiGenerated: Boolean,
+  val targetNodeId: String? = null,
+  val suggestedEndpoint: String? = null,
+  val suggestedPayloadTemplate: String? = null,
+  val suggestedConfigSummary: String? = null,
+)
+
+data class AiWorkflowEditResult(
+  val summary: String,
+  val nodes: List<WorkflowNode>,
+  val connections: List<WorkflowConnection>,
+  val validation: WorkflowValidationResult,
+  val modelUsed: String,
 )
 
 object AiWorkflowGenerator {
@@ -254,6 +268,10 @@ object AiWorkflowGenerator {
         "likelyRootCause": "string",
         "recommendedFix": "string",
         "proposedNodePatchSummary": "string",
+        "targetNodeId": "string or null",
+        "suggestedEndpoint": "string or null",
+        "suggestedPayloadTemplate": "string or null",
+        "suggestedConfigSummary": "string or null",
         "requiresUserReauth": false,
         "safeToRetry": true
       }
@@ -436,6 +454,10 @@ object AiWorkflowGenerator {
       requiresUserReauth = json.optBoolean("requiresUserReauth", false),
       safeToRetry = json.optBoolean("safeToRetry", true),
       isAiGenerated = true,
+      targetNodeId = json.optString("targetNodeId").trim().takeIf { it.isNotEmpty() && it != "null" },
+      suggestedEndpoint = json.optString("suggestedEndpoint").trim().takeIf { it.isNotEmpty() && it != "null" },
+      suggestedPayloadTemplate = json.optString("suggestedPayloadTemplate").trim().takeIf { it.isNotEmpty() && it != "null" },
+      suggestedConfigSummary = json.optString("suggestedConfigSummary").trim().takeIf { it.isNotEmpty() && it != "null" },
     )
   }
 
@@ -823,6 +845,196 @@ object AiWorkflowGenerator {
       )
   }
 
+  suspend fun editWorkflowWithAi(
+    aiModelService: AiModelService,
+    models: List<AiModelConfig>,
+    instruction: String,
+    currentNodes: List<WorkflowNode>,
+    currentConnections: List<WorkflowConnection>,
+    preferredModel: String? = null,
+    privacyRedactionEnabled: Boolean = true,
+  ): Result<AiWorkflowEditResult> {
+    val cleanInstruction = sanitizePromptText(instruction.trim(), privacyRedactionEnabled)
+    if (cleanInstruction.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Describe how you want to modify this workflow."))
+    }
+    val resolved =
+      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
+
+    val nodesJson =
+      JSONArray().apply {
+        currentNodes.forEach { n ->
+          put(
+            JSONObject()
+              .put("id", n.id)
+              .put("label", n.label)
+              .put("nodeType", n.type.wireValue)
+              .put("integrationId", n.integrationId)
+              .put("configSummary", sanitizePromptText(n.configSummary, privacyRedactionEnabled))
+              .put("endpointOrExpression", sanitizePromptText(n.endpointOrExpression, privacyRedactionEnabled))
+              .put("payloadTemplate", sanitizePromptText(n.payloadTemplate, privacyRedactionEnabled))
+          )
+        }
+      }
+    val edgesJson =
+      JSONArray().apply {
+        currentConnections.forEach { e ->
+          put(
+            JSONObject()
+              .put("id", e.id)
+              .put("sourceId", e.sourceId)
+              .put("targetId", e.targetId)
+              .put("branchLabel", e.branchLabel)
+          )
+        }
+      }
+    val allowedNodeTypes = WorkflowNodeType.entries.joinToString(", ") { it.wireValue }
+    val systemPrompt =
+      """
+      You edit an existing LWflow workflow graph safely according to user instructions.
+      Preserve existing node IDs and working nodes unless asked to remove or replace them.
+      Node 1 MUST remain or start with a trigger_* nodeType. Never invent secrets; keep URLs HTTPS-only.
+      Allowed nodeType values: $allowedNodeTypes
+      Return ONLY valid JSON:
+      {
+        "summary": "Brief description of changes applied",
+        "nodes": [
+          {
+            "id": "node_1",
+            "label": "string",
+            "nodeType": "trigger_manual",
+            "integrationId": "string",
+            "configSummary": "string",
+            "endpointOrExpression": "string",
+            "payloadTemplate": "{}"
+          }
+        ],
+        "connections": [
+          { "id": "edge_1_2", "sourceId": "node_1", "targetId": "node_2", "conditionLabel": "" }
+        ]
+      }
+      """.trimIndent()
+
+    return try {
+      val response =
+        aiModelService.generateWithConfiguredModel(
+          models = models,
+          preferredIdOrName = resolved.id,
+          systemPrompt = systemPrompt,
+          messages =
+            listOf(
+              AiChatTurn(
+                isUser = true,
+                text =
+                  "Instruction: $cleanInstruction\n\nCurrent nodes JSON:\n$nodesJson\n\nCurrent connections JSON:\n$edgesJson",
+              )
+            ),
+          temperature = 0.2f,
+          maxTokens = 2800,
+          expectJson = true,
+        ).getOrElse { return Result.failure(it) }
+
+      Result.success(
+        parseEditedWorkflowJson(
+          jsonRaw = response.text,
+          modelId = response.modelUsed,
+          existingNodes = currentNodes,
+        )
+      )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.e(TAG, "AI workflow edit failed for ${resolved.modelName}", e)
+      Result.failure(
+        IllegalStateException(
+          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed editing workflow with AI.")
+        )
+      )
+    }
+  }
+
+  internal fun parseEditedWorkflowJson(
+    jsonRaw: String,
+    modelId: String,
+    existingNodes: List<WorkflowNode>,
+  ): AiWorkflowEditResult {
+    val json = extractJsonObject(jsonRaw)
+    val summary = json.optString("summary").trim().ifBlank { "Workflow updated by $modelId" }
+    val rawNodes = json.optJSONArray("nodes") ?: throw IllegalStateException("AI response did not include nodes.")
+    val existingById = existingNodes.associateBy { it.id }
+
+    val updatedNodes = mutableListOf<WorkflowNode>()
+    for (i in 0 until rawNodes.length().coerceAtMost(24)) {
+      val obj = rawNodes.optJSONObject(i) ?: continue
+      val id = obj.optString("id").trim().ifBlank { "node_${i + 1}" }
+      val prev = existingById[id]
+      var type = WorkflowNodeType.fromWire(obj.optString("nodeType"))
+      if (i == 0 && !type.isTrigger) {
+        type = WorkflowNodeType.TRIGGER_MANUAL
+      }
+      updatedNodes +=
+        WorkflowNode(
+          id = id,
+          type = type,
+          label = obj.optString("label").trim().ifBlank { prev?.label ?: type.label },
+          integrationId = obj.optString("integrationId").trim(),
+          configSummary = obj.optString("configSummary").trim(),
+          endpointOrExpression = obj.optString("endpointOrExpression").trim(),
+          payloadTemplate = obj.optString("payloadTemplate").trim().ifBlank { "{}" },
+          posX = prev?.posX ?: 80f,
+          posY = prev?.posY ?: (80f + i * 130f),
+        )
+    }
+    if (updatedNodes.isEmpty()) {
+      throw IllegalStateException("AI edit returned an empty workflow.")
+    }
+
+    val validNodeIds = updatedNodes.map { it.id }.toSet()
+    val rawEdges = json.optJSONArray("connections")
+    val parsedEdges =
+      buildList {
+        if (rawEdges != null) {
+          for (i in 0 until rawEdges.length()) {
+            val eObj = rawEdges.optJSONObject(i) ?: continue
+            val src = eObj.optString("sourceId").trim()
+            val tgt = eObj.optString("targetId").trim()
+            if (src in validNodeIds && tgt in validNodeIds && src != tgt) {
+              add(
+                WorkflowConnection(
+                  id = eObj.optString("id").trim().ifBlank { "edge_${i + 1}" },
+                  sourceId = src,
+                  targetId = tgt,
+                  branchLabel =
+                    eObj.optString("branchLabel")
+                      .ifBlank { eObj.optString("conditionLabel") }
+                      .ifBlank { "main" }
+                      .trim(),
+                )
+              )
+            }
+          }
+        }
+      }.ifEmpty {
+        (0 until updatedNodes.lastIndex).map { idx ->
+          WorkflowConnection(
+            id = "edge_${idx + 1}_${idx + 2}",
+            sourceId = updatedNodes[idx].id,
+            targetId = updatedNodes[idx + 1].id,
+          )
+        }
+      }
+
+    val laidOut = WorkflowEngine.autoLayoutNodes(updatedNodes, parsedEdges)
+    val validation = WorkflowEngine.validateWorkflow(laidOut, parsedEdges)
+    return AiWorkflowEditResult(
+      summary = summary,
+      nodes = laidOut,
+      connections = parsedEdges,
+      validation = validation,
+      modelUsed = modelId,
+    )
+  }
+
   suspend fun streamChatMessage(
     aiModelService: AiModelService,
     models: List<AiModelConfig>,
@@ -830,18 +1042,23 @@ object AiWorkflowGenerator {
     history: List<AiConversationMessage>,
     preferredModel: String? = null,
     privacyRedactionEnabled: Boolean = true,
+    attachments: List<AiAttachmentPayload> = emptyList(),
   ): Result<String> {
     val clean = sanitizePromptText(userPrompt.trim(), privacyRedactionEnabled)
-    if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Enter a message first."))
+    if (clean.isEmpty() && attachments.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Enter a message or attach a file first."))
+    }
+    val effectivePrompt = clean.ifBlank { "Please inspect the attached file(s) and summarize or help based on their contents." }
 
     val validHistory =
       history
-        .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
+        .filter { !it.isError && !it.isStreaming && (it.text.isNotBlank() || it.attachmentPayloads.isNotEmpty()) }
         .takeLast(20)
         .map { msg ->
           AiChatTurn(
             isUser = msg.isUser,
             text = sanitizePromptText(msg.text.trim(), privacyRedactionEnabled),
+            attachments = if (msg.isUser) msg.attachmentPayloads else emptyList(),
           )
         }
 
@@ -849,7 +1066,7 @@ object AiWorkflowGenerator {
       models = models,
       preferredIdOrName = preferredModel,
       systemPrompt = GENERAL_CHAT_SYSTEM_PROMPT,
-      messages = validHistory + AiChatTurn(isUser = true, text = clean),
+      messages = validHistory + AiChatTurn(isUser = true, text = effectivePrompt, attachments = attachments),
       temperature = 0.7f,
       maxTokens = 2048,
     ).map { it.text }

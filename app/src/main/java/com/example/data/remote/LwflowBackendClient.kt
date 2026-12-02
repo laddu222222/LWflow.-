@@ -8,7 +8,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class BackendHealthSnapshot(
@@ -35,8 +37,8 @@ class LwflowBackendClient {
   private val http =
     OkHttpClient.Builder()
       .connectTimeout(10, TimeUnit.SECONDS)
-      .readTimeout(25, TimeUnit.SECONDS)
-      .writeTimeout(20, TimeUnit.SECONDS)
+      .readTimeout(45, TimeUnit.SECONDS)
+      .writeTimeout(30, TimeUnit.SECONDS)
       .build()
 
   fun isValidBackendUrl(baseUrl: String): Boolean {
@@ -134,11 +136,15 @@ class LwflowBackendClient {
         http.newCall(reqBuilder.build()).execute().use { res ->
           val text = AndroidKeystoreVault.redactSecrets(res.body?.string().orEmpty(), secrets)
           val parsed = runCatching { JSONObject(text) }.getOrNull()
+          val errMsg =
+            parsed?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+              ?: parsed?.optString("message")?.takeIf { it.isNotBlank() }
+              ?: "HTTP ${res.code}"
           BackendApiResponse(
             ok = res.isSuccessful,
             statusCode = res.code,
             payload = parsed,
-            errorMessage = if (res.isSuccessful) null else parsed?.optJSONObject("error")?.optString("message") ?: "HTTP ${res.code}",
+            errorMessage = if (res.isSuccessful) null else errMsg,
           )
         }
       } catch (e: Exception) {
@@ -175,11 +181,15 @@ class LwflowBackendClient {
         http.newCall(reqBuilder.build()).execute().use { res ->
           val text = AndroidKeystoreVault.redactSecrets(res.body?.string().orEmpty(), secrets)
           val parsed = runCatching { JSONObject(text) }.getOrNull()
+          val errMsg =
+            parsed?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+              ?: parsed?.optString("message")?.takeIf { it.isNotBlank() }
+              ?: "HTTP ${res.code}"
           BackendApiResponse(
             ok = res.isSuccessful,
             statusCode = res.code,
             payload = parsed,
-            errorMessage = if (res.isSuccessful) null else "HTTP ${res.code}",
+            errorMessage = if (res.isSuccessful) null else errMsg,
           )
         }
       } catch (e: Exception) {
@@ -191,4 +201,237 @@ class LwflowBackendClient {
         )
       }
     }
+
+  suspend fun deleteJson(
+    baseUrl: String,
+    apiPath: String,
+    bearerToken: String? = null,
+    workspaceId: String? = null,
+  ): BackendApiResponse =
+    withContext(Dispatchers.IO) {
+      val cleanBase = baseUrl.trim().trimEnd('/')
+      if (!isValidBackendUrl(cleanBase)) {
+        return@withContext BackendApiResponse(false, 0, null, "Invalid backend base URL.")
+      }
+      val normalizedPath = if (apiPath.startsWith("/")) apiPath else "/$apiPath"
+      val secrets = listOfNotNull(bearerToken?.takeIf { it.isNotBlank() })
+      val reqBuilder =
+        Request.Builder()
+          .url("$cleanBase/api/v1$normalizedPath")
+          .delete()
+          .header("Accept", "application/json")
+      if (!bearerToken.isNullOrBlank()) reqBuilder.header("Authorization", "Bearer $bearerToken")
+      if (!workspaceId.isNullOrBlank()) reqBuilder.header("x-workspace-id", workspaceId)
+      try {
+        http.newCall(reqBuilder.build()).execute().use { res ->
+          val text = AndroidKeystoreVault.redactSecrets(res.body?.string().orEmpty(), secrets)
+          val parsed = runCatching { JSONObject(text) }.getOrNull()
+          val errMsg =
+            parsed?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+              ?: parsed?.optString("message")?.takeIf { it.isNotBlank() }
+              ?: "HTTP ${res.code}"
+          BackendApiResponse(
+            ok = res.isSuccessful,
+            statusCode = res.code,
+            payload = parsed,
+            errorMessage = if (res.isSuccessful) null else errMsg,
+          )
+        }
+      } catch (e: Exception) {
+        BackendApiResponse(
+          ok = false,
+          statusCode = 0,
+          payload = null,
+          errorMessage = AndroidKeystoreVault.redactSecrets(e.localizedMessage ?: "Network request failed", secrets),
+        )
+      }
+    }
+
+  suspend fun login(
+    baseUrl: String,
+    email: String,
+    password: String,
+    mfaCode: String? = null,
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("email", email.trim())
+        .put("password", password)
+    if (!mfaCode.isNullOrBlank()) body.put("mfaCode", mfaCode.trim())
+    return postJson(baseUrl, "/auth/login", body)
+  }
+
+  suspend fun register(
+    baseUrl: String,
+    email: String,
+    password: String,
+    displayName: String,
+    workspaceName: String = "LWflow Workspace",
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("email", email.trim())
+        .put("password", password)
+        .put("displayName", displayName.trim().ifBlank { "LWflow Operator" })
+        .put("workspaceName", workspaceName.trim().ifBlank { "LWflow Workspace" })
+    return postJson(baseUrl, "/auth/register", body)
+  }
+
+  suspend fun getTerminalInfo(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+  ): BackendApiResponse =
+    getJson(baseUrl, "/terminal/info", bearerToken, workspaceId)
+
+  suspend fun execTerminalCommand(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    command: String,
+    cwd: String = "",
+    timeoutMs: Int = 15000,
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("command", command)
+        .put("timeoutMs", timeoutMs)
+    if (cwd.isNotBlank()) body.put("cwd", cwd)
+    return postJson(baseUrl, "/terminal/exec", body, bearerToken, workspaceId)
+  }
+
+  suspend fun listTerminalFiles(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    relPath: String = "",
+  ): BackendApiResponse {
+    val encoded = URLEncoder.encode(relPath, "UTF-8")
+    return getJson(baseUrl, "/terminal/files?path=$encoded", bearerToken, workspaceId)
+  }
+
+  suspend fun readTerminalFile(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    relPath: String,
+  ): BackendApiResponse {
+    val encoded = URLEncoder.encode(relPath, "UTF-8")
+    return getJson(baseUrl, "/terminal/file?path=$encoded", bearerToken, workspaceId)
+  }
+
+  suspend fun writeTerminalFile(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    relPath: String,
+    content: String,
+  ): BackendApiResponse {
+    val body = JSONObject().put("path", relPath).put("content", content)
+    return postJson(baseUrl, "/terminal/file", body, bearerToken, workspaceId)
+  }
+
+  suspend fun deleteTerminalFile(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    relPath: String,
+  ): BackendApiResponse {
+    val encoded = URLEncoder.encode(relPath, "UTF-8")
+    return deleteJson(baseUrl, "/terminal/file?path=$encoded", bearerToken, workspaceId)
+  }
+
+  suspend fun runTerminalGit(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    action: String,
+    message: String? = null,
+    branch: String? = null,
+    files: List<String> = emptyList(),
+  ): BackendApiResponse {
+    val body = JSONObject().put("action", action)
+    if (!message.isNullOrBlank()) body.put("message", message)
+    if (!branch.isNullOrBlank()) body.put("branch", branch)
+    if (files.isNotEmpty()) body.put("files", JSONArray(files))
+    return postJson(baseUrl, "/terminal/git", body, bearerToken, workspaceId)
+  }
+
+  suspend fun requestTerminalAiAssist(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    goal: String,
+    recentOutput: String = "",
+    cwd: String = "",
+  ): BackendApiResponse {
+    val body = JSONObject().put("goal", goal)
+    if (recentOutput.isNotBlank()) body.put("recentOutput", recentOutput.take(3800))
+    if (cwd.isNotBlank()) body.put("cwd", cwd)
+    return postJson(baseUrl, "/terminal/ai-assist", body, bearerToken, workspaceId)
+  }
+
+  suspend fun generateImageViaBackend(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    providerKey: String,
+    modelKey: String?,
+    prompt: String,
+    aspectRatio: String? = null,
+    size: String? = null,
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("providerKey", providerKey)
+        .put("prompt", prompt)
+    if (!modelKey.isNullOrBlank()) body.put("modelKey", modelKey)
+    if (!aspectRatio.isNullOrBlank()) body.put("aspectRatio", aspectRatio)
+    if (!size.isNullOrBlank()) body.put("size", size)
+    return postJson(baseUrl, "/ai/generate-image", body, bearerToken, workspaceId)
+  }
+
+  suspend fun generateVideoViaBackend(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    providerKey: String,
+    modelKey: String?,
+    prompt: String,
+    aspectRatio: String? = null,
+    durationSeconds: Int? = null,
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("providerKey", providerKey)
+        .put("prompt", prompt)
+    if (!modelKey.isNullOrBlank()) body.put("modelKey", modelKey)
+    if (!aspectRatio.isNullOrBlank()) body.put("aspectRatio", aspectRatio)
+    if (durationSeconds != null) body.put("durationSeconds", durationSeconds)
+    return postJson(baseUrl, "/ai/generate-video", body, bearerToken, workspaceId)
+  }
+
+  suspend fun getMediaJobStatus(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    jobId: String,
+  ): BackendApiResponse =
+    getJson(baseUrl, "/ai/jobs/${URLEncoder.encode(jobId, "UTF-8")}", bearerToken, workspaceId)
+
+  suspend fun createBrowserAutomationTask(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    title: String,
+    targetUrl: String,
+    steps: JSONArray,
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("title", title)
+        .put("targetUrl", targetUrl)
+        .put("steps", steps)
+    return postJson(baseUrl, "/browser/tasks", body, bearerToken, workspaceId)
+  }
 }

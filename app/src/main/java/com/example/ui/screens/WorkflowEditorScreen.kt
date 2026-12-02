@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircleOutline
@@ -122,11 +123,14 @@ fun WorkflowEditorScreen(
   testingNodeId: String? = null,
   onTestSingleNode: (WorkflowNode, String, (AutomationRepository.SingleNodeTestResult) -> Unit) -> Unit = { _, _, _ -> },
   onSuggestNodeField: (WorkflowNode, String, String, (AiWorkflowGenerator.AiFieldSuggestion) -> Unit) -> Unit = { _, _, _, _ -> },
+  isEditingWithAi: Boolean = false,
+  onAiEditWorkflow: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   var showAddNodeSheet by remember { mutableStateOf(false) }
   var inspectedNode by remember { mutableStateOf<WorkflowNode?>(null) }
   var showDiscardDialog by remember { mutableStateOf(false) }
+  var showAiEditDialog by remember { mutableStateOf(false) }
   var canvasMode by remember { mutableStateOf(false) }
 
   var panOffset by remember { mutableStateOf(Offset.Zero) }
@@ -272,6 +276,16 @@ fun WorkflowEditorScreen(
               label = { Text("Auto-Layout") },
               leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
               modifier = Modifier.testTag("canvas_auto_layout_button"),
+            )
+          }
+          if (onAiEditWorkflow != null) {
+            FilterChip(
+              selected = false,
+              enabled = !isEditingWithAi,
+              onClick = { showAiEditDialog = true },
+              label = { Text(if (isEditingWithAi) "AI Editing..." else "AI Edit") },
+              leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+              modifier = Modifier.testTag("editor_ai_edit_button"),
             )
           }
         }
@@ -642,6 +656,57 @@ fun WorkflowEditorScreen(
       },
       dismissButton = {
         TextButton(onClick = { showDiscardDialog = false }) { Text("Keep Editing") }
+      },
+    )
+  }
+
+  if (showAiEditDialog && onAiEditWorkflow != null) {
+    var instruction by remember { mutableStateOf("") }
+    var editError by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+      onDismissRequest = { if (!isEditingWithAi) showAiEditDialog = false },
+      title = { Text("Edit Workflow with AI") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            "Describe what nodes, conditions, transformations, or error guards to add or modify.",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          OutlinedTextField(
+            value = instruction,
+            onValueChange = { instruction = it },
+            label = { Text("Modification instruction") },
+            placeholder = { Text("Add a Slack notification after the AI step and attach an Error Handler") },
+            minLines = 3,
+            modifier = Modifier.fillMaxWidth().testTag("editor_ai_edit_input"),
+          )
+          if (!editError.isNullOrBlank()) {
+            Text(editError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            editError = null
+            onAiEditWorkflow(instruction) { ok, msg ->
+              if (ok) showAiEditDialog = false else editError = msg
+            }
+          },
+          enabled = instruction.trim().isNotEmpty() && !isEditingWithAi,
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("editor_ai_edit_confirm_button"),
+        ) {
+          if (isEditingWithAi) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+            Spacer(Modifier.width(6.dp))
+            Text("Applying...")
+          } else {
+            Text("Apply AI Edit")
+          }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showAiEditDialog = false }, enabled = !isEditingWithAi) { Text("Cancel") }
       },
     )
   }

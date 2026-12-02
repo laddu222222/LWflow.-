@@ -480,6 +480,23 @@ export class DataStoreService implements OnModuleDestroy {
   readonly browserTasks = new Map<string, BrowserTaskEntity>();
   readonly apiKeys = new Map<string, WorkspaceApiKeyEntity>();
   readonly customAiConfigs = new Map<string, { providerKey: AiProviderKey; baseUrl?: string; credentialId?: string }>();
+  readonly aiMediaJobs = new Map<
+    string,
+    {
+      id: string;
+      workspaceId: string;
+      kind: 'image' | 'video';
+      providerKey: AiProviderKey;
+      modelKey: string;
+      operationName?: string;
+      status: 'queued' | 'running' | 'succeeded' | 'failed';
+      mimeType?: string;
+      mediaUrl?: string;
+      mediaBase64?: string;
+      errorMessage?: string;
+      createdAt: Date;
+    }
+  >();
 
   createWorkspaceWithDefaultRoles(
     ownerId: string,

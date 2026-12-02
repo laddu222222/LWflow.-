@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Api
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
@@ -59,6 +60,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Support
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Webhook
 import androidx.compose.material.icons.filled.Work
@@ -248,6 +250,7 @@ fun getExactDrawerMenuTree(): List<DrawerMenuItem> =
         listOf(
           DrawerMenuItem("cnb_mine", "My Custom Nodes", Icons.Filled.Code, LwflowRoutes.CUSTOM_INTEGRATIONS),
           DrawerMenuItem("cnb_create", "Create Node", Icons.Filled.AddCircleOutline, LwflowRoutes.CUSTOM_INTEGRATIONS),
+          DrawerMenuItem("cnb_media_studio", "AI Media Studio", Icons.Filled.AutoAwesome, LwflowRoutes.AI_MEDIA_STUDIO),
         ),
     ),
     DrawerMenuItem(
@@ -257,6 +260,7 @@ fun getExactDrawerMenuTree(): List<DrawerMenuItem> =
       children =
         listOf(
           DrawerMenuItem("api_overview", "API Overview", Icons.Filled.Api, LwflowRoutes.DEVELOPER_TOOLS),
+          DrawerMenuItem("api_terminal", "Linux Sandbox Terminal", Icons.Filled.Terminal, LwflowRoutes.TERMINAL),
           DrawerMenuItem("api_keys", "API Keys", Icons.Filled.Key, LwflowRoutes.DEVELOPER_TOOLS),
           DrawerMenuItem("api_docs", "API Documentation", Icons.Filled.Description, LwflowRoutes.DEVELOPER_TOOLS),
         ),

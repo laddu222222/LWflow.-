@@ -63,8 +63,11 @@ class UserPreferencesDataStore(private val context: Context) {
   private val chromeBookmarksJsonKey = stringPreferencesKey("chrome_bookmarks_json")
   private val chromeHistoryJsonKey = stringPreferencesKey("chrome_history_json")
   private val chromeShortcutsJsonKey = stringPreferencesKey("chrome_shortcuts_json")
+  private val chromeDownloadsJsonKey = stringPreferencesKey("chrome_downloads_json")
   private val chromeDiscoverTopicsKey = stringSetPreferencesKey("chrome_discover_topics")
   private val approvalRulesJsonKey = stringPreferencesKey("approval_rules_json")
+  private val backendBaseUrlKey = stringPreferencesKey("backend_base_url")
+  private val backendWorkspaceIdKey = stringPreferencesKey("backend_workspace_id")
 
   private val sessionUidKey = stringPreferencesKey("session_uid")
   private val sessionNameKey = stringPreferencesKey("session_name")
@@ -140,6 +143,9 @@ class UserPreferencesDataStore(private val context: Context) {
   val chromeShortcutsRaw: Flow<String> =
     context.lwflowDataStore.data.map { prefs -> prefs[chromeShortcutsJsonKey] ?: "[]" }
 
+  val chromeDownloadsRaw: Flow<String> =
+    context.lwflowDataStore.data.map { prefs -> prefs[chromeDownloadsJsonKey] ?: "[]" }
+
   val chromeDiscoverTopics: Flow<Set<String>> =
     context.lwflowDataStore.data.map { prefs ->
       prefs[chromeDiscoverTopicsKey] ?: setOf("Technology", "AI", "Android & Dev")
@@ -147,6 +153,12 @@ class UserPreferencesDataStore(private val context: Context) {
 
   val approvalRulesRaw: Flow<String> =
     context.lwflowDataStore.data.map { prefs -> prefs[approvalRulesJsonKey] ?: "{}" }
+
+  val backendBaseUrl: Flow<String> =
+    context.lwflowDataStore.data.map { prefs -> prefs[backendBaseUrlKey] ?: "" }
+
+  val backendWorkspaceId: Flow<String> =
+    context.lwflowDataStore.data.map { prefs -> prefs[backendWorkspaceIdKey] ?: "ws_default" }
 
   suspend fun setThemePreference(preference: ThemePreference) {
     context.lwflowDataStore.edit { prefs -> prefs[themeKey] = preference.name }
@@ -238,12 +250,23 @@ class UserPreferencesDataStore(private val context: Context) {
     context.lwflowDataStore.edit { prefs -> prefs[chromeShortcutsJsonKey] = json }
   }
 
+  suspend fun saveChromeDownloadsRaw(json: String) {
+    context.lwflowDataStore.edit { prefs -> prefs[chromeDownloadsJsonKey] = json }
+  }
+
   suspend fun saveChromeDiscoverTopics(topics: Set<String>) {
     context.lwflowDataStore.edit { prefs -> prefs[chromeDiscoverTopicsKey] = topics }
   }
 
   suspend fun saveApprovalRulesRaw(json: String) {
     context.lwflowDataStore.edit { prefs -> prefs[approvalRulesJsonKey] = json }
+  }
+
+  suspend fun saveBackendConnection(baseUrl: String, workspaceId: String = "ws_default") {
+    context.lwflowDataStore.edit { prefs ->
+      prefs[backendBaseUrlKey] = baseUrl.trim().trimEnd('/')
+      prefs[backendWorkspaceIdKey] = workspaceId.trim().ifBlank { "ws_default" }
+    }
   }
 
   val workflowFoldersRaw: Flow<String> =

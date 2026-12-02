@@ -110,6 +110,9 @@ export const PERMISSION_KEYS = [
   'file:delete',
   'audit:read',
   'analytics:read',
+  'terminal:read',
+  'terminal:write',
+  'terminal:execute',
 ] as const;
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
 
@@ -146,6 +149,9 @@ export const ROLE_PERMISSION_MATRIX: Record<Exclude<SystemRole, 'CUSTOM'>, Permi
     'file:read',
     'audit:read',
     'analytics:read',
+    'terminal:read',
+    'terminal:write',
+    'terminal:execute',
   ],
   EDITOR: [
     'workspace:read',
@@ -161,6 +167,9 @@ export const ROLE_PERMISSION_MATRIX: Record<Exclude<SystemRole, 'CUSTOM'>, Permi
     'file:upload',
     'file:read',
     'analytics:read',
+    'terminal:read',
+    'terminal:write',
+    'terminal:execute',
   ],
   OPERATOR: [
     'workspace:read',
@@ -177,6 +186,8 @@ export const ROLE_PERMISSION_MATRIX: Record<Exclude<SystemRole, 'CUSTOM'>, Permi
     'social:insights',
     'file:read',
     'analytics:read',
+    'terminal:read',
+    'terminal:execute',
   ],
   VIEWER: [
     'workspace:read',

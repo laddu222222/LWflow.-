@@ -18,9 +18,19 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
+import android.util.Base64
+
+data class AiAttachmentPayload(
+  val filename: String,
+  val mimeType: String,
+  val dataBase64: String = "",
+  val textContent: String = "",
+)
+
 data class AiChatTurn(
   val isUser: Boolean,
   val text: String,
+  val attachments: List<AiAttachmentPayload> = emptyList(),
 )
 
 data class AiConnectionTestResult(
@@ -35,6 +45,21 @@ data class AiGenerationResponse(
   val text: String,
   val modelUsed: String,
   val latencyMs: Long,
+)
+
+data class AiGeneratedImageResult(
+  val modelUsed: String,
+  val mimeType: String,
+  val dataBase64: String,
+  val latencyMs: Long,
+)
+
+data class AiVideoJobResult(
+  val operationName: String,
+  val status: String,
+  val videoUri: String? = null,
+  val errorMessage: String? = null,
+  val modelUsed: String = "",
 )
 
 interface AiProviderAdapter {
@@ -125,6 +150,113 @@ class AiAdapterRouter(
       temperature = temperature,
       maxTokens = maxTokens,
       expectJson = expectJson,
+    )
+  }
+
+  suspend fun generateImage(
+    config: AiModelConfig,
+    apiKey: String,
+    prompt: String,
+    aspectRatio: String = "1:1",
+    size: String = "1024x1024",
+    modelOverride: String? = null,
+  ): Result<AiGeneratedImageResult> {
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isEmpty() && config.requiresApiKey) {
+      return Result.failure(IllegalStateException("Missing API Key for '${config.modelName}'."))
+    }
+    val (endpointBaseUrl, protocol) =
+      resolveEndpointAndProtocol(config).getOrElse { err ->
+        return Result.failure(
+          IllegalStateException(
+            AiProviderRegistry.sanitizeErrorForUi(err.message ?: "Invalid model configuration", listOf(cleanKey))
+          )
+        )
+      }
+    return when (protocol) {
+      AiProtocol.GOOGLE_GEMINI ->
+        geminiAdapter.generateImage(
+          config = config,
+          endpointBaseUrl = endpointBaseUrl,
+          apiKey = cleanKey,
+          modelName = modelOverride?.trim()?.ifBlank { null } ?: config.modelName.trim(),
+          prompt = prompt,
+          aspectRatio = aspectRatio,
+        )
+      AiProtocol.OPENAI_COMPATIBLE ->
+        openAiAdapter.generateImage(
+          config = config,
+          endpointBaseUrl = endpointBaseUrl,
+          apiKey = cleanKey,
+          modelName = modelOverride?.trim()?.ifBlank { null } ?: "gpt-image-1",
+          prompt = prompt,
+          size = size,
+        )
+      else ->
+        Result.failure(
+          IllegalStateException("Provider '${config.resolvedProviderName}' does not expose direct image generation. Select Gemini or OpenAI.")
+        )
+    }
+  }
+
+  suspend fun startVideoGeneration(
+    config: AiModelConfig,
+    apiKey: String,
+    prompt: String,
+    aspectRatio: String = "16:9",
+    durationSeconds: Int = 5,
+    modelOverride: String? = null,
+  ): Result<AiVideoJobResult> {
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isEmpty()) {
+      return Result.failure(IllegalStateException("Missing Google Gemini API Key for video generation."))
+    }
+    val (endpointBaseUrl, protocol) =
+      resolveEndpointAndProtocol(config).getOrElse { err ->
+        return Result.failure(
+          IllegalStateException(
+            AiProviderRegistry.sanitizeErrorForUi(err.message ?: "Invalid model configuration", listOf(cleanKey))
+          )
+        )
+      }
+    if (protocol != AiProtocol.GOOGLE_GEMINI) {
+      return Result.failure(
+        IllegalStateException("Direct video generation requires a connected Google Gemini / Veo provider.")
+      )
+    }
+    return geminiAdapter.startVideoGeneration(
+      config = config,
+      endpointBaseUrl = endpointBaseUrl,
+      apiKey = cleanKey,
+      modelName = modelOverride?.trim()?.ifBlank { null } ?: "veo-2.0-generate-001",
+      prompt = prompt,
+      aspectRatio = aspectRatio,
+      durationSeconds = durationSeconds,
+    )
+  }
+
+  suspend fun pollVideoGeneration(
+    config: AiModelConfig,
+    apiKey: String,
+    operationName: String,
+  ): Result<AiVideoJobResult> {
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isEmpty()) {
+      return Result.failure(IllegalStateException("Missing Google Gemini API Key."))
+    }
+    val (endpointBaseUrl, _) =
+      resolveEndpointAndProtocol(config).getOrElse { err ->
+        return Result.failure(
+          IllegalStateException(
+            AiProviderRegistry.sanitizeErrorForUi(err.message ?: "Invalid model configuration", listOf(cleanKey))
+          )
+        )
+      }
+    return geminiAdapter.pollVideoOperation(
+      config = config,
+      endpointBaseUrl = endpointBaseUrl,
+      apiKey = cleanKey,
+      operationName = operationName,
     )
   }
 
@@ -359,11 +491,41 @@ internal class OpenAiCompatibleAdapter(
       msgArray.put(JSONObject().put("role", "system").put("content", systemPrompt))
     }
     messages.forEach { turn ->
-      msgArray.put(
-        JSONObject()
-          .put("role", if (turn.isUser) "user" else "assistant")
-          .put("content", turn.text)
-      )
+      val role = if (turn.isUser) "user" else "assistant"
+      if (turn.attachments.isEmpty()) {
+        msgArray.put(
+          JSONObject()
+            .put("role", role)
+            .put("content", turn.text)
+        )
+      } else {
+        val parts = JSONArray()
+        val combinedText =
+          buildString {
+            if (turn.text.isNotBlank()) append(turn.text)
+            turn.attachments.forEach { att ->
+              if (att.textContent.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append("[Attached file: ").append(att.filename).append(" (").append(att.mimeType).append(")]\n")
+                append(att.textContent)
+              } else if (!att.mimeType.startsWith("image/", ignoreCase = true)) {
+                if (isNotEmpty()) append("\n\n")
+                append("[Attached media: ").append(att.filename).append(" (").append(att.mimeType).append(")]")
+              }
+            }
+          }.ifBlank { "Analyze the attached image(s)." }
+        parts.put(JSONObject().put("type", "text").put("text", combinedText))
+        turn.attachments.forEach { att ->
+          if (att.mimeType.startsWith("image/", ignoreCase = true) && att.dataBase64.isNotBlank()) {
+            parts.put(
+              JSONObject()
+                .put("type", "image_url")
+                .put("image_url", JSONObject().put("url", "data:${att.mimeType};base64,${att.dataBase64}"))
+            )
+          }
+        }
+        msgArray.put(JSONObject().put("role", role).put("content", parts))
+      }
     }
     val payload =
       JSONObject()
@@ -444,6 +606,96 @@ internal class OpenAiCompatibleAdapter(
         first.optString("text").trim()
       }
     }.getOrDefault("")
+
+  suspend fun generateImage(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    apiKey: String,
+    modelName: String,
+    prompt: String,
+    size: String,
+  ): Result<AiGeneratedImageResult> =
+    withContext(Dispatchers.IO) {
+      val startedAt = System.currentTimeMillis()
+      val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
+      try {
+        withTimeout(90_000L) {
+          val resolvedModel =
+            if (modelName.contains("image", ignoreCase = true) || modelName.contains("dall-e", ignoreCase = true)) {
+              modelName
+            } else {
+              "gpt-image-1"
+            }
+          val payload =
+            JSONObject()
+              .put("model", resolvedModel)
+              .put("prompt", prompt)
+              .put("n", 1)
+              .put("size", size.ifBlank { "1024x1024" })
+          if (resolvedModel.contains("dall-e", ignoreCase = true)) {
+            payload.put("response_format", "b64_json")
+          }
+          val builder =
+            Request.Builder()
+              .url("$endpointBaseUrl/images/generations")
+              .post(payload.toString().toRequestBody(jsonMediaType))
+              .header("Accept", "application/json")
+              .header("Content-Type", "application/json")
+              .applyExtraHeaders(effectiveHeadersFor(config))
+          if (apiKey.isNotBlank()) {
+            builder.header("Authorization", "Bearer $apiKey")
+          }
+          httpClient.newCall(builder.build()).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+              return@withTimeout Result.failure(
+                IllegalStateException(extractHttpErrorMessage(resp.code, rawBody, secrets))
+              )
+            }
+            extractEmbeddedJsonError(rawBody, secrets)?.let { err ->
+              return@withTimeout Result.failure(IllegalStateException(err))
+            }
+            val root = JSONObject(rawBody)
+            val first = root.optJSONArray("data")?.optJSONObject(0)
+            val b64Direct = first?.optString("b64_json").orEmpty().trim()
+            val imageUrl = first?.optString("url").orEmpty().trim()
+            val finalB64 =
+              when {
+                b64Direct.isNotEmpty() -> b64Direct
+                imageUrl.startsWith("https://") -> {
+                  val imgReq = Request.Builder().url(imageUrl).get().build()
+                  httpClient.newCall(imgReq).execute().use { imgResp ->
+                    if (!imgResp.isSuccessful) "" else {
+                      val bytes = imgResp.body?.bytes()
+                      if (bytes != null && bytes.isNotEmpty()) Base64.encodeToString(bytes, Base64.NO_WRAP) else ""
+                    }
+                  }
+                }
+                else -> ""
+              }
+            if (finalB64.isEmpty()) {
+              Result.failure(IllegalStateException("Image endpoint returned HTTP ${resp.code} without image data."))
+            } else {
+              val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+              Result.success(
+                AiGeneratedImageResult(
+                  modelUsed = resolvedModel,
+                  mimeType = "image/png",
+                  dataBase64 = finalB64,
+                  latencyMs = elapsed,
+                )
+              )
+            }
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Result.failure(
+          IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Image generation failed", secrets))
+        )
+      }
+    }
 }
 
 internal class AnthropicMessagesAdapter(
@@ -587,11 +839,62 @@ internal class AnthropicMessagesAdapter(
     val secrets = listOf(apiKey)
     val msgArr = JSONArray()
     messages.forEach { turn ->
-      msgArr.put(
-        JSONObject()
-          .put("role", if (turn.isUser) "user" else "assistant")
-          .put("content", turn.text)
-      )
+      val role = if (turn.isUser) "user" else "assistant"
+      if (turn.attachments.isEmpty()) {
+        msgArr.put(
+          JSONObject()
+            .put("role", role)
+            .put("content", turn.text)
+        )
+      } else {
+        val blocks = JSONArray()
+        turn.attachments.forEach { att ->
+          when {
+            att.mimeType.startsWith("image/", ignoreCase = true) && att.dataBase64.isNotBlank() ->
+              blocks.put(
+                JSONObject()
+                  .put("type", "image")
+                  .put(
+                    "source",
+                    JSONObject()
+                      .put("type", "base64")
+                      .put("media_type", att.mimeType)
+                      .put("data", att.dataBase64),
+                  )
+              )
+            att.mimeType.equals("application/pdf", ignoreCase = true) && att.dataBase64.isNotBlank() ->
+              blocks.put(
+                JSONObject()
+                  .put("type", "document")
+                  .put(
+                    "source",
+                    JSONObject()
+                      .put("type", "base64")
+                      .put("media_type", "application/pdf")
+                      .put("data", att.dataBase64),
+                  )
+              )
+            att.textContent.isNotBlank() ->
+              blocks.put(
+                JSONObject()
+                  .put("type", "text")
+                  .put("text", "[Attached file: ${att.filename}]\n${att.textContent}")
+              )
+            else ->
+              blocks.put(
+                JSONObject()
+                  .put("type", "text")
+                  .put("text", "[Attached media: ${att.filename} (${att.mimeType})]")
+              )
+          }
+        }
+        blocks.put(
+          JSONObject()
+            .put("type", "text")
+            .put("text", turn.text.ifBlank { "Analyze the attached document or image." })
+        )
+        msgArr.put(JSONObject().put("role", role).put("content", blocks))
+      }
     }
     val payload =
       JSONObject()
@@ -806,10 +1109,31 @@ internal class GoogleGeminiRestAdapter(
     val secrets = listOf(apiKey)
     val contents = JSONArray()
     messages.forEach { turn ->
+      val parts = JSONArray()
+      if (turn.text.isNotBlank()) {
+        parts.put(JSONObject().put("text", turn.text))
+      }
+      turn.attachments.forEach { att ->
+        if (att.textContent.isNotBlank()) {
+          parts.put(JSONObject().put("text", "[Attached file: ${att.filename} (${att.mimeType})]\n${att.textContent}"))
+        } else if (att.dataBase64.isNotBlank()) {
+          parts.put(
+            JSONObject().put(
+              "inlineData",
+              JSONObject()
+                .put("mimeType", att.mimeType)
+                .put("data", att.dataBase64),
+            )
+          )
+        }
+      }
+      if (parts.length() == 0) {
+        parts.put(JSONObject().put("text", ""))
+      }
       contents.put(
         JSONObject()
           .put("role", if (turn.isUser) "user" else "model")
-          .put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+          .put("parts", parts)
       )
     }
     val genConfig =
@@ -879,6 +1203,252 @@ internal class GoogleGeminiRestAdapter(
         }
       }.trim()
     }.getOrDefault("")
+
+  suspend fun generateImage(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    apiKey: String,
+    modelName: String,
+    prompt: String,
+    aspectRatio: String,
+  ): Result<AiGeneratedImageResult> =
+    withContext(Dispatchers.IO) {
+      val startedAt = System.currentTimeMillis()
+      val secrets = listOf(apiKey)
+      try {
+        withTimeout(90_000L) {
+          val resolvedModel =
+            when {
+              modelName.contains("image", ignoreCase = true) || modelName.contains("imagen", ignoreCase = true) -> modelName
+              else -> "gemini-2.0-flash-preview-image-generation"
+            }
+          val encodedModel = URLEncoder.encode(resolvedModel, Charsets.UTF_8.name())
+          val isImagen = resolvedModel.contains("imagen", ignoreCase = true)
+          val url =
+            if (isImagen) "$endpointBaseUrl/models/$encodedModel:predict"
+            else "$endpointBaseUrl/models/$encodedModel:generateContent"
+          val payload =
+            if (isImagen) {
+              JSONObject()
+                .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
+                .put(
+                  "parameters",
+                  JSONObject()
+                    .put("sampleCount", 1)
+                    .put("aspectRatio", aspectRatio.ifBlank { "1:1" }),
+                )
+            } else {
+              JSONObject()
+                .put(
+                  "contents",
+                  JSONArray().put(
+                    JSONObject()
+                      .put("role", "user")
+                      .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                  ),
+                )
+                .put(
+                  "generationConfig",
+                  JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")),
+                )
+            }
+
+          val req =
+            Request.Builder()
+              .url(url)
+              .post(payload.toString().toRequestBody(jsonMediaType))
+              .header("Accept", "application/json")
+              .header("Content-Type", "application/json")
+              .header("x-goog-api-key", apiKey)
+              .applyExtraHeaders(effectiveHeadersFor(config))
+              .build()
+
+          httpClient.newCall(req).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+              return@withTimeout Result.failure(
+                IllegalStateException(extractHttpErrorMessage(resp.code, rawBody, secrets))
+              )
+            }
+            extractEmbeddedJsonError(rawBody, secrets)?.let { err ->
+              return@withTimeout Result.failure(IllegalStateException(err))
+            }
+            val root = JSONObject(rawBody)
+            var foundMime = "image/png"
+            var foundB64 = ""
+            if (isImagen) {
+              val pred = root.optJSONArray("predictions")?.optJSONObject(0)
+              foundB64 = pred?.optString("bytesBase64Encoded").orEmpty()
+              foundMime = pred?.optString("mimeType").orEmpty().ifBlank { "image/png" }
+            } else {
+              val parts =
+                root.optJSONArray("candidates")
+                  ?.optJSONObject(0)
+                  ?.optJSONObject("content")
+                  ?.optJSONArray("parts")
+              if (parts != null) {
+                for (i in 0 until parts.length()) {
+                  val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                  val data = inline.optString("data").trim()
+                  if (data.isNotEmpty()) {
+                    foundB64 = data
+                    foundMime = inline.optString("mimeType").ifBlank { "image/png" }
+                    break
+                  }
+                }
+              }
+            }
+            if (foundB64.isEmpty()) {
+              Result.failure(IllegalStateException("Gemini returned HTTP ${resp.code} without image bytes."))
+            } else {
+              val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+              Result.success(
+                AiGeneratedImageResult(
+                  modelUsed = resolvedModel,
+                  mimeType = foundMime,
+                  dataBase64 = foundB64,
+                  latencyMs = elapsed,
+                )
+              )
+            }
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Result.failure(
+          IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Gemini image generation failed", secrets))
+        )
+      }
+    }
+
+  suspend fun startVideoGeneration(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    apiKey: String,
+    modelName: String,
+    prompt: String,
+    aspectRatio: String,
+    durationSeconds: Int,
+  ): Result<AiVideoJobResult> =
+    withContext(Dispatchers.IO) {
+      val secrets = listOf(apiKey)
+      try {
+        withTimeout(60_000L) {
+          val resolvedModel = modelName.ifBlank { "veo-2.0-generate-001" }
+          val encodedModel = URLEncoder.encode(resolvedModel, Charsets.UTF_8.name())
+          val payload =
+            JSONObject()
+              .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
+              .put(
+                "parameters",
+                JSONObject()
+                  .put("aspectRatio", aspectRatio.ifBlank { "16:9" })
+                  .put("durationSeconds", durationSeconds.coerceIn(4, 8)),
+              )
+          val req =
+            Request.Builder()
+              .url("$endpointBaseUrl/models/$encodedModel:predictLongRunning")
+              .post(payload.toString().toRequestBody(jsonMediaType))
+              .header("Accept", "application/json")
+              .header("Content-Type", "application/json")
+              .header("x-goog-api-key", apiKey)
+              .applyExtraHeaders(effectiveHeadersFor(config))
+              .build()
+          httpClient.newCall(req).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+              return@withTimeout Result.failure(
+                IllegalStateException(extractHttpErrorMessage(resp.code, rawBody, secrets))
+              )
+            }
+            val root = JSONObject(rawBody)
+            val opName = root.optString("name").trim()
+            if (opName.isEmpty()) {
+              Result.failure(IllegalStateException("Veo endpoint did not return an operation name."))
+            } else {
+              Result.success(
+                AiVideoJobResult(
+                  operationName = opName,
+                  status = if (root.optBoolean("done", false)) "DONE" else "PROCESSING",
+                  modelUsed = resolvedModel,
+                )
+              )
+            }
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Result.failure(
+          IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Video generation failed", secrets))
+        )
+      }
+    }
+
+  suspend fun pollVideoOperation(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    apiKey: String,
+    operationName: String,
+  ): Result<AiVideoJobResult> =
+    withContext(Dispatchers.IO) {
+      val secrets = listOf(apiKey)
+      try {
+        withTimeout(30_000L) {
+          val normalizedOp = operationName.trim().trimStart('/')
+          val req =
+            Request.Builder()
+              .url("$endpointBaseUrl/$normalizedOp")
+              .get()
+              .header("Accept", "application/json")
+              .header("x-goog-api-key", apiKey)
+              .applyExtraHeaders(effectiveHeadersFor(config))
+              .build()
+          httpClient.newCall(req).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+              return@withTimeout Result.failure(
+                IllegalStateException(extractHttpErrorMessage(resp.code, rawBody, secrets))
+              )
+            }
+            val root = JSONObject(rawBody)
+            val done = root.optBoolean("done", false)
+            val opErr = root.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+            if (opErr != null) {
+              return@withTimeout Result.success(
+                AiVideoJobResult(
+                  operationName = normalizedOp,
+                  status = "FAILED",
+                  errorMessage = AiProviderRegistry.sanitizeErrorForUi(opErr, secrets),
+                )
+              )
+            }
+            val videoUri =
+              root.optJSONObject("response")
+                ?.optJSONObject("generateVideoResponse")
+                ?.optJSONArray("generatedSamples")
+                ?.optJSONObject(0)
+                ?.optJSONObject("video")
+                ?.optString("uri")
+                ?.takeIf { it.isNotBlank() }
+            Result.success(
+              AiVideoJobResult(
+                operationName = normalizedOp,
+                status = if (done) "DONE" else "PROCESSING",
+                videoUri = videoUri,
+              )
+            )
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Result.failure(
+          IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed polling video operation", secrets))
+        )
+      }
+    }
 }
 
 internal class CohereChatAdapter(
@@ -1025,10 +1595,22 @@ internal class CohereChatAdapter(
       msgArr.put(JSONObject().put("role", "system").put("content", systemPrompt))
     }
     messages.forEach { turn ->
+      val combinedText =
+        buildString {
+          append(turn.text)
+          turn.attachments.forEach { att ->
+            if (isNotEmpty()) append("\n\n")
+            if (att.textContent.isNotBlank()) {
+              append("[Attached file: ").append(att.filename).append("]\n").append(att.textContent)
+            } else {
+              append("[Attached media: ").append(att.filename).append(" (").append(att.mimeType).append(")]")
+            }
+          }
+        }
       msgArr.put(
         JSONObject()
           .put("role", if (turn.isUser) "user" else "assistant")
-          .put("content", turn.text)
+          .put("content", combinedText)
       )
     }
     val payload =
@@ -1242,10 +1824,22 @@ internal class CustomRestAdapter(
       msgArr.put(JSONObject().put("role", "system").put("content", systemPrompt))
     }
     messages.forEach { turn ->
+      val combinedText =
+        buildString {
+          append(turn.text)
+          turn.attachments.forEach { att ->
+            if (isNotEmpty()) append("\n\n")
+            if (att.textContent.isNotBlank()) {
+              append("[Attached file: ").append(att.filename).append("]\n").append(att.textContent)
+            } else {
+              append("[Attached media: ").append(att.filename).append(" (").append(att.mimeType).append(")]")
+            }
+          }
+        }
       msgArr.put(
         JSONObject()
           .put("role", if (turn.isUser) "user" else "assistant")
-          .put("content", turn.text)
+          .put("content", combinedText)
       )
     }
     val combinedPrompt =

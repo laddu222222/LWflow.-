@@ -118,6 +118,8 @@ internal fun ChromeAutomationModeContent(
   ) -> Unit,
   onDeleteRelayConnector: (String) -> Unit,
   onCopied: () -> Unit,
+  onNavigateTargetUrl: (String) -> Unit = {},
+  onDispatchCloudBrowserPlan: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val isHomePage = activeTab.url == CHROME_HOME_URL
@@ -229,6 +231,67 @@ internal fun ChromeAutomationModeContent(
                     }
                   }
 
+                  OutlinedButton(
+                    onClick = onDispatchCloudBrowserPlan,
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("chrome_dispatch_cloud_plan_button"),
+                  ) {
+                    Icon(Icons.Default.Webhook, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Run Plan on Cloud Playwright Server")
+                  }
+
+                  fun executeLocalBrowserStep(step: BrowserTaskStep) {
+                    val wv = webViewRef
+                    when {
+                      step.id == "step_nav" || step.action.contains("Navigate", ignoreCase = true) -> {
+                        onNavigateTargetUrl(plan.targetUrl)
+                        wv?.loadUrl(plan.targetUrl)
+                        onMarkTaskStepDone(step.id)
+                      }
+                      step.id == "step_dom" || step.action.contains("Inspect", ignoreCase = true) || step.action.contains("Extract", ignoreCase = true) -> {
+                        if (wv != null && !isHomePage) {
+                          wv.evaluateJavascript(
+                            """
+                            (function(){
+                              return JSON.stringify({
+                                title: document.title || '',
+                                url: window.location.href || '',
+                                linksCount: document.querySelectorAll('a').length,
+                                headings: Array.from(document.querySelectorAll('h1,h2')).slice(0,5).map(function(h){return h.innerText;})
+                              });
+                            })();
+                            """.trimIndent()
+                          ) { raw ->
+                            extractedDomJson = raw ?: "{\"status\":\"evaluated\"}"
+                          }
+                        } else {
+                          extractedDomJson =
+                            JSONObject()
+                              .put("targetUrl", plan.targetUrl)
+                              .put("status", "step_executed_on_tab")
+                              .toString(2)
+                        }
+                        onMarkTaskStepDone(step.id)
+                      }
+                      step.id == "step_snap" || step.action.contains("Snapshot", ignoreCase = true) -> {
+                        if (wv != null && wv.width > 0 && wv.height > 0 && !isHomePage) {
+                          val bmp = Bitmap.createBitmap(wv.width.coerceAtMost(1080), wv.height.coerceAtMost(1440), Bitmap.Config.ARGB_8888)
+                          wv.draw(Canvas(bmp))
+                          capturedBitmap = bmp
+                        }
+                        onMarkTaskStepDone(step.id)
+                      }
+                      else -> {
+                        if (wv != null && !isHomePage) {
+                          wv.evaluateJavascript("document.title + ' @ ' + window.location.href") { raw ->
+                            extractedDomJson = raw
+                          }
+                        }
+                        onMarkTaskStepDone(step.id)
+                      }
+                    }
+                  }
+
                   plan.steps.forEach { step ->
                     val isDone = step.status == "completed"
                     Surface(
@@ -259,7 +322,7 @@ internal fun ChromeAutomationModeContent(
                               if (step.requiresConfirmation) {
                                 pendingGuardrailStep = step
                               } else {
-                                onMarkTaskStepDone(step.id)
+                                executeLocalBrowserStep(step)
                               }
                             },
                             enabled = !plan.isPaused,
@@ -546,6 +609,10 @@ internal fun ChromeAutomationModeContent(
       confirmButton = {
         Button(
           onClick = {
+            val wv = webViewRef
+            if (wv != null && !isHomePage) {
+              wv.evaluateJavascript("document.title") { }
+            }
             onMarkTaskStepDone(step.id)
             pendingGuardrailStep = null
           }

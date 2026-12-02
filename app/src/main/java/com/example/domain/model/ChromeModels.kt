@@ -131,3 +131,58 @@ data class BrowserTabState(
   val failingUrl: String? = null,
   val savedState: Bundle? = null,
 )
+
+data class ChromeDownloadItem(
+  val id: String = UUID.randomUUID().toString(),
+  val downloadManagerId: Long = -1L,
+  val fileName: String,
+  val url: String,
+  val mimeType: String = "application/octet-stream",
+  val contentLengthBytes: Long = -1L,
+  val status: String = "Queued",
+  val createdAtEpochMs: Long = System.currentTimeMillis(),
+) {
+  fun toJson(): JSONObject =
+    JSONObject()
+      .put("id", id)
+      .put("downloadManagerId", downloadManagerId)
+      .put("fileName", fileName)
+      .put("url", url)
+      .put("mimeType", mimeType)
+      .put("contentLengthBytes", contentLengthBytes)
+      .put("status", status)
+      .put("createdAtEpochMs", createdAtEpochMs)
+
+  companion object {
+    fun parseList(raw: String): List<ChromeDownloadItem> {
+      if (raw.isBlank() || raw == "[]") return emptyList()
+      return runCatching {
+        val arr = JSONArray(raw)
+        buildList {
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val url = obj.optString("url").trim()
+            val fileName = obj.optString("fileName").trim()
+            if (url.isNotBlank() && fileName.isNotBlank()) {
+              add(
+                ChromeDownloadItem(
+                  id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                  downloadManagerId = obj.optLong("downloadManagerId", -1L),
+                  fileName = fileName,
+                  url = url,
+                  mimeType = obj.optString("mimeType", "application/octet-stream"),
+                  contentLengthBytes = obj.optLong("contentLengthBytes", -1L),
+                  status = obj.optString("status", "Completed"),
+                  createdAtEpochMs = obj.optLong("createdAtEpochMs", 0L),
+                ),
+              )
+            }
+          }
+        }
+      }.getOrDefault(emptyList())
+    }
+
+    fun serializeList(list: List<ChromeDownloadItem>): String =
+      JSONArray(list.map { it.toJson() }).toString()
+  }
+}

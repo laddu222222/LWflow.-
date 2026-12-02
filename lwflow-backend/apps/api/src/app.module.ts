@@ -32,6 +32,8 @@ import {
   WebhooksController,
 } from './modules/operations/operations.controller';
 import { OperationsService } from './modules/operations/operations.service';
+import { TerminalController } from './modules/terminal/terminal.controller';
+import { TerminalService } from './modules/terminal/terminal.service';
 
 @Module({
   controllers: [
@@ -58,6 +60,7 @@ import { OperationsService } from './modules/operations/operations.service';
     BrowserController,
     McpController,
     FilesAnalyticsSettingsController,
+    TerminalController,
   ],
   providers: [
     PrismaPersistenceService,
@@ -72,6 +75,7 @@ import { OperationsService } from './modules/operations/operations.service';
     AiService,
     ExecutionsService,
     OperationsService,
+    TerminalService,
     { provide: APP_GUARD, useClass: RateLimitGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_INTERCEPTOR, useClass: EnvelopeInterceptor },

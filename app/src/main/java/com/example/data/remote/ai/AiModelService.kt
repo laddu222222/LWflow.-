@@ -447,6 +447,70 @@ class AiModelService(
     )
   }
 
+  suspend fun generateImageWithConfiguredModel(
+    models: List<AiModelConfig>,
+    preferredIdOrName: String? = null,
+    prompt: String,
+    aspectRatio: String = "1:1",
+    size: String = "1024x1024",
+    modelOverride: String? = null,
+  ): Result<AiGeneratedImageResult> {
+    val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
+    val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
+    if (resolved.requiresApiKey && apiKey.isEmpty()) {
+      return Result.failure(
+        NoConnectedAiModelException("API Key for '${resolved.modelName}' is missing. Reconnect it in AI Models.")
+      )
+    }
+    return adapterRouter.generateImage(
+      config = resolved,
+      apiKey = apiKey,
+      prompt = prompt,
+      aspectRatio = aspectRatio,
+      size = size,
+      modelOverride = modelOverride,
+    )
+  }
+
+  suspend fun startVideoWithConfiguredModel(
+    models: List<AiModelConfig>,
+    preferredIdOrName: String? = null,
+    prompt: String,
+    aspectRatio: String = "16:9",
+    durationSeconds: Int = 5,
+    modelOverride: String? = null,
+  ): Result<AiVideoJobResult> {
+    val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
+    val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
+    if (resolved.requiresApiKey && apiKey.isEmpty()) {
+      return Result.failure(
+        NoConnectedAiModelException("API Key for '${resolved.modelName}' is missing. Reconnect it in AI Models.")
+      )
+    }
+    return adapterRouter.startVideoGeneration(
+      config = resolved,
+      apiKey = apiKey,
+      prompt = prompt,
+      aspectRatio = aspectRatio,
+      durationSeconds = durationSeconds,
+      modelOverride = modelOverride,
+    )
+  }
+
+  suspend fun pollVideoWithConfiguredModel(
+    models: List<AiModelConfig>,
+    preferredIdOrName: String? = null,
+    operationName: String,
+  ): Result<AiVideoJobResult> {
+    val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
+    val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
+    return adapterRouter.pollVideoGeneration(
+      config = resolved,
+      apiKey = apiKey,
+      operationName = operationName,
+    )
+  }
+
   private fun normalizeDefaultSelection(list: List<AiModelConfig>): List<AiModelConfig> {
     val usableIds = list.filter { it.isUsableForInference }.map { it.id }
     if (usableIds.isEmpty()) {

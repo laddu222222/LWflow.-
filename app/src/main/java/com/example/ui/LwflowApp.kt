@@ -86,6 +86,7 @@ import com.example.ui.screens.AiAgentsScreen
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AiExecutionAssistantScreen
 import com.example.ui.screens.AiFieldAssistantScreen
+import com.example.ui.screens.AiMediaStudioScreen
 import com.example.ui.screens.AiModelsScreen
 import com.example.ui.screens.AiPreferencesScreen
 import com.example.ui.screens.AiUsageAnalyticsScreen
@@ -104,6 +105,7 @@ import com.example.ui.screens.McpHubScreen
 import com.example.ui.screens.PromptEnhancerScreen
 import com.example.ui.screens.SupportAndInfoScreen
 import com.example.ui.screens.TeamAndGovernanceScreen
+import com.example.ui.screens.TerminalScreen
 import com.example.ui.screens.ThemeStudioScreen
 import com.example.ui.screens.WorkflowEditorScreen
 import com.example.ui.screens.WorkflowsScreen
@@ -128,6 +130,7 @@ object LwflowRoutes {
   const val AI_USAGE = "ai_usage"
   const val AI_PREFERENCES = "ai_preferences"
   const val AI_AGENTS = "ai_agents"
+  const val AI_MEDIA_STUDIO = "ai_media_studio"
 
   const val APPROVALS = "approvals"
   const val EXECUTIONS = "executions"
@@ -138,6 +141,7 @@ object LwflowRoutes {
   const val CREDENTIALS = "credentials"
   const val TEAM_GOVERNANCE = "team_governance"
   const val DEVELOPER_TOOLS = "developer_tools"
+  const val TERMINAL = "terminal"
   const val THEME_STUDIO = "theme_studio"
   const val SUPPORT_INFO = "support_info"
   const val EXECUTION_DETAIL = "execution/{executionId}"
@@ -343,6 +347,14 @@ private fun LwflowMainShell(
   val envVariables by viewModel.envVariables.collectAsStateWithLifecycle()
   val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
   val failureAlertsEnabled by viewModel.failureAlertsEnabled.collectAsStateWithLifecycle()
+  val backendBaseUrl by viewModel.backendBaseUrl.collectAsStateWithLifecycle()
+  val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
+  val backendAuthEmail by viewModel.backendAuthEmail.collectAsStateWithLifecycle()
+  val isBackendAuthenticating by viewModel.isBackendAuthenticating.collectAsStateWithLifecycle()
+  val terminalState by viewModel.terminalState.collectAsStateWithLifecycle()
+  val aiMediaState by viewModel.aiMediaState.collectAsStateWithLifecycle()
+  val isEditingWorkflowWithAi by viewModel.isEditingWorkflowWithAi.collectAsStateWithLifecycle()
+  val chromeDownloads by viewModel.chromeDownloads.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
   var openTemplatesRequested by remember { mutableStateOf(false) }
   var pendingCreatorDraftPrompt by remember { mutableStateOf("") }
@@ -550,6 +562,13 @@ private fun LwflowMainShell(
                     onClearChat = viewModel::clearAiChat,
                     onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                    onSendMessageWithAttachments = { text, model, attachments ->
+                      viewModel.sendAiChatMessage(text, model, attachments)
+                    },
+                    onOpenMediaStudio = { navController.navigate(LwflowRoutes.AI_MEDIA_STUDIO) { launchSingleTop = true } },
+                    onOpenWorkflowCreator = { navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true } },
+                    onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
+                    onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
                     models = aiModels,
                     onSelectModel = viewModel::selectAiModel,
                     onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
@@ -611,6 +630,10 @@ private fun LwflowMainShell(
                     onSaveRelayConnector = viewModel::saveCustomIntegration,
                     onDeleteRelayConnector = viewModel::deleteCustomIntegration,
                     onCopied = { viewModel.showMessage("Copied Chrome relay payload") },
+                    downloads = chromeDownloads,
+                    onRecordDownload = viewModel::recordChromeDownload,
+                    onRemoveDownload = viewModel::removeChromeDownload,
+                    onDispatchCloudBrowserPlan = viewModel::dispatchBrowserPlanToCloud,
                   )
                 }
 
@@ -652,6 +675,13 @@ private fun LwflowMainShell(
                     onClearChat = viewModel::clearAiChat,
                     onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                    onSendMessageWithAttachments = { text, model, attachments ->
+                      viewModel.sendAiChatMessage(text, model, attachments)
+                    },
+                    onOpenMediaStudio = { navController.navigate(LwflowRoutes.AI_MEDIA_STUDIO) { launchSingleTop = true } },
+                    onOpenWorkflowCreator = { navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true } },
+                    onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
+                    onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
                     models = aiModels,
                     onSelectModel = viewModel::selectAiModel,
                     onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
@@ -795,6 +825,15 @@ private fun LwflowMainShell(
                       viewModel.showMessage("Workspace appearance & defaults restored")
                     },
                     onDeleteCloudData = viewModel::deleteAllWorkspaceData,
+                    savedBackendUrl = backendBaseUrl,
+                    backendHealth = backendHealth,
+                    backendAuthEmail = backendAuthEmail,
+                    isBackendAuthenticating = isBackendAuthenticating,
+                    onTestBackendHealth = viewModel::saveAndTestBackendHealth,
+                    onAuthenticateBackend = { url, email, password, isRegister ->
+                      viewModel.authenticateBackend(url, email, password, isRegister)
+                    },
+                    onDisconnectBackend = viewModel::disconnectBackendSession,
                     onBack = { navController.popBackStack() },
                   )
                 }
@@ -841,6 +880,10 @@ private fun LwflowMainShell(
                     testingNodeId = testingSingleNodeId,
                     onTestSingleNode = viewModel::testSingleEditorNode,
                     onSuggestNodeField = viewModel::suggestNodeFieldWithAi,
+                    isEditingWithAi = isEditingWorkflowWithAi,
+                    onAiEditWorkflow = { instruction, onDone ->
+                      viewModel.editCurrentWorkflowWithAi(instruction = instruction, onDone = onDone)
+                    },
                   )
                 }
 
@@ -899,6 +942,52 @@ private fun LwflowMainShell(
                     onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
                     onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
                     onCopied = { viewModel.showMessage("Copied cURL command") },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(LwflowRoutes.TERMINAL) {
+                  TerminalScreen(
+                    state = terminalState,
+                    onLoadInfo = viewModel::loadTerminalInfo,
+                    onRunCommand = viewModel::runTerminalCommand,
+                    onRefreshFiles = viewModel::refreshTerminalFiles,
+                    onReadFile = viewModel::readTerminalFile,
+                    onSaveFile = viewModel::saveTerminalFile,
+                    onDeleteFile = viewModel::deleteTerminalFile,
+                    onRunGit = { action, message, branch ->
+                      viewModel.runTerminalGit(action, message, branch)
+                    },
+                    onRequestAiAssist = viewModel::requestTerminalAiAssist,
+                    onOpenServerSettings = { navController.navigate(LwflowRoutes.WORKSPACE) { launchSingleTop = true } },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(LwflowRoutes.AI_MEDIA_STUDIO) {
+                  AiMediaStudioScreen(
+                    mediaState = aiMediaState,
+                    configuredModels = aiModels,
+                    selectedModelName = aiPreferences.defaultModelId,
+                    onGenerateImage = { prompt, aspectRatio, size ->
+                      viewModel.generateAiImage(
+                        prompt = prompt,
+                        preferredModelIdOrName = aiPreferences.defaultModelId,
+                        aspectRatio = aspectRatio,
+                        size = size,
+                      )
+                    },
+                    onGenerateVideo = { prompt, aspectRatio, durationSeconds ->
+                      viewModel.generateAiVideo(
+                        prompt = prompt,
+                        preferredModelIdOrName = aiPreferences.defaultModelId,
+                        aspectRatio = aspectRatio,
+                        durationSeconds = durationSeconds,
+                      )
+                    },
+                    onPollVideoStatus = { viewModel.pollAiVideoStatus(aiPreferences.defaultModelId) },
+                    onClearError = viewModel::clearAiMediaError,
+                    onOpenAiModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onBack = { navController.popBackStack() },
                   )
                 }

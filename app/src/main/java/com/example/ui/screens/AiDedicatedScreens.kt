@@ -2,10 +2,13 @@ package com.example.ui.screens
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +54,8 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
@@ -81,6 +86,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,10 +99,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.remote.ai.AiAttachmentPayload
 import com.example.domain.engine.AiConversationMessage
 import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.engine.AiWorkflowGenerator
 import com.example.domain.engine.EnhancedPromptResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiPreferencesState
 import com.example.domain.model.AiUsageStats
@@ -128,6 +138,11 @@ fun AiChatScreen(
   onClearChat: () -> Unit,
   onOpenModels: () -> Unit = {},
   onOpenWorkflows: () -> Unit = {},
+  onSendMessageWithAttachments: ((String, String, List<AiAttachmentPayload>) -> Unit)? = null,
+  onOpenMediaStudio: (() -> Unit)? = null,
+  onOpenWorkflowCreator: (() -> Unit)? = null,
+  onOpenPromptEnhancer: (() -> Unit)? = null,
+  onOpenAiAgents: (() -> Unit)? = null,
   models: List<AiModelConfig> = emptyList(),
   onSelectModel: ((String) -> Unit)? = null,
   onRetryMessage: ((AiConversationMessage) -> Unit)? = null,
@@ -139,10 +154,12 @@ fun AiChatScreen(
     BackHandler(onBack = onBack)
   }
   val context = LocalContext.current
+  val coroutineScope = rememberCoroutineScope()
   var input by remember { mutableStateOf("") }
   var showAttachMenu by remember { mutableStateOf(false) }
   var showModelMenu by remember { mutableStateOf(false) }
-  var attachedNames by remember { mutableStateOf<List<String>>(emptyList()) }
+  var showToolsMenu by remember { mutableStateOf(false) }
+  var attachedPayloads by remember { mutableStateOf<List<AiAttachmentPayload>>(emptyList()) }
   var composerNotice by remember { mutableStateOf<String?>(null) }
   val listState = rememberLazyListState()
 
@@ -152,26 +169,91 @@ fun AiChatScreen(
       (listOf(defaultModelId.trim()) + configured).distinct()
     }
 
-  val docPickerLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-      if (uri != null) {
-        var name = "attachment"
-        var sizeBytes = 0L
-        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-          val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-          val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-          if (cursor.moveToFirst()) {
-            if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
-            if (sizeIdx >= 0) sizeBytes = cursor.getLong(sizeIdx)
+  fun loadAttachmentFromUri(uri: Uri, fallbackMime: String) {
+    coroutineScope.launch {
+      val result =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            var name = "attachment"
+            var sizeBytes = 0L
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+              val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+              val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+              if (cursor.moveToFirst()) {
+                if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
+                if (sizeIdx >= 0) sizeBytes = cursor.getLong(sizeIdx)
+              }
+            }
+            val detectedMime = context.contentResolver.getType(uri)?.takeIf { it.isNotBlank() } ?: fallbackMime
+            if (sizeBytes > 4 * 1024 * 1024) {
+              error("File exceeds 4 MB inline limit.")
+            }
+            val rawBytes =
+              context.contentResolver.openInputStream(uri)?.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                  val read = stream.read(buf)
+                  if (read <= 0) break
+                  total += read
+                  if (total > 4 * 1024 * 1024) {
+                    error("File exceeds 4 MB inline limit.")
+                  }
+                  out.write(buf, 0, read)
+                }
+                out.toByteArray()
+              } ?: error("Unable to read selected file.")
+
+            val isTextLike =
+              detectedMime.startsWith("text/", ignoreCase = true) ||
+                detectedMime.contains("json", ignoreCase = true) ||
+                detectedMime.contains("xml", ignoreCase = true) ||
+                name.endsWith(".md", ignoreCase = true) ||
+                name.endsWith(".csv", ignoreCase = true) ||
+                name.endsWith(".txt", ignoreCase = true) ||
+                name.endsWith(".json", ignoreCase = true)
+
+            if (isTextLike) {
+              AiAttachmentPayload(
+                filename = name,
+                mimeType = detectedMime,
+                textContent = rawBytes.toString(Charsets.UTF_8).take(24_000),
+              )
+            } else {
+              AiAttachmentPayload(
+                filename = name,
+                mimeType = detectedMime,
+                dataBase64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP),
+              )
+            }
           }
         }
-        if (sizeBytes > 5 * 1024 * 1024) {
-          composerNotice = "File exceeds 5 MB limit."
-        } else {
-          attachedNames = (attachedNames + name).distinct()
+      result.fold(
+        onSuccess = { payload ->
+          attachedPayloads = (attachedPayloads.filterNot { it.filename == payload.filename } + payload).take(4)
           composerNotice = null
-        }
-      }
+        },
+        onFailure = { err ->
+          composerNotice = err.localizedMessage ?: "Failed to attach file."
+        },
+      )
+    }
+  }
+
+  val imagePickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+      if (uri != null) loadAttachmentFromUri(uri, "image/jpeg")
+    }
+
+  val videoPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+      if (uri != null) loadAttachmentFromUri(uri, "video/mp4")
+    }
+
+  val docPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) loadAttachmentFromUri(uri, "application/octet-stream")
     }
 
   val voiceLauncher =
@@ -208,6 +290,51 @@ fun AiChatScreen(
           }
         },
         actions = {
+          if (onOpenMediaStudio != null || onOpenWorkflowCreator != null || onOpenPromptEnhancer != null || onOpenAiAgents != null) {
+            Box {
+              IconButton(
+                onClick = { showToolsMenu = true },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_tools_menu_button"),
+              ) {
+                Icon(Icons.Default.MoreVert, contentDescription = "AI Tools")
+              }
+              DropdownMenu(expanded = showToolsMenu, onDismissRequest = { showToolsMenu = false }) {
+                onOpenWorkflowCreator?.let { openCreator ->
+                  DropdownMenuItem(
+                    text = { Text("AI Workflow Creator") },
+                    leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null) },
+                    onClick = { showToolsMenu = false; openCreator() },
+                  )
+                }
+                onOpenMediaStudio?.let { openMedia ->
+                  DropdownMenuItem(
+                    text = { Text("AI Media Studio (Image & Video)") },
+                    leadingIcon = { Icon(Icons.Default.Movie, contentDescription = null) },
+                    onClick = { showToolsMenu = false; openMedia() },
+                  )
+                }
+                onOpenPromptEnhancer?.let { openEnhancer ->
+                  DropdownMenuItem(
+                    text = { Text("Prompt Enhancer") },
+                    leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
+                    onClick = { showToolsMenu = false; openEnhancer() },
+                  )
+                }
+                onOpenAiAgents?.let { openAgents ->
+                  DropdownMenuItem(
+                    text = { Text("AI Agents") },
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                    onClick = { showToolsMenu = false; openAgents() },
+                  )
+                }
+                DropdownMenuItem(
+                  text = { Text("AI Models & Providers") },
+                  leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
+                  onClick = { showToolsMenu = false; onOpenModels() },
+                )
+              }
+            }
+          }
           IconButton(onClick = onClearChat, modifier = Modifier.testTag("ai_chat_clear_button")) {
             Icon(Icons.Default.DeleteSweep, contentDescription = "Clear AI Chat")
           }
@@ -324,6 +451,15 @@ fun AiChatScreen(
                     }
                   }
                 } else {
+                  if (msg.attachments.isNotEmpty()) {
+                    Text(
+                      text = "Attached: ${msg.attachments.joinToString(", ")}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color =
+                        if (msg.isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                        else NeonCyan,
+                    )
+                  }
                   Text(
                     text = msg.text,
                     style = MaterialTheme.typography.bodyMedium,
@@ -429,20 +565,20 @@ fun AiChatScreen(
               modifier = Modifier.padding(horizontal = 4.dp),
             )
           }
-          if (attachedNames.isNotEmpty()) {
+          if (attachedPayloads.isNotEmpty()) {
             LazyRow(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               contentPadding = PaddingValues(horizontal = 4.dp),
             ) {
-              items(attachedNames, key = { it }) { fileName ->
+              items(attachedPayloads, key = { it.filename }) { attachment ->
                 InputChip(
                   selected = true,
-                  onClick = { attachedNames = attachedNames - fileName },
-                  label = { Text(fileName, maxLines = 1) },
+                  onClick = { attachedPayloads = attachedPayloads.filterNot { it.filename == attachment.filename } },
+                  label = { Text(attachment.filename, maxLines = 1) },
                   trailingIcon = {
                     Icon(
                       Icons.Default.Close,
-                      contentDescription = "Remove $fileName",
+                      contentDescription = "Remove ${attachment.filename}",
                       modifier = Modifier.size(14.dp),
                     )
                   },
@@ -482,14 +618,21 @@ fun AiChatScreen(
                 }
                 DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
                   DropdownMenuItem(
-                    text = { Text("Image") },
+                    text = { Text("Image (Photo Picker)") },
                     onClick = {
                       showAttachMenu = false
-                      docPickerLauncher.launch(arrayOf("image/*"))
+                      imagePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
                   )
                   DropdownMenuItem(
-                    text = { Text("Document / JSON / Text") },
+                    text = { Text("Video clip (<= 4 MB)") },
+                    onClick = {
+                      showAttachMenu = false
+                      videoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Document / PDF / JSON / Text") },
                     onClick = {
                       showAttachMenu = false
                       docPickerLauncher.launch(arrayOf("application/json", "text/*", "application/pdf"))
@@ -594,17 +737,22 @@ fun AiChatScreen(
             Button(
               onClick = {
                 val text = input.trim()
-                if (text.isNotEmpty()) {
-                  val withAttachments =
-                    if (attachedNames.isEmpty()) text
-                    else "$text\n[Attached: ${attachedNames.joinToString(", ")}]"
+                val payloads = attachedPayloads
+                if (text.isNotEmpty() || payloads.isNotEmpty()) {
                   input = ""
-                  attachedNames = emptyList()
+                  attachedPayloads = emptyList()
                   composerNotice = null
-                  onSendMessage(withAttachments, defaultModelId)
+                  if (onSendMessageWithAttachments != null) {
+                    onSendMessageWithAttachments(text, defaultModelId, payloads)
+                  } else {
+                    val fallbackText =
+                      if (payloads.isEmpty()) text
+                      else "${text.ifBlank { "Analyze attached files" }}\n[Attached: ${payloads.joinToString(", ") { it.filename }}]"
+                    onSendMessage(fallbackText, defaultModelId)
+                  }
                 }
               },
-              enabled = input.isNotBlank() && !isSending,
+              enabled = (input.isNotBlank() || attachedPayloads.isNotEmpty()) && !isSending,
               contentPadding = PaddingValues(horizontal = 14.dp),
               modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_send_button"),
             ) {

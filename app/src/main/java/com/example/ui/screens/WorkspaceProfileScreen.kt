@@ -73,6 +73,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.auth.domain.model.AuthUiState
+import com.example.data.remote.BackendHealthSnapshot
 import com.example.domain.model.ThemePreference
 import com.example.domain.model.UiState
 import com.example.ui.components.ErrorStateCard
@@ -107,6 +108,13 @@ fun WorkspaceProfileScreen(
   onOpenApprovals: () -> Unit = {},
   onResetSession: () -> Unit,
   onDeleteCloudData: (onComplete: (Boolean) -> Unit) -> Unit,
+  savedBackendUrl: String = "",
+  backendHealth: BackendHealthSnapshot? = null,
+  backendAuthEmail: String = "",
+  isBackendAuthenticating: Boolean = false,
+  onTestBackendHealth: (String) -> Unit = {},
+  onAuthenticateBackend: (url: String, email: String, password: String, isRegister: Boolean) -> Unit = { _, _, _, _ -> },
+  onDisconnectBackend: () -> Unit = {},
   onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
@@ -120,7 +128,10 @@ fun WorkspaceProfileScreen(
   var emailInput by remember { mutableStateOf("") }
   var passwordInput by remember { mutableStateOf("") }
   var createAccountMode by remember { mutableStateOf(false) }
-  var backendUrlInput by remember { mutableStateOf("") }
+  var backendUrlInput by remember(savedBackendUrl) { mutableStateOf(savedBackendUrl) }
+  var serverEmailInput by remember { mutableStateOf(backendAuthEmail) }
+  var serverPasswordInput by remember { mutableStateOf("") }
+  var serverRegisterMode by remember { mutableStateOf(false) }
 
   val signedInSession =
     (authState as? AuthUiState.Authenticated)?.session?.takeIf { !it.isLocalSandbox }
@@ -372,6 +383,136 @@ fun WorkspaceProfileScreen(
                             Text(if (createAccountMode) "Create Account" else "Sign In")
                           }
                         }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // LWflow Server, NestJS Backend & Linux Sandbox Card
+            item {
+              LwflowGlassCard(
+                modifier = Modifier.fillMaxWidth().testTag("backend_server_connection_card"),
+                highlightBorder = backendAuthEmail.isNotBlank(),
+              ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "LWflow Server & Sandbox",
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.Bold,
+                    )
+                    StatusPill(
+                      label =
+                        when {
+                          backendHealth?.reachable == true && backendAuthEmail.isNotBlank() -> "Connected"
+                          backendHealth?.reachable == true -> "Healthy"
+                          backendAuthEmail.isNotBlank() -> "Token Saved"
+                          else -> "Offline"
+                        },
+                      tone = if (backendHealth?.reachable == true || backendAuthEmail.isNotBlank()) PillTone.SUCCESS else PillTone.NEUTRAL,
+                    )
+                  }
+                  Text(
+                    "Connect your NestJS backend (PostgreSQL/Prisma, Redis/BullMQ, Linux Terminal Sandbox & Cloud Playwright).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  OutlinedTextField(
+                    value = backendUrlInput,
+                    onValueChange = { backendUrlInput = it },
+                    label = { Text("Server URL (HTTPS or http://10.0.2.2:4000)") },
+                    placeholder = { Text("http://10.0.2.2:4000") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("server_url_input"),
+                  )
+                  if (backendHealth != null) {
+                    Text(
+                      text =
+                        if (backendHealth.reachable) {
+                          "Status: ${backendHealth.status} • DB: ${backendHealth.storageDetail} • Redis: ${backendHealth.redisDetail} • Worker: ${backendHealth.temporalDetail}"
+                        } else {
+                          backendHealth.errorMessage ?: "Server unreachable"
+                        },
+                      style = MaterialTheme.typography.labelSmall,
+                      color =
+                        if (backendHealth.reachable) MaterialTheme.colorScheme.secondary
+                        else MaterialTheme.colorScheme.error,
+                    )
+                  }
+                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                      onClick = { onTestBackendHealth(backendUrlInput) },
+                      modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("server_test_health_btn"),
+                    ) {
+                      Text("Test Health")
+                    }
+                    OutlinedButton(
+                      onClick = { onSyncCloudNow(backendUrlInput, data.activeWorkspace.workspaceId) },
+                      modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("server_sync_btn"),
+                    ) {
+                      Text("Sync Now")
+                    }
+                  }
+                  if (backendAuthEmail.isNotBlank()) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text("Authenticated: $backendAuthEmail", style = MaterialTheme.typography.bodySmall)
+                      TextButton(
+                        onClick = onDisconnectBackend,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("server_disconnect_btn"),
+                      ) {
+                        Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                      }
+                    }
+                  } else {
+                    OutlinedTextField(
+                      value = serverEmailInput,
+                      onValueChange = { serverEmailInput = it },
+                      label = { Text("Backend Account Email") },
+                      singleLine = true,
+                      modifier = Modifier.fillMaxWidth().testTag("server_email_input"),
+                    )
+                    OutlinedTextField(
+                      value = serverPasswordInput,
+                      onValueChange = { serverPasswordInput = it },
+                      label = { Text("Backend Password (8+ chars)") },
+                      singleLine = true,
+                      visualTransformation = PasswordVisualTransformation(),
+                      modifier = Modifier.fillMaxWidth().testTag("server_password_input"),
+                    )
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      FilterChip(
+                        selected = serverRegisterMode,
+                        onClick = { serverRegisterMode = !serverRegisterMode },
+                        label = { Text(if (serverRegisterMode) "Register New" else "Existing User") },
+                      )
+                      Button(
+                        onClick = {
+                          onAuthenticateBackend(backendUrlInput, serverEmailInput, serverPasswordInput, serverRegisterMode)
+                        },
+                        enabled = !isBackendAuthenticating && backendUrlInput.isNotBlank() && serverEmailInput.contains("@") && serverPasswordInput.length >= 8,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("server_auth_submit_btn"),
+                      ) {
+                        Text(
+                          when {
+                            isBackendAuthenticating -> "Connecting..."
+                            serverRegisterMode -> "Register & Connect"
+                            else -> "Sign In Server"
+                          }
+                        )
                       }
                     }
                   }

@@ -10,10 +10,15 @@ import com.example.data.local.RecentSearchEntity
 import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.AutomationRepository
 import android.os.Bundle
+import com.example.data.remote.BackendHealthSnapshot
 import com.example.data.remote.ChromeDiscoverFeedService
+import com.example.data.remote.LwflowBackendClient
 import com.example.data.remote.McpDiscoveryResult
+import com.example.data.remote.ai.AiAttachmentPayload
 import com.example.data.remote.ai.AiConnectionTestResult
+import com.example.data.remote.ai.AiGeneratedImageResult
 import com.example.data.remote.ai.AiModelService
+import com.example.data.remote.ai.AiVideoJobResult
 import com.example.data.remote.ai.KeystoreAiSecretStore
 import com.example.data.remote.ai.SaveModelOutcome
 import com.example.data.security.AndroidKeystoreVault
@@ -39,6 +44,7 @@ import com.example.domain.model.BrowserTaskStep
 import com.example.domain.model.CHROME_HOME_URL
 import com.example.domain.model.ChromeBookmarkItem
 import com.example.domain.model.ChromeDiscoverArticle
+import com.example.domain.model.ChromeDownloadItem
 import com.example.domain.model.ChromeHistoryItem
 import com.example.domain.model.ChromeShortcutItem
 import com.example.domain.model.ConnectedAccount
@@ -129,6 +135,50 @@ data class AiTestUiState(
   val agentId: String? = null,
   val outputText: String? = null,
   val errorText: String? = null,
+)
+
+data class TerminalFileEntry(
+  val name: String,
+  val path: String,
+  val isDirectory: Boolean,
+  val sizeBytes: Long,
+)
+
+data class TerminalLogLine(
+  val id: String = UUID.randomUUID().toString(),
+  val command: String,
+  val cwd: String,
+  val exitCode: Int,
+  val stdout: String,
+  val stderr: String,
+  val durationMs: Long,
+)
+
+data class TerminalSandboxState(
+  val isConnected: Boolean = false,
+  val isBusy: Boolean = false,
+  val cwd: String = "",
+  val gitBranch: String = "",
+  val allowedBinaries: List<String> = emptyList(),
+  val files: List<TerminalFileEntry> = emptyList(),
+  val openedFilePath: String = "",
+  val openedFileContent: String = "",
+  val history: List<TerminalLogLine> = emptyList(),
+  val gitOutput: String = "",
+  val aiSuggestedCommand: String = "",
+  val aiExplanation: String = "",
+  val aiModelUsed: String = "",
+  val errorMessage: String? = null,
+)
+
+data class AiMediaStudioState(
+  val isGeneratingImage: Boolean = false,
+  val isGeneratingVideo: Boolean = false,
+  val isPollingVideo: Boolean = false,
+  val generatedImage: AiGeneratedImageResult? = null,
+  val videoJob: AiVideoJobResult? = null,
+  val backendJobId: String? = null,
+  val errorMessage: String? = null,
 )
 
 private data class WorkspaceCoreStreams(
@@ -223,6 +273,7 @@ class LwflowViewModel(
 
   private val vault by lazy { AndroidKeystoreVault(appContext) }
   private val aiModelService by lazy { AiModelService(KeystoreAiSecretStore(vault)) }
+  private val backendClient by lazy { LwflowBackendClient() }
 
   private val _pendingApprovals = MutableStateFlow<List<PendingApprovalRequest>>(emptyList())
   val pendingApprovals: StateFlow<List<PendingApprovalRequest>> = _pendingApprovals.asStateFlow()
@@ -232,6 +283,24 @@ class LwflowViewModel(
 
   private val _isSendingAiChat = MutableStateFlow(false)
   val isSendingAiChat: StateFlow<Boolean> = _isSendingAiChat.asStateFlow()
+
+  private val _isEditingWorkflowWithAi = MutableStateFlow(false)
+  val isEditingWorkflowWithAi: StateFlow<Boolean> = _isEditingWorkflowWithAi.asStateFlow()
+
+  private val _backendHealth = MutableStateFlow<BackendHealthSnapshot?>(null)
+  val backendHealth: StateFlow<BackendHealthSnapshot?> = _backendHealth.asStateFlow()
+
+  private val _backendAuthEmail = MutableStateFlow(vault.readSecret("lwflow_backend_email")?.trim().orEmpty())
+  val backendAuthEmail: StateFlow<String> = _backendAuthEmail.asStateFlow()
+
+  private val _isBackendAuthenticating = MutableStateFlow(false)
+  val isBackendAuthenticating: StateFlow<Boolean> = _isBackendAuthenticating.asStateFlow()
+
+  private val _terminalState = MutableStateFlow(TerminalSandboxState())
+  val terminalState: StateFlow<TerminalSandboxState> = _terminalState.asStateFlow()
+
+  private val _aiMediaState = MutableStateFlow(AiMediaStudioState())
+  val aiMediaState: StateFlow<AiMediaStudioState> = _aiMediaState.asStateFlow()
 
   private var activeAiChatJob: Job? = null
 
@@ -315,9 +384,22 @@ class LwflowViewModel(
       .map { ChromeShortcutItem.parseList(it) }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ChromeShortcutItem.defaults())
 
+  val chromeDownloads: StateFlow<List<ChromeDownloadItem>> =
+    preferences.chromeDownloadsRaw
+      .map { ChromeDownloadItem.parseList(it) }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
   val chromeDiscoverTopics: StateFlow<Set<String>> =
     preferences.chromeDiscoverTopics
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DEFAULT_DISCOVER_TOPICS)
+
+  val backendBaseUrl: StateFlow<String> =
+    preferences.backendBaseUrl
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
+
+  val backendWorkspaceId: StateFlow<String> =
+    preferences.backendWorkspaceId
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "ws_default")
 
   val recentSearches: StateFlow<List<String>> =
     localDao.observeRecentSearches()
@@ -1812,8 +1894,23 @@ class LwflowViewModel(
       return
     }
     viewModelScope.launch {
-      val existingNodes = wf.parsedNodes().toMutableList()
+      var existingNodes = wf.parsedNodes().toMutableList()
       val existingEdges = wf.parsedConnections().toMutableList()
+      val targetId = diagnosis.targetNodeId
+      if (!targetId.isNullOrBlank()) {
+        existingNodes =
+          existingNodes.map { node ->
+            if (node.id == targetId) {
+              node.copy(
+                endpointOrExpression = diagnosis.suggestedEndpoint?.takeIf { it.isNotBlank() } ?: node.endpointOrExpression,
+                payloadTemplate = diagnosis.suggestedPayloadTemplate?.takeIf { it.isNotBlank() } ?: node.payloadTemplate,
+                configSummary = diagnosis.suggestedConfigSummary?.takeIf { it.isNotBlank() } ?: node.configSummary,
+              )
+            } else {
+              node
+            }
+          }.toMutableList()
+      }
       val hasErrorHandler = existingNodes.any { it.type == WorkflowNodeType.ERROR_HANDLER }
       if (!hasErrorHandler && existingNodes.isNotEmpty()) {
         val handlerId = "node_err_${UUID.randomUUID().toString().replace("-", "").take(6)}"
@@ -1850,8 +1947,131 @@ class LwflowViewModel(
         )
       _aiErrorDiagnosis.value = null
       _snackbarMessage.value =
-        if (saveRes.isSuccess) "Saved updated draft v${wf.version + 1} with Error Handler guard"
+        if (saveRes.isSuccess) "Saved patched draft v${wf.version + 1} with Error Handler guard"
         else saveRes.exceptionOrNull()?.localizedMessage ?: "Failed applying fix draft"
+    }
+  }
+
+  fun editCurrentWorkflowWithAi(
+    instruction: String,
+    modelChoice: String = aiPreferences.value.defaultModelId,
+    onDone: (Boolean, String) -> Unit = { _, _ -> },
+  ) {
+    val clean = instruction.trim()
+    if (clean.isEmpty() || _isEditingWorkflowWithAi.value) return
+    val stateSnapshot = _editorState.value
+    _isEditingWorkflowWithAi.value = true
+    viewModelScope.launch {
+      val started = System.currentTimeMillis()
+      try {
+        val models = aiModels.value
+        val activeModel =
+          modelChoice.trim().ifBlank {
+            AiModelConfig.resolveDefaultModel(models)?.modelName.orEmpty()
+          }
+        val privacy = aiPreferences.value.privacyRedactionEnabled
+        val localResult =
+          AiWorkflowGenerator.editWorkflowWithAi(
+            aiModelService = aiModelService,
+            models = models,
+            instruction = clean,
+            currentNodes = stateSnapshot.nodes,
+            currentConnections = stateSnapshot.connections,
+            preferredModel = activeModel,
+            privacyRedactionEnabled = privacy,
+          )
+
+        val finalResult =
+          if (localResult.isSuccess) {
+            localResult
+          } else {
+            val baseUrl = backendBaseUrl.value.trim()
+            val token = vault.readSecret("lwflow_backend_access_token")?.trim().orEmpty()
+            val wsId = backendWorkspaceId.value.ifBlank { stateSnapshot.workspaceId }
+            if (baseUrl.isNotBlank() && token.isNotBlank()) {
+              val nodesJson =
+                JSONArray().apply {
+                  stateSnapshot.nodes.forEach { n ->
+                    put(
+                      JSONObject()
+                        .put("id", n.id)
+                        .put("label", n.label)
+                        .put("nodeType", n.type.wireValue)
+                        .put("integrationId", n.integrationId)
+                        .put("configSummary", n.configSummary)
+                        .put("endpointOrExpression", n.endpointOrExpression)
+                        .put("payloadTemplate", n.payloadTemplate)
+                    )
+                  }
+                }
+              val edgesJson =
+                JSONArray().apply {
+                  stateSnapshot.connections.forEach { e ->
+                    put(
+                      JSONObject()
+                        .put("id", e.id)
+                        .put("sourceId", e.sourceId)
+                        .put("targetId", e.targetId)
+                        .put("branchLabel", e.branchLabel)
+                    )
+                  }
+                }
+              val body =
+                JSONObject()
+                  .put("instruction", clean)
+                  .put("providerKey", "gemini")
+                  .put("nodes", nodesJson)
+                  .put("connections", edgesJson)
+              if (!stateSnapshot.workflowId.isNullOrBlank()) {
+                body.put("workflowId", stateSnapshot.workflowId)
+              }
+              val resp = backendClient.postJson(baseUrl, "/ai/edit-workflow", body, token, wsId)
+              if (resp.ok && resp.payload != null) {
+                val data = resp.payload.optJSONObject("data") ?: resp.payload
+                runCatching {
+                  AiWorkflowGenerator.parseEditedWorkflowJson(
+                    jsonRaw = data.toString(),
+                    modelId = data.optString("modelKey", "backend-ai"),
+                    existingNodes = stateSnapshot.nodes,
+                  )
+                }
+              } else {
+                localResult
+              }
+            } else {
+              localResult
+            }
+          }
+
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        finalResult.fold(
+          onSuccess = { edited ->
+            _editorState.update { cur ->
+              val prevSnap = WorkflowGraphSnapshot(cur.nodes, cur.connections)
+              cur.copy(
+                nodes = edited.nodes,
+                connections = edited.connections,
+                selectedNodeId = edited.nodes.firstOrNull()?.id,
+                validationResult = edited.validation,
+                isDirty = true,
+                undoStack = (cur.undoStack + prevSnap).takeLast(20),
+                redoStack = emptyList(),
+              )
+            }
+            recordAiUsage(edited.modelUsed, "AI Workflow Edit", true, elapsed)
+            _snackbarMessage.value = "AI updated workflow: ${edited.summary}"
+            onDone(true, edited.summary)
+          },
+          onFailure = { err ->
+            recordAiUsage(activeModel.ifBlank { "unconfigured" }, "AI Workflow Edit", false, elapsed)
+            val msg = err.localizedMessage ?: "Configure an AI model in AI Models or connect Server Settings."
+            _snackbarMessage.value = msg
+            onDone(false, msg)
+          },
+        )
+      } finally {
+        _isEditingWorkflowWithAi.value = false
+      }
     }
   }
 
@@ -2061,13 +2281,31 @@ class LwflowViewModel(
     }
   }
 
-  fun sendAiChatMessage(prompt: String, modelChoice: String = aiPreferences.value.defaultModelId) {
+  fun sendAiChatMessage(
+    prompt: String,
+    modelChoice: String = aiPreferences.value.defaultModelId,
+    attachments: List<AiAttachmentPayload> = emptyList(),
+  ) {
     val clean = prompt.trim()
-    if (clean.isBlank() || _isSendingAiChat.value) return
+    if ((clean.isBlank() && attachments.isEmpty()) || _isSendingAiChat.value) return
+    val displayText = clean.ifBlank { "Analyze ${attachments.joinToString(", ") { it.filename }}" }
+    val displayLabels = attachments.map { "${it.filename} (${it.mimeType})" }
     val historySnapshot =
-      _aiChatMessages.value.filter { !it.isError && !it.isStreaming && it.text.isNotBlank() }
-    _aiChatMessages.update { it + AiConversationMessage(isUser = true, text = clean) }
-    executeAiChatTurn(clean = clean, history = historySnapshot, modelChoice = modelChoice)
+      _aiChatMessages.value.filter { !it.isError && !it.isStreaming && (it.text.isNotBlank() || it.attachmentPayloads.isNotEmpty()) }
+    _aiChatMessages.update {
+      it + AiConversationMessage(
+        isUser = true,
+        text = displayText,
+        attachments = displayLabels,
+        attachmentPayloads = attachments,
+      )
+    }
+    executeAiChatTurn(
+      clean = displayText,
+      history = historySnapshot,
+      modelChoice = modelChoice,
+      attachments = attachments,
+    )
   }
 
   fun retryAiChatMessage(
@@ -2075,20 +2313,29 @@ class LwflowViewModel(
     modelChoice: String = aiPreferences.value.defaultModelId,
   ) {
     val promptToRetry = errorMessage.failedPrompt?.trim().orEmpty()
-    if (promptToRetry.isBlank() || _isSendingAiChat.value) return
+    val attachToRetry = errorMessage.attachmentPayloads
+    if ((promptToRetry.isBlank() && attachToRetry.isEmpty()) || _isSendingAiChat.value) return
     val withoutError = _aiChatMessages.value.filterNot { it.id == errorMessage.id }
     _aiChatMessages.value = withoutError
     val historyBeforeRetry =
       if (withoutError.lastOrNull()?.let { it.isUser && it.text == promptToRetry } == true) {
         withoutError.dropLast(1)
       } else {
-        _aiChatMessages.update { it + AiConversationMessage(isUser = true, text = promptToRetry) }
+        _aiChatMessages.update {
+          it + AiConversationMessage(
+            isUser = true,
+            text = promptToRetry,
+            attachments = attachToRetry.map { a -> "${a.filename} (${a.mimeType})" },
+            attachmentPayloads = attachToRetry,
+          )
+        }
         withoutError
       }
     executeAiChatTurn(
       clean = promptToRetry,
-      history = historyBeforeRetry.filter { !it.isError && !it.isStreaming && it.text.isNotBlank() },
+      history = historyBeforeRetry.filter { !it.isError && !it.isStreaming && (it.text.isNotBlank() || it.attachmentPayloads.isNotEmpty()) },
       modelChoice = modelChoice,
+      attachments = attachToRetry,
     )
   }
 
@@ -2096,6 +2343,7 @@ class LwflowViewModel(
     clean: String,
     history: List<AiConversationMessage>,
     modelChoice: String,
+    attachments: List<AiAttachmentPayload> = emptyList(),
   ) {
     val modelsSnapshot = aiModels.value
     val activeModel =
@@ -2118,6 +2366,7 @@ class LwflowViewModel(
               history = history,
               preferredModel = activeModel,
               privacyRedactionEnabled = prefsSnapshot.privacyRedactionEnabled,
+              attachments = attachments,
             )
           val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
           result.fold(
@@ -2136,6 +2385,7 @@ class LwflowViewModel(
                     text = msg,
                     isError = true,
                     failedPrompt = clean,
+                    attachmentPayloads = attachments,
                   )
               }
               recordAiUsage(activeModel.ifBlank { "unconfigured" }, "AI Chat", false, elapsed)
@@ -2518,18 +2768,722 @@ class LwflowViewModel(
     }
   }
 
+  fun recordChromeDownload(
+    fileName: String,
+    url: String,
+    mimeType: String,
+    contentLengthBytes: Long,
+    downloadManagerId: Long,
+    status: String = "Downloading",
+  ) {
+    val cleanUrl = url.trim()
+    if (cleanUrl.isBlank()) return
+    viewModelScope.launch {
+      val item =
+        ChromeDownloadItem(
+          downloadManagerId = downloadManagerId,
+          fileName = fileName.ifBlank { "download.bin" },
+          url = cleanUrl,
+          mimeType = mimeType.ifBlank { "application/octet-stream" },
+          contentLengthBytes = contentLengthBytes,
+          status = status,
+        )
+      val next = (listOf(item) + chromeDownloads.value).take(50)
+      preferences.saveChromeDownloadsRaw(ChromeDownloadItem.serializeList(next))
+      _snackbarMessage.value = "Downloading ${item.fileName}"
+    }
+  }
+
+  fun removeChromeDownload(downloadId: String) {
+    viewModelScope.launch {
+      val next = chromeDownloads.value.filterNot { it.id == downloadId }
+      preferences.saveChromeDownloadsRaw(ChromeDownloadItem.serializeList(next))
+    }
+  }
+
+  fun dispatchBrowserPlanToCloud() {
+    val plan = _browserTaskPlan.value ?: return
+    val baseUrl = backendBaseUrl.value.trim()
+    val token = vault.readSecret("lwflow_backend_access_token")?.trim().orEmpty()
+    val wsId = backendWorkspaceId.value.ifBlank { "ws_default" }
+    if (baseUrl.isBlank() || token.isBlank()) {
+      _snackbarMessage.value = "Connect and sign in to your LWflow Server in Profile first to run Cloud Playwright."
+      return
+    }
+    viewModelScope.launch {
+      val stepsArr = JSONArray()
+      plan.steps.forEachIndexed { idx, step ->
+        val actionType =
+          when (step.id) {
+            "step_nav" -> "navigate"
+            "step_dom" -> "extract_dom"
+            "step_snap" -> "screenshot"
+            else -> if (step.requiresConfirmation) "click" else "extract_dom"
+          }
+        stepsArr.put(
+          JSONObject()
+            .put("id", "${step.id}_$idx")
+            .put("type", actionType)
+            .put("selector", "body")
+            .put("value", plan.targetUrl)
+            .put("requiresApproval", step.requiresConfirmation)
+        )
+      }
+      val res =
+        backendClient.createBrowserAutomationTask(
+          baseUrl = baseUrl,
+          bearerToken = token,
+          workspaceId = wsId,
+          title = plan.goal.take(80),
+          targetUrl = plan.targetUrl,
+          steps = stepsArr,
+        )
+      _snackbarMessage.value =
+        if (res.ok) "Dispatched browser automation job to cloud worker"
+        else res.errorMessage ?: "Cloud Playwright dispatch failed"
+    }
+  }
+
+  // ---- Backend Server Health, JWT Authentication & Cloud Sync ----
+
+  fun saveAndTestBackendHealth(baseUrl: String) {
+    val clean = baseUrl.trim().trimEnd('/')
+    viewModelScope.launch {
+      preferences.saveBackendConnection(clean, backendWorkspaceId.value)
+      val snap = backendClient.checkHealthReady(clean)
+      _backendHealth.value = snap
+      _snackbarMessage.value =
+        if (snap.reachable) "Backend healthy (${snap.storageDetail}, ${snap.redisDetail})"
+        else snap.errorMessage ?: "Backend unreachable"
+    }
+  }
+
+  fun authenticateBackend(
+    baseUrl: String,
+    email: String,
+    password: String,
+    isRegister: Boolean,
+    displayName: String = "LWflow Operator",
+    mfaCode: String? = null,
+  ) {
+    val cleanBase = baseUrl.trim().trimEnd('/')
+    if (!backendClient.isValidBackendUrl(cleanBase)) {
+      _snackbarMessage.value = "Use HTTPS (or http://10.0.2.2 / http://localhost) for Backend URL."
+      return
+    }
+    if (email.isBlank() || password.length < 8) {
+      _snackbarMessage.value = "Enter a valid email and password (8+ chars)."
+      return
+    }
+    _isBackendAuthenticating.value = true
+    viewModelScope.launch {
+      try {
+        val resp =
+          if (isRegister) {
+            backendClient.register(cleanBase, email, password, displayName)
+          } else {
+            backendClient.login(cleanBase, email, password, mfaCode)
+          }
+        if (!resp.ok || resp.payload == null) {
+          _snackbarMessage.value = resp.errorMessage ?: "Authentication failed"
+          return@launch
+        }
+        val data = resp.payload.optJSONObject("data") ?: resp.payload
+        val accessToken = data.optString("accessToken").trim()
+        val refreshToken = data.optString("refreshToken").trim()
+        val userObj = data.optJSONObject("user")
+        val resolvedEmail = userObj?.optString("email")?.ifBlank { email.trim() } ?: email.trim()
+        val wsArr = data.optJSONArray("workspaces")
+        val wsId =
+          data.optString("workspaceId").takeIf { it.isNotBlank() }
+            ?: wsArr?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+            ?: "ws_default"
+
+        if (accessToken.isBlank()) {
+          _snackbarMessage.value = "Backend did not return an access token."
+          return@launch
+        }
+        vault.storeSecret("lwflow_backend_access_token", accessToken)
+        if (refreshToken.isNotBlank()) {
+          vault.storeSecret("lwflow_backend_refresh_token", refreshToken)
+        }
+        vault.storeSecret("lwflow_backend_email", resolvedEmail)
+        _backendAuthEmail.value = resolvedEmail
+        preferences.saveBackendConnection(cleanBase, wsId)
+        val health = backendClient.checkHealthReady(cleanBase)
+        _backendHealth.value = health
+        _snackbarMessage.value = "Connected to LWflow Server as $resolvedEmail"
+        loadTerminalInfo()
+      } finally {
+        _isBackendAuthenticating.value = false
+      }
+    }
+  }
+
+  fun disconnectBackendSession() {
+    vault.deleteSecret("lwflow_backend_access_token")
+    vault.deleteSecret("lwflow_backend_refresh_token")
+    vault.deleteSecret("lwflow_backend_email")
+    _backendAuthEmail.value = ""
+    _backendHealth.value = null
+    _terminalState.value = TerminalSandboxState()
+    _snackbarMessage.value = "Disconnected backend server session"
+  }
+
   fun triggerCloudSync(backendUrl: String, workspaceId: String) {
     viewModelScope.launch {
-      val res = repository.syncWorkspaceIfSignedIn(backendUrl, workspaceId)
-      res.fold(
-        onSuccess = { snap ->
-          _snackbarMessage.value = "Cloud synced (${snap.storageDetail})"
-        },
-        onFailure = { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "Cloud sync unavailable"
-        },
-      )
+      val clean = backendUrl.trim().trimEnd('/').ifBlank { backendBaseUrl.value }
+      preferences.saveBackendConnection(clean, workspaceId)
+      val snap = backendClient.checkHealthReady(clean)
+      _backendHealth.value = snap
+      if (snap.reachable) {
+        repository.syncWorkspaceIfSignedIn(clean, workspaceId)
+        _snackbarMessage.value = "Cloud synced (${snap.storageDetail}, ${snap.redisDetail})"
+      } else {
+        _snackbarMessage.value = snap.errorMessage ?: "Cloud sync unavailable"
+      }
     }
+  }
+
+  // ---- Secure Linux Sandbox Terminal ----
+
+  private fun readBackendCredentials(): Triple<String, String, String>? {
+    val base = backendBaseUrl.value.trim().trimEnd('/')
+    val token = vault.readSecret("lwflow_backend_access_token")?.trim().orEmpty()
+    val ws = backendWorkspaceId.value.ifBlank { "ws_default" }
+    if (base.isBlank() || token.isBlank()) return null
+    return Triple(base, token, ws)
+  }
+
+  fun loadTerminalInfo() {
+    val creds = readBackendCredentials()
+    if (creds == null) {
+      _terminalState.update {
+        it.copy(
+          isConnected = false,
+          errorMessage = "Connect & sign in to LWflow Backend in Workspace Profile to unlock the Linux Sandbox Terminal.",
+        )
+      }
+      return
+    }
+    _terminalState.update { it.copy(isBusy = true, errorMessage = null) }
+    viewModelScope.launch {
+      try {
+        val res = backendClient.getTerminalInfo(creds.first, creds.second, creds.third)
+        if (!res.ok || res.payload == null) {
+          _terminalState.update {
+            it.copy(
+              isConnected = false,
+              isBusy = false,
+              errorMessage = res.errorMessage ?: "Unable to connect to terminal sandbox.",
+            )
+          }
+          return@launch
+        }
+        val data = res.payload.optJSONObject("data") ?: res.payload
+        val binsArr = data.optJSONArray("allowedBinaries")
+        val bins =
+          buildList {
+            if (binsArr != null) {
+              for (i in 0 until binsArr.length()) {
+                val b = binsArr.optString(i).trim()
+                if (b.isNotEmpty()) add(b)
+              }
+            }
+          }
+        _terminalState.update {
+          it.copy(
+            isConnected = true,
+            isBusy = false,
+            gitBranch = data.optString("gitBranch", "none"),
+            allowedBinaries = bins,
+            errorMessage = null,
+          )
+        }
+        refreshTerminalFiles("")
+      } catch (e: Exception) {
+        _terminalState.update {
+          it.copy(isConnected = false, isBusy = false, errorMessage = e.localizedMessage ?: "Terminal connection failed")
+        }
+      }
+    }
+  }
+
+  fun runTerminalCommand(command: String) {
+    val cleanCmd = command.trim()
+    if (cleanCmd.isEmpty()) return
+    val creds = readBackendCredentials()
+    if (creds == null) {
+      _terminalState.update {
+        it.copy(
+          isConnected = false,
+          errorMessage = "Backend authentication required before executing Linux commands.",
+        )
+      }
+      return
+    }
+    _terminalState.update { it.copy(isBusy = true, errorMessage = null) }
+    viewModelScope.launch {
+      try {
+        val currentCwd = _terminalState.value.cwd
+        val res = backendClient.execTerminalCommand(creds.first, creds.second, creds.third, cleanCmd, currentCwd)
+        if (!res.ok || res.payload == null) {
+          _terminalState.update {
+            it.copy(
+              isBusy = false,
+              errorMessage = res.errorMessage ?: "Command rejected",
+              history =
+                (it.history +
+                  TerminalLogLine(
+                    command = cleanCmd,
+                    cwd = currentCwd,
+                    exitCode = res.statusCode.takeIf { c -> c > 0 } ?: 1,
+                    stdout = "",
+                    stderr = res.errorMessage ?: "Command execution failed",
+                    durationMs = 0L,
+                  )).takeLast(60),
+            )
+          }
+          return@launch
+        }
+        val data = res.payload.optJSONObject("data") ?: res.payload
+        val entry =
+          TerminalLogLine(
+            command = data.optString("command", cleanCmd),
+            cwd = data.optString("cwd", currentCwd),
+            exitCode = data.optInt("exitCode", 0),
+            stdout = data.optString("stdout"),
+            stderr = data.optString("stderr"),
+            durationMs = data.optLong("durationMs", 0L),
+          )
+        _terminalState.update {
+          it.copy(
+            isConnected = true,
+            isBusy = false,
+            cwd = data.optString("cwd", it.cwd),
+            history = (it.history + entry).takeLast(60),
+            errorMessage = null,
+          )
+        }
+        refreshTerminalFiles(_terminalState.value.cwd)
+      } finally {
+        _terminalState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun refreshTerminalFiles(relPath: String = _terminalState.value.cwd) {
+    val creds = readBackendCredentials() ?: return
+    viewModelScope.launch {
+      val res = backendClient.listTerminalFiles(creds.first, creds.second, creds.third, relPath)
+      if (!res.ok || res.payload == null) {
+        _terminalState.update { it.copy(errorMessage = res.errorMessage ?: "Failed listing sandbox files") }
+        return@launch
+      }
+      val data = res.payload.optJSONObject("data") ?: res.payload
+      val entriesArr = data.optJSONArray("entries") ?: JSONArray()
+      val entries =
+        buildList {
+          for (i in 0 until entriesArr.length()) {
+            val obj = entriesArr.optJSONObject(i) ?: continue
+            add(
+              TerminalFileEntry(
+                name = obj.optString("name"),
+                path = obj.optString("path"),
+                isDirectory = obj.optBoolean("isDirectory", false),
+                sizeBytes = obj.optLong("sizeBytes", 0L),
+              )
+            )
+          }
+        }
+      _terminalState.update {
+        it.copy(
+          isConnected = true,
+          cwd = data.optString("path", relPath),
+          files = entries,
+          errorMessage = null,
+        )
+      }
+    }
+  }
+
+  fun readTerminalFile(relPath: String) {
+    val creds = readBackendCredentials() ?: return
+    _terminalState.update { it.copy(isBusy = true, errorMessage = null) }
+    viewModelScope.launch {
+      try {
+        val res = backendClient.readTerminalFile(creds.first, creds.second, creds.third, relPath)
+        if (!res.ok || res.payload == null) {
+          _terminalState.update { it.copy(errorMessage = res.errorMessage ?: "Failed reading file") }
+          return@launch
+        }
+        val data = res.payload.optJSONObject("data") ?: res.payload
+        _terminalState.update {
+          it.copy(
+            openedFilePath = data.optString("path", relPath),
+            openedFileContent = data.optString("content"),
+            errorMessage = null,
+          )
+        }
+      } finally {
+        _terminalState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun saveTerminalFile(relPath: String, content: String) {
+    val creds = readBackendCredentials() ?: return
+    if (relPath.isBlank()) return
+    _terminalState.update { it.copy(isBusy = true, errorMessage = null) }
+    viewModelScope.launch {
+      try {
+        val res = backendClient.writeTerminalFile(creds.first, creds.second, creds.third, relPath.trim(), content)
+        if (res.ok) {
+          _terminalState.update {
+            it.copy(
+              openedFilePath = relPath.trim(),
+              openedFileContent = content,
+              errorMessage = null,
+            )
+          }
+          _snackbarMessage.value = "Saved ${relPath.trim()}"
+          refreshTerminalFiles(_terminalState.value.cwd)
+        } else {
+          _terminalState.update { it.copy(errorMessage = res.errorMessage ?: "Failed saving file") }
+        }
+      } finally {
+        _terminalState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun deleteTerminalFile(relPath: String) {
+    val creds = readBackendCredentials() ?: return
+    viewModelScope.launch {
+      val res = backendClient.deleteTerminalFile(creds.first, creds.second, creds.third, relPath)
+      if (res.ok) {
+        if (_terminalState.value.openedFilePath == relPath) {
+          _terminalState.update { it.copy(openedFilePath = "", openedFileContent = "") }
+        }
+        _snackbarMessage.value = "Deleted $relPath"
+        refreshTerminalFiles(_terminalState.value.cwd)
+      } else {
+        _terminalState.update { it.copy(errorMessage = res.errorMessage ?: "Failed deleting file") }
+      }
+    }
+  }
+
+  fun runTerminalGit(
+    action: String,
+    message: String? = null,
+    branch: String? = null,
+    files: List<String> = emptyList(),
+  ) {
+    val creds = readBackendCredentials() ?: return
+    _terminalState.update { it.copy(isBusy = true, errorMessage = null) }
+    viewModelScope.launch {
+      try {
+        val res = backendClient.runTerminalGit(creds.first, creds.second, creds.third, action, message, branch, files)
+        if (!res.ok || res.payload == null) {
+          _terminalState.update { it.copy(errorMessage = res.errorMessage ?: "Git action failed") }
+          return@launch
+        }
+        val data = res.payload.optJSONObject("data") ?: res.payload
+        val out =
+          buildString {
+            append("$ git ").append(action).append('\n')
+            val stdout = data.optString("stdout").trim()
+            val stderr = data.optString("stderr").trim()
+            if (stdout.isNotEmpty()) append(stdout).append('\n')
+            if (stderr.isNotEmpty()) append(stderr).append('\n')
+          }.trim()
+        _terminalState.update {
+          it.copy(
+            gitOutput = out,
+            gitBranch = data.optString("branch", it.gitBranch),
+            errorMessage = null,
+          )
+        }
+      } finally {
+        _terminalState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun requestTerminalAiAssist(goal: String) {
+    val cleanGoal = goal.trim()
+    if (cleanGoal.isEmpty()) return
+    val recentOut =
+      _terminalState.value.history.takeLast(3).joinToString("\n") { line ->
+        "$ ${line.command}\n${line.stdout}\n${line.stderr}"
+      }
+    val creds = readBackendCredentials()
+    _terminalState.update { it.copy(isBusy = true, errorMessage = null) }
+    viewModelScope.launch {
+      try {
+        if (creds != null) {
+          val res =
+            backendClient.requestTerminalAiAssist(
+              baseUrl = creds.first,
+              bearerToken = creds.second,
+              workspaceId = creds.third,
+              goal = cleanGoal,
+              recentOutput = recentOut,
+              cwd = _terminalState.value.cwd,
+            )
+          if (res.ok && res.payload != null) {
+            val data = res.payload.optJSONObject("data") ?: res.payload
+            _terminalState.update {
+              it.copy(
+                aiSuggestedCommand = data.optString("suggestedCommand"),
+                aiExplanation = data.optString("explanation"),
+                aiModelUsed = data.optString("modelUsed", "backend-ai"),
+                errorMessage = null,
+              )
+            }
+            return@launch
+          }
+        }
+        // Fallback to locally connected AI model if backend isn't signed in or failed
+        val localPrompt =
+          "Suggest a single safe Linux sandbox command (allowlisted binaries: ls, pwd, cat, grep, find, node, python3, npm, git) for: $cleanGoal\nRecent terminal output:\n$recentOut"
+        val localRes =
+          AiWorkflowGenerator.streamChatMessage(
+            aiModelService = aiModelService,
+            models = aiModels.value,
+            userPrompt = localPrompt,
+            history = emptyList(),
+            preferredModel = aiPreferences.value.defaultModelId,
+            privacyRedactionEnabled = aiPreferences.value.privacyRedactionEnabled,
+          )
+        localRes.fold(
+          onSuccess = { reply ->
+            _terminalState.update {
+              it.copy(
+                aiSuggestedCommand = reply.lines().firstOrNull { l -> l.isNotBlank() }?.removePrefix("$ ")?.trim().orEmpty(),
+                aiExplanation = reply,
+                aiModelUsed = aiPreferences.value.defaultModelId.ifBlank { "configured-model" },
+                errorMessage = null,
+              )
+            }
+          },
+          onFailure = { err ->
+            _terminalState.update { it.copy(errorMessage = err.localizedMessage ?: "AI Terminal Assist failed") }
+          },
+        )
+      } finally {
+        _terminalState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  // ---- AI Media Studio (Image & Video Generation) ----
+
+  fun generateAiImage(
+    prompt: String,
+    preferredModelIdOrName: String? = aiPreferences.value.defaultModelId,
+    aspectRatio: String = "1:1",
+    size: String = "1024x1024",
+    modelOverride: String? = null,
+  ) {
+    val cleanPrompt = prompt.trim()
+    if (cleanPrompt.isEmpty() || _aiMediaState.value.isGeneratingImage) return
+    _aiMediaState.update { it.copy(isGeneratingImage = true, errorMessage = null) }
+    viewModelScope.launch {
+      val started = System.currentTimeMillis()
+      try {
+        val localRes =
+          aiModelService.generateImageWithConfiguredModel(
+            models = aiModels.value,
+            preferredIdOrName = preferredModelIdOrName,
+            prompt = cleanPrompt,
+            aspectRatio = aspectRatio,
+            size = size,
+            modelOverride = modelOverride,
+          )
+        val finalRes =
+          if (localRes.isSuccess) {
+            localRes
+          } else {
+            val creds = readBackendCredentials()
+            if (creds != null) {
+              val backendRes =
+                backendClient.generateImageViaBackend(
+                  baseUrl = creds.first,
+                  bearerToken = creds.second,
+                  workspaceId = creds.third,
+                  providerKey = if (preferredModelIdOrName.orEmpty().contains("gpt", true) || preferredModelIdOrName.orEmpty().contains("openai", true)) "openai" else "gemini",
+                  modelKey = modelOverride?.ifBlank { null },
+                  prompt = cleanPrompt,
+                  aspectRatio = aspectRatio,
+                  size = size,
+                )
+              if (backendRes.ok && backendRes.payload != null) {
+                val data = backendRes.payload.optJSONObject("data") ?: backendRes.payload
+                val b64 = data.optString("dataBase64").trim()
+                if (b64.isNotEmpty()) {
+                  Result.success(
+                    AiGeneratedImageResult(
+                      modelUsed = data.optString("modelUsed", "backend-image"),
+                      mimeType = data.optString("mimeType", "image/png"),
+                      dataBase64 = b64,
+                      latencyMs = System.currentTimeMillis() - started,
+                    )
+                  )
+                } else {
+                  localRes
+                }
+              } else {
+                Result.failure(IllegalStateException(backendRes.errorMessage ?: localRes.exceptionOrNull()?.message ?: "Image generation failed"))
+              }
+            } else {
+              localRes
+            }
+          }
+        val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        finalRes.fold(
+          onSuccess = { img ->
+            _aiMediaState.update { it.copy(isGeneratingImage = false, generatedImage = img, errorMessage = null) }
+            recordAiUsage(img.modelUsed, "AI Image Gen", true, elapsed)
+            _snackbarMessage.value = "Generated image via ${img.modelUsed}"
+          },
+          onFailure = { err ->
+            val msg = err.localizedMessage ?: "Configure Gemini or OpenAI in AI Models to generate images."
+            _aiMediaState.update { it.copy(isGeneratingImage = false, errorMessage = msg) }
+            recordAiUsage("image-gen", "AI Image Gen", false, elapsed)
+          },
+        )
+      } finally {
+        _aiMediaState.update { it.copy(isGeneratingImage = false) }
+      }
+    }
+  }
+
+  fun generateAiVideo(
+    prompt: String,
+    preferredModelIdOrName: String? = aiPreferences.value.defaultModelId,
+    aspectRatio: String = "16:9",
+    durationSeconds: Int = 5,
+    modelOverride: String? = "veo-2.0-generate-001",
+  ) {
+    val cleanPrompt = prompt.trim()
+    if (cleanPrompt.isEmpty() || _aiMediaState.value.isGeneratingVideo) return
+    _aiMediaState.update { it.copy(isGeneratingVideo = true, errorMessage = null, backendJobId = null) }
+    viewModelScope.launch {
+      val started = System.currentTimeMillis()
+      try {
+        val localRes =
+          aiModelService.startVideoWithConfiguredModel(
+            models = aiModels.value,
+            preferredIdOrName = preferredModelIdOrName,
+            prompt = cleanPrompt,
+            aspectRatio = aspectRatio,
+            durationSeconds = durationSeconds,
+            modelOverride = modelOverride,
+          )
+        if (localRes.isSuccess) {
+          val job = localRes.getOrThrow()
+          _aiMediaState.update { it.copy(isGeneratingVideo = false, videoJob = job, backendJobId = null, errorMessage = null) }
+          recordAiUsage(job.modelUsed.ifBlank { "veo" }, "AI Video Gen", true, System.currentTimeMillis() - started)
+          _snackbarMessage.value = "Started Veo video generation job"
+          return@launch
+        }
+        val creds = readBackendCredentials()
+        if (creds != null) {
+          val backendRes =
+            backendClient.generateVideoViaBackend(
+              baseUrl = creds.first,
+              bearerToken = creds.second,
+              workspaceId = creds.third,
+              providerKey = "gemini",
+              modelKey = modelOverride?.ifBlank { null },
+              prompt = cleanPrompt,
+              aspectRatio = aspectRatio,
+              durationSeconds = durationSeconds,
+            )
+          if (backendRes.ok && backendRes.payload != null) {
+            val data = backendRes.payload.optJSONObject("data") ?: backendRes.payload
+            val jobId = data.optString("jobId").trim()
+            val opName = data.optString("operationName").trim().ifBlank { jobId }
+            val job =
+              AiVideoJobResult(
+                operationName = opName,
+                status = data.optString("status", "PROCESSING"),
+                videoUri = data.optString("videoUri").takeIf { it.isNotBlank() },
+                modelUsed = data.optString("modelKey", "veo-2.0-generate-001"),
+              )
+            _aiMediaState.update {
+              it.copy(
+                isGeneratingVideo = false,
+                videoJob = job,
+                backendJobId = jobId.takeIf { j -> j.isNotBlank() },
+                errorMessage = null,
+              )
+            }
+            recordAiUsage(job.modelUsed, "AI Video Gen", true, System.currentTimeMillis() - started)
+            _snackbarMessage.value = "Queued backend Veo video job"
+            return@launch
+          }
+        }
+        val msg = localRes.exceptionOrNull()?.localizedMessage ?: "Connect a Google Gemini API key (or LWflow Server) for video generation."
+        _aiMediaState.update { it.copy(isGeneratingVideo = false, errorMessage = msg) }
+        recordAiUsage("veo", "AI Video Gen", false, System.currentTimeMillis() - started)
+      } finally {
+        _aiMediaState.update { it.copy(isGeneratingVideo = false) }
+      }
+    }
+  }
+
+  fun pollAiVideoStatus(preferredModelIdOrName: String? = aiPreferences.value.defaultModelId) {
+    val curJob = _aiMediaState.value.videoJob ?: return
+    val backendJobId = _aiMediaState.value.backendJobId
+    if (_aiMediaState.value.isPollingVideo) return
+    _aiMediaState.update { it.copy(isPollingVideo = true, errorMessage = null) }
+    viewModelScope.launch {
+      try {
+        if (!backendJobId.isNullOrBlank()) {
+          val creds = readBackendCredentials()
+          if (creds != null) {
+            val res = backendClient.getMediaJobStatus(creds.first, creds.second, creds.third, backendJobId)
+            if (res.ok && res.payload != null) {
+              val data = res.payload.optJSONObject("data") ?: res.payload
+              _aiMediaState.update {
+                it.copy(
+                  isPollingVideo = false,
+                  videoJob =
+                    curJob.copy(
+                      status = data.optString("status", curJob.status),
+                      videoUri = data.optString("videoUri").takeIf { u -> u.isNotBlank() } ?: curJob.videoUri,
+                      errorMessage = data.optString("errorMessage").takeIf { e -> e.isNotBlank() },
+                    ),
+                )
+              }
+              return@launch
+            }
+          }
+        }
+        val localPoll =
+          aiModelService.pollVideoWithConfiguredModel(
+            models = aiModels.value,
+            preferredIdOrName = preferredModelIdOrName,
+            operationName = curJob.operationName,
+          )
+        localPoll.fold(
+          onSuccess = { polled ->
+            _aiMediaState.update { it.copy(isPollingVideo = false, videoJob = polled.copy(modelUsed = curJob.modelUsed), errorMessage = polled.errorMessage) }
+          },
+          onFailure = { err ->
+            _aiMediaState.update { it.copy(isPollingVideo = false, errorMessage = err.localizedMessage ?: "Failed polling status") }
+          },
+        )
+      } finally {
+        _aiMediaState.update { it.copy(isPollingVideo = false) }
+      }
+    }
+  }
+
+  fun clearAiMediaError() {
+    _aiMediaState.update { it.copy(errorMessage = null) }
   }
 }
 

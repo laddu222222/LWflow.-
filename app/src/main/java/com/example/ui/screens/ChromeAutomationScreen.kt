@@ -2,13 +2,17 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.speech.RecognizerIntent
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -94,6 +98,7 @@ import com.example.domain.model.BrowserTaskPlan
 import com.example.domain.model.CHROME_HOME_URL
 import com.example.domain.model.ChromeBookmarkItem
 import com.example.domain.model.ChromeDiscoverArticle
+import com.example.domain.model.ChromeDownloadItem
 import com.example.domain.model.ChromeHistoryItem
 import com.example.domain.model.ChromeShortcutItem
 import com.example.domain.model.DEFAULT_DISCOVER_TOPICS
@@ -182,6 +187,10 @@ fun ChromeAutomationScreen(
   ) -> Unit,
   onDeleteRelayConnector: (String) -> Unit = {},
   onCopied: () -> Unit,
+  downloads: List<ChromeDownloadItem> = emptyList(),
+  onRecordDownload: (fileName: String, url: String, mimeType: String, totalBytes: Long, systemDownloadId: Long) -> Unit = { _, _, _, _, _ -> },
+  onRemoveDownload: (String) -> Unit = {},
+  onDispatchCloudBrowserPlan: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -203,6 +212,7 @@ fun ChromeAutomationScreen(
   var showTabsDialog by remember { mutableStateOf(false) }
   var showBookmarksDialog by remember { mutableStateOf(false) }
   var showHistoryDialog by remember { mutableStateOf(false) }
+  var showDownloadsDialog by remember { mutableStateOf(false) }
   var showSiteSettingsDialog by remember { mutableStateOf(false) }
   var showDiscoverSettingsDialog by remember { mutableStateOf(false) }
   var showShortcutEditor by remember { mutableStateOf(false) }
@@ -389,6 +399,8 @@ fun ChromeAutomationScreen(
             context.startActivity(Intent.createChooser(shareIntent, "Share URL"))
           },
           onSwitchToAutomation = { chromeMode = 1 },
+          downloadsCount = downloads.size,
+          onOpenDownloads = { showDownloadsDialog = true },
         )
 
         AnimatedVisibility(visible = showFindBar && !isHomePage) {
@@ -582,6 +594,40 @@ fun ChromeAutomationScreen(
                         }
                       }
 
+                    setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+                      if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+                        onNotifyUser("Blocked unsupported download scheme.")
+                        return@setDownloadListener
+                      }
+                      val guessedName =
+                        URLUtil.guessFileName(url, contentDisposition, mimeType)
+                          .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                          .ifBlank { "download" }
+                      runCatching {
+                        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                        val request =
+                          DownloadManager.Request(Uri.parse(url)).apply {
+                            if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
+                            if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+                            setTitle(guessedName)
+                            setDescription("Downloading via LWflow Chrome")
+                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, guessedName)
+                          }
+                        val systemId = dm?.enqueue(request)
+                        onRecordDownload(
+                          guessedName,
+                          url,
+                          mimeType.orEmpty().ifBlank { "application/octet-stream" },
+                          contentLength,
+                          systemId ?: -1L,
+                        )
+                        onNotifyUser("Downloading $guessedName")
+                      }.onFailure { err ->
+                        onNotifyUser("Download failed: ${err.localizedMessage ?: "error"}")
+                      }
+                    }
+
                     val saved = activeTab.savedState
                     if (saved != null) {
                       restoreState(saved)
@@ -739,6 +785,10 @@ fun ChromeAutomationScreen(
           onSaveRelayConnector = onSaveRelayConnector,
           onDeleteRelayConnector = onDeleteRelayConnector,
           onCopied = onCopied,
+          onNavigateTargetUrl = { target ->
+            navigateActiveTab(target)
+          },
+          onDispatchCloudBrowserPlan = onDispatchCloudBrowserPlan,
           modifier = Modifier.weight(1f).fillMaxWidth(),
         )
       }
@@ -979,6 +1029,25 @@ fun ChromeAutomationScreen(
       },
       confirmButton = { TextButton(onClick = onClearBrowsingData) { Text("Clear History") } },
       dismissButton = { TextButton(onClick = { showHistoryDialog = false }) { Text("Close") } },
+    )
+  }
+
+  if (showDownloadsDialog) {
+    ChromeDownloadsDialog(
+      downloads = downloads,
+      onRemoveDownload = onRemoveDownload,
+      onOpenSystemDownloads = {
+        runCatching {
+          context.startActivity(
+            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+          )
+        }.onFailure {
+          onNotifyUser("System Downloads viewer unavailable on this device.")
+        }
+      },
+      onDismiss = { showDownloadsDialog = false },
     )
   }
 }

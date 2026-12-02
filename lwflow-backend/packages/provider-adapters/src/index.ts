@@ -5,11 +5,19 @@ import type { AiProviderKey, SocialPlatform } from '@lwflow/shared-types';
 // 1. AI MODEL GATEWAY ADAPTERS
 // ============================================================================
 
+export interface AiAttachmentInput {
+  filename: string;
+  mimeType: string;
+  dataBase64?: string;
+  textContent?: string;
+}
+
 export interface AiCompletionRequest {
   providerKey: AiProviderKey;
   modelKey: string;
   systemPrompt?: string;
   prompt: string;
+  attachments?: AiAttachmentInput[];
   temperature?: number;
   jsonMode?: boolean;
   apiKey?: string;
@@ -25,6 +33,48 @@ export interface AiCompletionResponse {
   completionTokens: number;
   totalTokens: number;
   estimatedCostUsd: number | null;
+}
+
+export interface AiImageGenerationRequest {
+  providerKey: AiProviderKey;
+  modelKey: string;
+  prompt: string;
+  aspectRatio?: string;
+  size?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+}
+
+export interface AiImageGenerationResponse {
+  providerKey: AiProviderKey;
+  modelKey: string;
+  mimeType: string;
+  imageBase64?: string;
+  imageUrl?: string;
+  revisedPrompt?: string;
+}
+
+export interface AiVideoGenerationRequest {
+  providerKey: AiProviderKey;
+  modelKey: string;
+  prompt: string;
+  aspectRatio?: string;
+  durationSeconds?: number;
+  apiKey?: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+}
+
+export interface AiVideoOperationStatus {
+  providerKey: AiProviderKey;
+  modelKey: string;
+  operationName: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  videoUrl?: string;
+  videoBase64?: string;
+  mimeType?: string;
+  errorMessage?: string;
 }
 
 export interface AiModelCatalogEntry {
@@ -55,6 +105,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
 
   const apiKey = req.apiKey?.trim();
   const secrets = apiKey ? [apiKey] : [];
+  const attachments = req.attachments ?? [];
 
   try {
     if (req.providerKey !== 'ollama' && !apiKey) {
@@ -65,6 +116,19 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
 
     if (req.providerKey === 'gemini') {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(req.modelKey)}:generateContent`;
+      const parts: Array<Record<string, unknown>> = [{ text: req.prompt }];
+      for (const att of attachments) {
+        if (att.dataBase64) {
+          parts.push({
+            inlineData: {
+              mimeType: att.mimeType || 'application/octet-stream',
+              data: att.dataBase64,
+            },
+          });
+        } else if (att.textContent) {
+          parts.push({ text: `\n[Attachment ${att.filename} (${att.mimeType})]:\n${att.textContent.slice(0, 24000)}` });
+        }
+      }
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -73,7 +137,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
         },
         body: JSON.stringify({
           ...(req.systemPrompt ? { systemInstruction: { parts: [{ text: req.systemPrompt }] } } : {}),
-          contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+          contents: [{ role: 'user', parts }],
           generationConfig: {
             temperature: req.temperature ?? 0.3,
             ...(req.jsonMode ? { responseMimeType: 'application/json' } : {}),
@@ -104,6 +168,25 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
     }
 
     if (req.providerKey === 'anthropic') {
+      const contentBlocks: Array<Record<string, unknown>> = [];
+      for (const att of attachments) {
+        if (att.dataBase64 && att.mimeType.startsWith('image/')) {
+          contentBlocks.push({
+            type: 'image',
+            source: { type: 'base64', media_type: att.mimeType, data: att.dataBase64 },
+          });
+        } else if (att.dataBase64 && att.mimeType === 'application/pdf') {
+          contentBlocks.push({
+            type: 'document',
+            source: { type: 'base64', media_type: 'application/pdf', data: att.dataBase64 },
+          });
+        } else if (att.textContent) {
+          contentBlocks.push({ type: 'text', text: `[Attachment ${att.filename}]:\n${att.textContent.slice(0, 24000)}` });
+        } else {
+          contentBlocks.push({ type: 'text', text: `[Attached ${att.filename} (${att.mimeType})]` });
+        }
+      }
+      contentBlocks.push({ type: 'text', text: req.prompt });
       const res = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: {
@@ -116,7 +199,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
           max_tokens: 2048,
           temperature: req.temperature ?? 0.3,
           ...(req.systemPrompt ? { system: req.systemPrompt } : {}),
-          messages: [{ role: 'user', content: req.prompt }],
+          messages: [{ role: 'user', content: contentBlocks }],
         }),
         signal: controller.signal,
       });
@@ -144,6 +227,9 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
       const base = (req.baseUrl || process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/$/, '');
       const check = validateSafeOutboundUrl(base, { allowPrivateInDev: true });
       if (!check.ok) throw new Error(check.reason);
+      const imageB64 = attachments.filter((a) => a.dataBase64 && a.mimeType.startsWith('image/')).map((a) => a.dataBase64!);
+      const docTexts = attachments.filter((a) => a.textContent).map((a) => `[${a.filename}]:\n${a.textContent!.slice(0, 12000)}`).join('\n\n');
+      const fullPrompt = docTexts ? `${req.prompt}\n\n${docTexts}` : req.prompt;
       const res = await fetch(`${base}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -152,7 +238,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
           stream: false,
           messages: [
             ...(req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : []),
-            { role: 'user', content: req.prompt },
+            { role: 'user', content: fullPrompt, ...(imageB64.length ? { images: imageB64 } : {}) },
           ],
         }),
         signal: controller.signal,
@@ -181,6 +267,20 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
     const check = validateSafeOutboundUrl(resolvedBase, { requireHttps: req.providerKey !== 'custom_openai' });
     if (!check.ok) throw new Error(`Invalid AI endpoint URL: ${check.reason}`);
 
+    const hasImages = attachments.some((a) => a.dataBase64 && a.mimeType.startsWith('image/'));
+    const textExtras = attachments
+      .filter((a) => !(a.dataBase64 && a.mimeType.startsWith('image/')))
+      .map((a) => (a.textContent ? `\n[Attachment ${a.filename}]:\n${a.textContent.slice(0, 20000)}` : `\n[Attached ${a.filename} (${a.mimeType})]`))
+      .join('\n');
+    const userContent = hasImages
+      ? [
+          { type: 'text', text: `${req.prompt}${textExtras}` },
+          ...attachments
+            .filter((a) => a.dataBase64 && a.mimeType.startsWith('image/'))
+            .map((a) => ({ type: 'image_url', image_url: { url: `data:${a.mimeType};base64,${a.dataBase64}` } })),
+        ]
+      : `${req.prompt}${textExtras}`;
+
     const res = await fetch(`${check.parsed.toString().replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -193,7 +293,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
         ...(req.jsonMode ? { response_format: { type: 'json_object' } } : {}),
         messages: [
           ...(req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : []),
-          { role: 'user', content: req.prompt },
+          { role: 'user', content: userContent },
         ],
       }),
       signal: controller.signal,
@@ -219,6 +319,187 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function invokeImageGeneration(req: AiImageGenerationRequest): Promise<AiImageGenerationResponse> {
+  const timeoutMs = Math.min(120000, Math.max(5000, req.timeoutMs ?? 60000));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const apiKey = req.apiKey?.trim();
+  const secrets = apiKey ? [apiKey] : [];
+
+  try {
+    if (!apiKey) {
+      throw new Error(`AI provider "${req.providerKey}" requires an API key to generate images.`);
+    }
+    if (req.providerKey === 'gemini') {
+      const model = req.modelKey.trim() || 'gemini-2.0-flash-preview-image-generation';
+      if (model.startsWith('imagen-')) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:predict`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: JSON.stringify({
+            instances: [{ prompt: req.prompt }],
+            parameters: { sampleCount: 1, aspectRatio: req.aspectRatio || '1:1' },
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`Gemini Imagen HTTP ${res.status}: ${redactSecrets(await res.text(), secrets).slice(0, 300)}`);
+        const data = (await res.json()) as { predictions?: Array<{ bytesBase64Encoded?: string; mimeType?: string }> };
+        const pred = data.predictions?.[0];
+        if (!pred?.bytesBase64Encoded) throw new Error('Gemini Imagen returned no image bytes.');
+        return { providerKey: 'gemini', modelKey: model, mimeType: pred.mimeType || 'image/png', imageBase64: pred.bytesBase64Encoded };
+      }
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+          generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`Gemini Image HTTP ${res.status}: ${redactSecrets(await res.text(), secrets).slice(0, 300)}`);
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string; inlineData?: { mimeType?: string; data?: string } }> } }>;
+      };
+      const parts = data.candidates?.[0]?.content?.parts ?? [];
+      const imgPart = parts.find((p) => p.inlineData?.data);
+      const txtPart = parts.find((p) => p.text)?.text;
+      if (!imgPart?.inlineData?.data) {
+        throw new Error(txtPart || `Model "${model}" returned no image payload.`);
+      }
+      return {
+        providerKey: 'gemini',
+        modelKey: model,
+        mimeType: imgPart.inlineData.mimeType || 'image/png',
+        imageBase64: imgPart.inlineData.data,
+        revisedPrompt: txtPart,
+      };
+    }
+
+    if (req.providerKey === 'openai' || req.providerKey === 'custom_openai') {
+      const base = (req.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
+      const check = validateSafeOutboundUrl(base, { requireHttps: req.providerKey !== 'custom_openai' });
+      if (!check.ok) throw new Error(`Invalid image endpoint URL: ${check.reason}`);
+      const model = req.modelKey.trim() || 'gpt-image-1';
+      const res = await fetch(`${check.parsed.toString().replace(/\/$/, '')}/images/generations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          model,
+          prompt: req.prompt,
+          size: req.size || '1024x1024',
+          ...(model.startsWith('dall-e') ? { response_format: 'b64_json' } : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`Image API HTTP ${res.status}: ${redactSecrets(await res.text(), secrets).slice(0, 300)}`);
+      const data = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }> };
+      const first = data.data?.[0];
+      if (!first?.b64_json && !first?.url) throw new Error('Image API returned empty media result.');
+      return {
+        providerKey: req.providerKey,
+        modelKey: model,
+        mimeType: 'image/png',
+        imageBase64: first.b64_json,
+        imageUrl: first.url,
+        revisedPrompt: first.revised_prompt,
+      };
+    }
+
+    throw new Error(`Image generation is supported on Gemini (Imagen / 2.0 Flash Image) or OpenAI / OpenAI-compatible image models; "${req.providerKey}" does not expose an image generation endpoint.`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function invokeVideoGeneration(req: AiVideoGenerationRequest): Promise<AiVideoOperationStatus> {
+  const timeoutMs = Math.min(120000, Math.max(5000, req.timeoutMs ?? 45000));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const apiKey = req.apiKey?.trim();
+  const secrets = apiKey ? [apiKey] : [];
+
+  try {
+    if (!apiKey) {
+      throw new Error(`AI provider "${req.providerKey}" requires an API key to generate videos.`);
+    }
+    if (req.providerKey === 'gemini') {
+      const model = req.modelKey.trim() || 'veo-2.0-generate-001';
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:predictLongRunning`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({
+          instances: [{ prompt: req.prompt }],
+          parameters: {
+            aspectRatio: req.aspectRatio || '16:9',
+            durationSeconds: req.durationSeconds ?? 5,
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`Gemini Veo HTTP ${res.status}: ${redactSecrets(await res.text(), secrets).slice(0, 300)}`);
+      const data = (await res.json()) as { name?: string };
+      if (!data.name) throw new Error('Video generation API did not return an operation handle.');
+      return {
+        providerKey: 'gemini',
+        modelKey: model,
+        operationName: data.name,
+        status: 'running',
+      };
+    }
+    throw new Error(`Video generation requires a configured Gemini Veo model (e.g., veo-2.0-generate-001); "${req.providerKey}" does not expose a native video generation endpoint.`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function pollVideoGenerationOperation(
+  providerKey: AiProviderKey,
+  modelKey: string,
+  operationName: string,
+  apiKey: string,
+): Promise<AiVideoOperationStatus> {
+  if (providerKey !== 'gemini') {
+    return { providerKey, modelKey, operationName, status: 'failed', errorMessage: `Unsupported video provider ${providerKey}` };
+  }
+  const cleanOp = operationName.replace(/^\/+/, '');
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/${cleanOp}`, {
+    method: 'GET',
+    headers: { 'x-goog-api-key': apiKey },
+  });
+  if (!res.ok) {
+    return { providerKey, modelKey, operationName, status: 'failed', errorMessage: `Veo poll HTTP ${res.status}` };
+  }
+  const data = (await res.json()) as {
+    done?: boolean;
+    error?: { message?: string };
+    response?: {
+      generateVideoResponse?: {
+        generatedSamples?: Array<{ video?: { uri?: string; mimeType?: string } }>;
+      };
+    };
+  };
+  if (data.error?.message) {
+    return { providerKey, modelKey, operationName, status: 'failed', errorMessage: data.error.message };
+  }
+  if (!data.done) {
+    return { providerKey, modelKey, operationName, status: 'running' };
+  }
+  const sample = data.response?.generateVideoResponse?.generatedSamples?.[0]?.video;
+  return {
+    providerKey,
+    modelKey,
+    operationName,
+    status: sample?.uri ? 'succeeded' : 'failed',
+    videoUrl: sample?.uri,
+    mimeType: sample?.mimeType || 'video/mp4',
+    errorMessage: sample?.uri ? undefined : 'Operation finished without downloadable video URI.',
+  };
 }
 
 function estimateCost(

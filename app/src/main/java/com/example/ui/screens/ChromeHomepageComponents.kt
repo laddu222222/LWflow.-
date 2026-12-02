@@ -41,7 +41,10 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import android.app.DownloadManager
+import android.content.Intent
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.History
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -108,6 +112,7 @@ import com.example.domain.model.ALL_DISCOVER_TOPICS
 import com.example.domain.model.BrowserTabState
 import com.example.domain.model.ChromeBookmarkItem
 import com.example.domain.model.ChromeDiscoverArticle
+import com.example.domain.model.ChromeDownloadItem
 import com.example.domain.model.ChromeShortcutItem
 import com.example.domain.model.DiscoverFeedTab
 import com.example.domain.model.UiState
@@ -153,6 +158,8 @@ internal fun ChromeTopToolbar(
   onOpenSiteSettings: () -> Unit,
   onSharePage: () -> Unit,
   onSwitchToAutomation: () -> Unit,
+  downloadsCount: Int = 0,
+  onOpenDownloads: () -> Unit = {},
 ) {
   val isDark = isDarkSurfaceTheme()
   var showOverflowMenu by remember { mutableStateOf(false) }
@@ -396,6 +403,14 @@ internal fun ChromeTopToolbar(
               onClick = {
                 showOverflowMenu = false
                 onOpenHistory()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Downloads ($downloadsCount)") },
+              leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+              onClick = {
+                showOverflowMenu = false
+                onOpenDownloads()
               },
             )
             if (!isHomePage) {
@@ -1489,6 +1504,107 @@ internal fun ChromeDiscoverSettingsDialog(
       ) {
         Text("Done")
       }
+    },
+  )
+}
+
+@Composable
+internal fun ChromeDownloadsDialog(
+  downloads: List<ChromeDownloadItem>,
+  onRemoveDownload: (String) -> Unit,
+  onOpenSystemDownloads: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(Icons.Default.Download, contentDescription = null)
+        Text("Downloads (${downloads.size})")
+      }
+    },
+    text = {
+      if (downloads.isEmpty()) {
+        Text(
+          text = "No downloads yet. Files downloaded from websites in LWflow Chrome are queued via Android DownloadManager and appear here.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      } else {
+        Column(
+          modifier = Modifier.heightIn(max = 360.dp).fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            itemsIndexed(downloads, key = { _, d -> d.id }) { _, item ->
+              val sizeText =
+                if (item.contentLengthBytes > 0L) {
+                  val kb = (item.contentLengthBytes / 1024L).coerceAtLeast(1L)
+                  if (kb >= 1024L) "${kb / 1024L} MB" else "$kb KB"
+                } else {
+                  "Unknown size"
+                }
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth().testTag("chrome_download_row_${item.id}"),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    Icons.Default.Download,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Spacer(Modifier.width(8.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      item.fileName,
+                      style = MaterialTheme.typography.labelLarge,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      "${item.status} • $sizeText • ${item.mimeType}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  IconButton(
+                    onClick = { onRemoveDownload(item.id) },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                  ) {
+                    Icon(
+                      Icons.Default.DeleteOutline,
+                      contentDescription = "Remove download record",
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = onOpenSystemDownloads,
+        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("chrome_open_system_downloads_button"),
+      ) {
+        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Android Downloads")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Close") }
     },
   )
 }
