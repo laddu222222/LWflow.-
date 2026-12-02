@@ -5,8 +5,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 enum class AiConnectionMode(val wireValue: String, val label: String) {
-  CUSTOM("custom", "Custom"),
-  DIRECT_API("direct_api", "Direct API");
+  CUSTOM("custom", "Manual"),
+  DIRECT_API("direct_api", "Provider");
 
   companion object {
     fun fromWire(raw: String?): AiConnectionMode? =
@@ -15,7 +15,7 @@ enum class AiConnectionMode(val wireValue: String, val label: String) {
 }
 
 enum class AiModelConnectionStatus(val wireValue: String, val label: String) {
-  NOT_TESTED("not_tested", "Not Tested"),
+  NOT_TESTED("not_tested", "Not Connected"),
   TESTING("testing", "Testing"),
   CONNECTED("connected", "Connected"),
   FAILED("failed", "Failed"),
@@ -28,24 +28,30 @@ enum class AiModelConnectionStatus(val wireValue: String, val label: String) {
 }
 
 enum class AiProtocol(val wireValue: String, val displayLabel: String) {
-  OPENAI_COMPATIBLE("openai_compatible", "OpenAI-Compatible REST"),
-  ANTHROPIC_MESSAGES("anthropic_messages", "Anthropic Messages API"),
-  GOOGLE_GEMINI("google_gemini", "Google Gemini REST"),
-  HUGGING_FACE("hugging_face", "Hugging Face Inference API");
+  OPENAI_COMPATIBLE("openai_compatible", "OpenAI-Compatible API"),
+  ANTHROPIC_MESSAGES("anthropic_messages", "Anthropic-Compatible API"),
+  GOOGLE_GEMINI("google_gemini", "Google Gemini API"),
+  COHERE_CHAT("cohere_chat", "Cohere v2 Chat API"),
+  CUSTOM_REST("custom_rest", "Custom REST API");
 
   companion object {
     fun fromWire(raw: String?): AiProtocol =
       entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: OPENAI_COMPATIBLE
+
+    fun manualFormats(): List<AiProtocol> =
+      listOf(OPENAI_COMPATIBLE, ANTHROPIC_MESSAGES, CUSTOM_REST)
   }
 }
 
 data class AiModelConfig(
   val id: String = "aim_${UUID.randomUUID().toString().replace("-", "").take(12)}",
   val mode: AiConnectionMode,
+  val providerId: String = "",
   val modelName: String,
   val baseUrl: String = "",
   val resolvedProviderName: String = "",
   val resolvedProtocol: AiProtocol = AiProtocol.OPENAI_COMPATIBLE,
+  val customHeaders: Map<String, String> = emptyMap(),
   val maskedKeyHint: String = "",
   val hasKey: Boolean = false,
   val isActive: Boolean = false,
@@ -55,8 +61,11 @@ data class AiModelConfig(
   val lastTestedEpochMs: Long = 0L,
   val lastErrorMessage: String? = null,
 ) {
+  val requiresApiKey: Boolean
+    get() = !providerId.equals("ollama", ignoreCase = true)
+
   val isVerifiedConnected: Boolean
-    get() = status == AiModelConnectionStatus.CONNECTED && hasKey
+    get() = status == AiModelConnectionStatus.CONNECTED && (hasKey || !requiresApiKey)
 
   val isUsableForInference: Boolean
     get() = isVerifiedConnected && isActive
@@ -64,24 +73,26 @@ data class AiModelConfig(
   fun secretAlias(): String = "ai_model_$id"
 
   fun duplicateSignature(): String {
+    val normProvider = providerId.trim().lowercase()
     val normModel = modelName.trim().lowercase()
-    val normUrl =
-      if (mode == AiConnectionMode.CUSTOM) {
-        baseUrl.trim().trimEnd('/').lowercase()
-      } else {
-        ""
-      }
-    return "${mode.wireValue}|$normModel|$normUrl"
+    val normUrl = baseUrl.trim().trimEnd('/').lowercase()
+    return "${mode.wireValue}|$normProvider|$normModel|$normUrl"
   }
 
-  fun toJson(): JSONObject =
-    JSONObject()
+  fun toJson(): JSONObject {
+    val headersJson = JSONObject()
+    customHeaders.forEach { (k, v) ->
+      if (k.isNotBlank()) headersJson.put(k, v)
+    }
+    return JSONObject()
       .put("id", id)
       .put("mode", mode.wireValue)
+      .put("providerId", providerId)
       .put("modelName", modelName)
       .put("baseUrl", baseUrl)
       .put("resolvedProviderName", resolvedProviderName)
       .put("resolvedProtocol", resolvedProtocol.wireValue)
+      .put("customHeaders", headersJson)
       .put("maskedKeyHint", maskedKeyHint)
       .put("hasKey", hasKey)
       .put("isActive", isActive)
@@ -90,6 +101,7 @@ data class AiModelConfig(
       .put("lastResponseTimeMs", lastResponseTimeMs ?: JSONObject.NULL)
       .put("lastTestedEpochMs", lastTestedEpochMs)
       .put("lastErrorMessage", lastErrorMessage ?: JSONObject.NULL)
+  }
 
   companion object {
     fun fromJson(obj: JSONObject): AiModelConfig? {
@@ -97,6 +109,7 @@ data class AiModelConfig(
       val id = obj.optString("id").trim()
       val modelName = obj.optString("modelName").trim()
       if (id.isBlank() || modelName.isBlank()) return null
+      val providerId = obj.optString("providerId").trim()
       val rawStatus = AiModelConnectionStatus.fromWire(obj.optString("status"))
       val safeStatus =
         if (rawStatus == AiModelConnectionStatus.TESTING) AiModelConnectionStatus.NOT_TESTED else rawStatus
@@ -112,15 +125,28 @@ data class AiModelConfig(
         } else {
           null
         }
+      val headersObj = obj.optJSONObject("customHeaders")
+      val parsedHeaders =
+        buildMap {
+          headersObj?.keys()?.forEach { key ->
+            val cleanKey = key.trim()
+            if (cleanKey.isNotEmpty()) {
+              put(cleanKey, headersObj.optString(key))
+            }
+          }
+        }
       val hasKey = obj.optBoolean("hasKey", false)
-      val verifiedConnected = safeStatus == AiModelConnectionStatus.CONNECTED && hasKey
+      val requiresKey = !providerId.equals("ollama", ignoreCase = true)
+      val verifiedConnected = safeStatus == AiModelConnectionStatus.CONNECTED && (hasKey || !requiresKey)
       return AiModelConfig(
         id = id,
         mode = mode,
+        providerId = providerId,
         modelName = modelName,
-        baseUrl = if (mode == AiConnectionMode.CUSTOM) obj.optString("baseUrl").trim() else "",
+        baseUrl = obj.optString("baseUrl").trim(),
         resolvedProviderName = obj.optString("resolvedProviderName").trim(),
         resolvedProtocol = AiProtocol.fromWire(obj.optString("resolvedProtocol")),
+        customHeaders = parsedHeaders,
         maskedKeyHint = obj.optString("maskedKeyHint").trim(),
         hasKey = hasKey,
         isActive = verifiedConnected && obj.optBoolean("isActive", false),

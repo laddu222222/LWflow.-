@@ -42,9 +42,13 @@ class AiModelService(
     modelName: String,
     rawApiKey: String,
     rawBaseUrl: String,
+    providerId: String = "",
+    apiFormat: AiProtocol? = null,
+    customHeaders: Map<String, String> = emptyMap(),
   ): SaveModelOutcome {
     val cleanModel = modelName.trim()
     val cleanKey = rawApiKey.trim()
+    val cleanProviderId = providerId.trim()
     if (cleanModel.isEmpty()) {
       return SaveModelOutcome(
         updatedModels = existingModels,
@@ -54,8 +58,22 @@ class AiModelService(
       )
     }
 
+    val headersCheck = AiProviderRegistry.validateCustomHeaders(customHeaders)
+    if (headersCheck.isFailure) {
+      return SaveModelOutcome(
+        updatedModels = existingModels,
+        savedConfig = null,
+        testResult = null,
+        validationError = headersCheck.exceptionOrNull()?.message ?: "Invalid custom headers.",
+      )
+    }
+    val validHeaders = headersCheck.getOrThrow()
+
     val existingTarget = editingModelId?.let { id -> existingModels.firstOrNull { it.id == id } }
-    if (cleanKey.isEmpty() && (existingTarget == null || !existingTarget.hasKey)) {
+    val catalogProvider = AiProviderRegistry.findProviderById(cleanProviderId)
+    val requiresKey = catalogProvider?.requiresApiKey ?: true
+
+    if (requiresKey && cleanKey.isEmpty() && (existingTarget == null || !existingTarget.hasKey)) {
       return SaveModelOutcome(
         updatedModels = existingModels,
         savedConfig = null,
@@ -68,9 +86,17 @@ class AiModelService(
     val providerName: String
     val protocol: AiProtocol
 
-    when (mode) {
-      AiConnectionMode.CUSTOM -> {
-        val urlCheck = AiProviderRegistry.validateCustomEndpointUrl(rawBaseUrl)
+    when {
+      catalogProvider != null -> {
+        val candidateUrl =
+          if (catalogProvider.allowCustomBaseUrl && rawBaseUrl.isNotBlank()) rawBaseUrl
+          else catalogProvider.defaultBaseUrl
+        val urlCheck =
+          AiProviderRegistry.validateCustomEndpointUrl(
+            rawUrl = candidateUrl,
+            allowLocalHttp = catalogProvider.id == "ollama" || catalogProvider.allowCustomBaseUrl,
+            stripOpenAiSuffix = catalogProvider.protocol == AiProtocol.OPENAI_COMPATIBLE,
+          )
         if (urlCheck.isFailure) {
           return SaveModelOutcome(
             updatedModels = existingModels,
@@ -80,24 +106,38 @@ class AiModelService(
           )
         }
         normalizedUrl = urlCheck.getOrThrow()
-        providerName = "Custom HTTPS"
+        providerName = catalogProvider.name
+        protocol = catalogProvider.protocol
+      }
 
-        // Reject provider web UI URLs that are not API endpoints.
-        if (AiProviderRegistry.isKnownWebUiUrl(normalizedUrl)) {
+      mode == AiConnectionMode.CUSTOM -> {
+        val chosenFormat = apiFormat ?: AiProtocol.OPENAI_COMPATIBLE
+        val urlCheck =
+          AiProviderRegistry.validateCustomEndpointUrl(
+            rawUrl = rawBaseUrl,
+            allowLocalHttp = false,
+            stripOpenAiSuffix = chosenFormat == AiProtocol.OPENAI_COMPATIBLE,
+          )
+        if (urlCheck.isFailure) {
           return SaveModelOutcome(
             updatedModels = existingModels,
             savedConfig = null,
             testResult = null,
-            validationError =
-              "${normalizedUrl} is a provider website, not an API endpoint. " +
-              "For Google Gemini, use https://generativelanguage.googleapis.com/v1beta as the Base URL.",
+            validationError = urlCheck.exceptionOrNull()?.message ?: "Invalid Base URL.",
           )
         }
-
-        // Detect the protocol from the URL host instead of forcing OpenAI-compatible.
-        protocol = AiProviderRegistry.detectProtocolFromUrl(normalizedUrl)
+        normalizedUrl = urlCheck.getOrThrow()
+        providerName =
+          when (chosenFormat) {
+            AiProtocol.OPENAI_COMPATIBLE -> "Manual OpenAI-Compatible"
+            AiProtocol.ANTHROPIC_MESSAGES -> "Manual Anthropic-Compatible"
+            AiProtocol.CUSTOM_REST -> "Manual Custom REST"
+            else -> chosenFormat.displayLabel
+          }
+        protocol = chosenFormat
       }
-      AiConnectionMode.DIRECT_API -> {
+
+      else -> {
         val resolved = AiProviderRegistry.resolveDirectApiProvider(cleanModel)
         if (resolved.isFailure) {
           return SaveModelOutcome(
@@ -108,7 +148,7 @@ class AiModelService(
           )
         }
         val spec = resolved.getOrThrow()
-        normalizedUrl = ""
+        normalizedUrl = spec.baseUrl
         providerName = spec.providerName
         protocol = spec.protocol
       }
@@ -117,10 +157,12 @@ class AiModelService(
     val candidateDraft =
       (existingTarget ?: AiModelConfig(mode = mode, modelName = cleanModel)).copy(
         mode = mode,
+        providerId = catalogProvider?.id ?: cleanProviderId,
         modelName = cleanModel,
         baseUrl = normalizedUrl,
         resolvedProviderName = providerName,
         resolvedProtocol = protocol,
+        customHeaders = validHeaders,
       )
 
     val duplicate =
@@ -132,26 +174,33 @@ class AiModelService(
         updatedModels = existingModels,
         savedConfig = null,
         testResult = null,
-        validationError = "A ${mode.label} configuration for '$cleanModel' already exists.",
+        validationError = "A configuration for '$cleanModel' on $providerName already exists.",
       )
     }
 
-    val effectiveKey =
-      if (cleanKey.isNotEmpty()) {
-        if (!secretStore.storeSecret(candidateDraft.secretAlias(), cleanKey)) {
-          return SaveModelOutcome(
-            updatedModels = existingModels,
-            savedConfig = null,
-            testResult = null,
-            validationError = "Unable to store API Key securely in Android Keystore.",
-          )
-        }
-        cleanKey
-      } else {
-        secretStore.readSecret(candidateDraft.secretAlias())?.trim().orEmpty()
+    val effectiveKey: String
+    val hasStoredKey: Boolean
+    if (cleanKey.isNotEmpty()) {
+      if (!secretStore.storeSecret(candidateDraft.secretAlias(), cleanKey)) {
+        return SaveModelOutcome(
+          updatedModels = existingModels,
+          savedConfig = null,
+          testResult = null,
+          validationError = "Unable to store API Key securely in Android Keystore.",
+        )
       }
+      effectiveKey = cleanKey
+      hasStoredKey = true
+    } else if (!requiresKey) {
+      val prev = secretStore.readSecret(candidateDraft.secretAlias())?.trim().orEmpty()
+      effectiveKey = prev
+      hasStoredKey = prev.isNotEmpty()
+    } else {
+      effectiveKey = secretStore.readSecret(candidateDraft.secretAlias())?.trim().orEmpty()
+      hasStoredKey = effectiveKey.isNotEmpty()
+    }
 
-    if (effectiveKey.isEmpty()) {
+    if (requiresKey && effectiveKey.isEmpty()) {
       return SaveModelOutcome(
         updatedModels = existingModels,
         savedConfig = null,
@@ -173,8 +222,8 @@ class AiModelService(
 
     val finalConfig =
       candidateDraft.copy(
-        hasKey = true,
-        maskedKeyHint = AndroidKeystoreVault.maskSecret(effectiveKey),
+        hasKey = hasStoredKey,
+        maskedKeyHint = if (effectiveKey.isNotEmpty()) AndroidKeystoreVault.maskSecret(effectiveKey) else "",
         status = if (testResult.ok) AiModelConnectionStatus.CONNECTED else AiModelConnectionStatus.FAILED,
         isActive = shouldBeActive,
         isDefault = shouldBeDefault,
@@ -215,7 +264,7 @@ class AiModelService(
         ?: return SaveModelOutcome(existingModels, null, null, "Model configuration not found.")
 
     val key = secretStore.readSecret(target.secretAlias())?.trim().orEmpty()
-    if (key.isEmpty()) {
+    if (target.requiresApiKey && key.isEmpty()) {
       val failed =
         target.copy(
           hasKey = false,
@@ -247,8 +296,8 @@ class AiModelService(
 
     val updatedTarget =
       target.copy(
-        hasKey = true,
-        maskedKeyHint = AndroidKeystoreVault.maskSecret(key),
+        hasKey = key.isNotEmpty(),
+        maskedKeyHint = if (key.isNotEmpty()) AndroidKeystoreVault.maskSecret(key) else "",
         status = if (testResult.ok) AiModelConnectionStatus.CONNECTED else AiModelConnectionStatus.FAILED,
         isActive = nextActive,
         isDefault = nextDefault,
@@ -382,7 +431,7 @@ class AiModelService(
   ): Result<AiGenerationResponse> {
     val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
     val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
-    if (apiKey.isEmpty()) {
+    if (resolved.requiresApiKey && apiKey.isEmpty()) {
       return Result.failure(
         NoConnectedAiModelException("API Key for '${resolved.modelName}' is missing. Reconnect it in AI Models.")
       )

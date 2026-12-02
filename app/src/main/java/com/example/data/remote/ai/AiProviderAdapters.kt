@@ -62,14 +62,15 @@ class AiAdapterRouter(
   private val openAiAdapter = OpenAiCompatibleAdapter(httpClient)
   private val anthropicAdapter = AnthropicMessagesAdapter(httpClient)
   private val geminiAdapter = GoogleGeminiRestAdapter(httpClient)
-  private val huggingFaceAdapter = HuggingFaceAdapter(httpClient)
+  private val cohereAdapter = CohereChatAdapter(httpClient)
+  private val customRestAdapter = CustomRestAdapter(httpClient)
 
   suspend fun testConnection(
     config: AiModelConfig,
     apiKey: String,
   ): AiConnectionTestResult {
     val cleanKey = apiKey.trim()
-    if (cleanKey.isEmpty()) {
+    if (cleanKey.isEmpty() && config.requiresApiKey) {
       return AiConnectionTestResult(
         ok = false,
         httpStatusCode = 0,
@@ -104,7 +105,7 @@ class AiAdapterRouter(
     expectJson: Boolean = false,
   ): Result<AiGenerationResponse> {
     val cleanKey = apiKey.trim()
-    if (cleanKey.isEmpty()) {
+    if (cleanKey.isEmpty() && config.requiresApiKey) {
       return Result.failure(IllegalStateException("Missing API Key for '${config.modelName}'."))
     }
     val (endpointBaseUrl, protocol) =
@@ -132,15 +133,30 @@ class AiAdapterRouter(
       AiProtocol.OPENAI_COMPATIBLE -> openAiAdapter
       AiProtocol.ANTHROPIC_MESSAGES -> anthropicAdapter
       AiProtocol.GOOGLE_GEMINI -> geminiAdapter
-      AiProtocol.HUGGING_FACE -> huggingFaceAdapter
+      AiProtocol.COHERE_CHAT -> cohereAdapter
+      AiProtocol.CUSTOM_REST -> customRestAdapter
     }
 
-  private fun resolveEndpointAndProtocol(config: AiModelConfig): Result<Pair<String, AiProtocol>> =
-    when (config.mode) {
+  private fun resolveEndpointAndProtocol(config: AiModelConfig): Result<Pair<String, AiProtocol>> {
+    val catalogProvider = AiProviderRegistry.findProviderById(config.providerId)
+    if (catalogProvider != null) {
+      val chosenUrl = config.baseUrl.trim().ifBlank { catalogProvider.defaultBaseUrl }
+      val allowLocal = catalogProvider.id == "ollama" || catalogProvider.allowCustomBaseUrl
+      return AiProviderRegistry.validateCustomEndpointUrl(
+        rawUrl = chosenUrl,
+        allowLocalHttp = allowLocal,
+        stripOpenAiSuffix = catalogProvider.protocol == AiProtocol.OPENAI_COMPATIBLE,
+      ).map { validUrl -> validUrl to catalogProvider.protocol }
+    }
+
+    return when (config.mode) {
       AiConnectionMode.CUSTOM -> {
-        AiProviderRegistry.validateCustomEndpointUrl(config.baseUrl).map { validUrl ->
-          validUrl to AiProviderRegistry.detectProtocolFromUrl(validUrl)
-        }
+        val protocol = config.resolvedProtocol
+        AiProviderRegistry.validateCustomEndpointUrl(
+          rawUrl = config.baseUrl,
+          allowLocalHttp = false,
+          stripOpenAiSuffix = protocol == AiProtocol.OPENAI_COMPATIBLE,
+        ).map { validUrl -> validUrl to protocol }
       }
       AiConnectionMode.DIRECT_API -> {
         AiProviderRegistry.resolveDirectApiProvider(config.modelName).map { spec ->
@@ -148,6 +164,7 @@ class AiAdapterRouter(
         }
       }
     }
+  }
 
   companion object {
     fun defaultOkHttpClient(): OkHttpClient =
@@ -159,11 +176,40 @@ class AiAdapterRouter(
   }
 }
 
+internal fun effectiveHeadersFor(config: AiModelConfig): Map<String, String> {
+  val providerDefaults = AiProviderRegistry.findProviderById(config.providerId)?.defaultHeaders.orEmpty()
+  return buildMap {
+    putAll(providerDefaults)
+    putAll(config.customHeaders)
+  }
+}
+
+internal fun Request.Builder.applyExtraHeaders(
+  headers: Map<String, String>,
+  skipReservedContentHeaders: Boolean = true,
+): Request.Builder {
+  headers.forEach { (rawKey, rawValue) ->
+    val key = rawKey.trim()
+    val value = rawValue.trim()
+    if (key.isEmpty()) return@forEach
+    if (skipReservedContentHeaders &&
+      (key.equals("Content-Type", ignoreCase = true) || key.equals("Accept", ignoreCase = true))
+    ) {
+      return@forEach
+    }
+    header(key, value)
+  }
+  return this
+}
+
 internal class OpenAiCompatibleAdapter(
   private val httpClient: OkHttpClient,
 ) : AiProviderAdapter {
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+  /**
+   * Validates via an actual model completion response — never marks Connected from GET /models or bare HTTP 200.
+   */
   override suspend fun testConnection(
     config: AiModelConfig,
     endpointBaseUrl: String,
@@ -171,59 +217,19 @@ internal class OpenAiCompatibleAdapter(
   ): AiConnectionTestResult =
     withContext(Dispatchers.IO) {
       val startedAt = System.currentTimeMillis()
-      val secrets = listOf(apiKey)
+      val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
       try {
-        withTimeout(20_000L) {
-          val encodedModel = URLEncoder.encode(config.modelName.trim(), Charsets.UTF_8.name())
-          val modelCheckReq =
-            Request.Builder()
-              .url("$endpointBaseUrl/models/$encodedModel")
-              .get()
-              .header("Accept", "application/json")
-              .header("Authorization", "Bearer $apiKey")
-              .build()
-
-          httpClient.newCall(modelCheckReq).execute().use { resp ->
-            val rawBody = resp.body?.string().orEmpty()
-            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            if (resp.isSuccessful && isValidModelMetadataJson(rawBody)) {
-              return@withTimeout AiConnectionTestResult(
-                ok = true,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-              )
-            }
-            if (resp.code == 401 || resp.code == 403) {
-              return@withTimeout AiConnectionTestResult(
-                ok = false,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-                errorMessage = extractHttpErrorMessage(resp.code, rawBody, secrets),
-              )
-            }
-            // Some OpenAI-compatible gateways do not expose GET /models/{id}; validate inference directly.
-            if (resp.code != 404 && resp.code != 405 && resp.code != 501 && config.mode == AiConnectionMode.DIRECT_API) {
-              return@withTimeout AiConnectionTestResult(
-                ok = false,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-                errorMessage = extractHttpErrorMessage(resp.code, rawBody, secrets),
-              )
-            }
-          }
-
+        withTimeout(25_000L) {
           val pingResult =
             executeChatCompletion(
+              config = config,
               endpointBaseUrl = endpointBaseUrl,
               modelName = config.modelName.trim(),
               apiKey = apiKey,
               systemPrompt = "",
               messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
               temperature = 0f,
-              maxTokens = 1,
+              maxTokens = 32,
               expectJson = false,
             )
           val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
@@ -272,7 +278,7 @@ internal class OpenAiCompatibleAdapter(
   ): Result<AiGenerationResponse> =
     withContext(Dispatchers.IO) {
       val startedAt = System.currentTimeMillis()
-      val secrets = listOf(apiKey)
+      val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
       var useJsonFormat = expectJson
       var lastError: Throwable? = null
 
@@ -281,6 +287,7 @@ internal class OpenAiCompatibleAdapter(
           for (attempt in 1..3) {
             val result =
               executeChatCompletion(
+                config = config,
                 endpointBaseUrl = endpointBaseUrl,
                 modelName = config.modelName.trim(),
                 apiKey = apiKey,
@@ -336,6 +343,7 @@ internal class OpenAiCompatibleAdapter(
     }
 
   private fun executeChatCompletion(
+    config: AiModelConfig,
     endpointBaseUrl: String,
     modelName: String,
     apiKey: String,
@@ -345,7 +353,7 @@ internal class OpenAiCompatibleAdapter(
     maxTokens: Int,
     expectJson: Boolean,
   ): Result<String> {
-    val secrets = listOf(apiKey)
+    val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
     val msgArray = JSONArray()
     if (systemPrompt.isNotBlank()) {
       msgArray.put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -374,37 +382,31 @@ internal class OpenAiCompatibleAdapter(
       payload.put("response_format", JSONObject().put("type", "json_object"))
     }
 
-    val request =
+    val builder =
       Request.Builder()
         .url("$endpointBaseUrl/chat/completions")
         .post(payload.toString().toRequestBody(jsonMediaType))
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
-        .header("Authorization", "Bearer $apiKey")
-        .build()
+    if (apiKey.isNotBlank()) {
+      builder.header("Authorization", "Bearer $apiKey")
+    }
+    builder.applyExtraHeaders(effectiveHeadersFor(config))
 
     return try {
-      httpClient.newCall(request).execute().use { resp ->
+      httpClient.newCall(builder.build()).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
         if (!resp.isSuccessful) {
           return Result.failure(
             HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, rawBody, secrets))
           )
         }
-        // The endpoint returned HTML (a web page) instead of JSON — the user likely
-        // pointed at a provider website instead of its API endpoint.
-        if (isLikelyHtmlResponse(rawBody)) {
-          return Result.failure(
-            IllegalStateException(
-              "Endpoint returned a web page instead of JSON. This looks like a provider website, " +
-              "not an API endpoint. For Google Gemini, use https://generativelanguage.googleapis.com/v1beta " +
-              "as the Base URL."
-            )
-          )
+        extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
+          return Result.failure(HttpStatusException(resp.code, embeddedErr))
         }
         val parsed = parseOpenAiText(rawBody)
         if (parsed.isEmpty()) {
-          Result.failure(IllegalStateException("Endpoint returned HTTP ${resp.code} without valid message choices."))
+          Result.failure(IllegalStateException("Endpoint returned HTTP ${resp.code} without a valid model response."))
         } else {
           Result.success(parsed)
         }
@@ -418,42 +420,28 @@ internal class OpenAiCompatibleAdapter(
     }
   }
 
-  private fun isValidModelMetadataJson(rawBody: String): Boolean =
-    runCatching {
-      val obj = JSONObject(rawBody)
-      obj.has("id") || obj.has("data") || obj.has("object")
-    }.getOrDefault(false)
-
-  /**
-   * Returns true when [rawBody] looks like an HTML web page rather than a JSON API response.
-   * Used to surface a clearer error when a user points the app at a provider's website
-   * instead of its API endpoint.
-   */
-  private fun isLikelyHtmlResponse(rawBody: String): Boolean {
-    val trimmed = rawBody.trim()
-    return trimmed.startsWith("<!DOCTYPE") ||
-      trimmed.startsWith("<html") ||
-      trimmed.startsWith("<HTML") ||
-      trimmed.startsWith("<!doctype")
-  }
-
   private fun parseOpenAiText(rawBody: String): String =
     runCatching {
       val root = JSONObject(rawBody)
       val choices = root.optJSONArray("choices") ?: return ""
       if (choices.length() == 0) return ""
-      val msg = choices.optJSONObject(0)?.optJSONObject("message") ?: return ""
-      val contentAny = msg.opt("content")
-      when (contentAny) {
-        is String -> contentAny.trim()
-        is JSONArray ->
-          buildString {
-            for (i in 0 until contentAny.length()) {
-              val part = contentAny.optJSONObject(i) ?: continue
-              append(part.optString("text"))
-            }
-          }.trim()
-        else -> ""
+      val first = choices.optJSONObject(0) ?: return ""
+      val msg = first.optJSONObject("message")
+      if (msg != null) {
+        val contentAny = msg.opt("content")
+        when (contentAny) {
+          is String -> contentAny.trim()
+          is JSONArray ->
+            buildString {
+              for (i in 0 until contentAny.length()) {
+                val part = contentAny.optJSONObject(i) ?: continue
+                append(part.optString("text"))
+              }
+            }.trim()
+          else -> msg.optString("reasoning_content").trim()
+        }
+      } else {
+        first.optString("text").trim()
       }
     }.getOrDefault("")
 }
@@ -472,48 +460,17 @@ internal class AnthropicMessagesAdapter(
       val startedAt = System.currentTimeMillis()
       val secrets = listOf(apiKey)
       try {
-        withTimeout(20_000L) {
-          val encodedModel = URLEncoder.encode(config.modelName.trim(), Charsets.UTF_8.name())
-          val modelReq =
-            Request.Builder()
-              .url("$endpointBaseUrl/models/$encodedModel")
-              .get()
-              .header("Accept", "application/json")
-              .header("x-api-key", apiKey)
-              .header("anthropic-version", ANTHROPIC_VERSION)
-              .build()
-
-          httpClient.newCall(modelReq).execute().use { resp ->
-            val rawBody = resp.body?.string().orEmpty()
-            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            if (resp.isSuccessful && runCatching { JSONObject(rawBody).has("id") }.getOrDefault(false)) {
-              return@withTimeout AiConnectionTestResult(
-                ok = true,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-              )
-            }
-            if (resp.code == 401 || resp.code == 403 || resp.code == 404) {
-              return@withTimeout AiConnectionTestResult(
-                ok = false,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-                errorMessage = extractHttpErrorMessage(resp.code, rawBody, secrets),
-              )
-            }
-          }
-
+        withTimeout(25_000L) {
           val ping =
             executeMessagesCall(
+              config = config,
               endpointBaseUrl = endpointBaseUrl,
               modelName = config.modelName.trim(),
               apiKey = apiKey,
               systemPrompt = "",
               messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
               temperature = 0f,
-              maxTokens = 1,
+              maxTokens = 32,
             )
           val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
           if (ping.isSuccess) {
@@ -567,6 +524,7 @@ internal class AnthropicMessagesAdapter(
           for (attempt in 1..3) {
             val res =
               executeMessagesCall(
+                config = config,
                 endpointBaseUrl = endpointBaseUrl,
                 modelName = config.modelName.trim(),
                 apiKey = apiKey,
@@ -617,6 +575,7 @@ internal class AnthropicMessagesAdapter(
     }
 
   private fun executeMessagesCall(
+    config: AiModelConfig,
     endpointBaseUrl: String,
     modelName: String,
     apiKey: String,
@@ -652,6 +611,7 @@ internal class AnthropicMessagesAdapter(
         .header("Content-Type", "application/json")
         .header("x-api-key", apiKey)
         .header("anthropic-version", ANTHROPIC_VERSION)
+        .applyExtraHeaders(effectiveHeadersFor(config))
         .build()
 
     return try {
@@ -662,9 +622,12 @@ internal class AnthropicMessagesAdapter(
             HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, rawBody, secrets))
           )
         }
+        extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
+          return Result.failure(HttpStatusException(resp.code, embeddedErr))
+        }
         val text = parseAnthropicText(rawBody)
         if (text.isEmpty()) {
-          Result.failure(IllegalStateException("Anthropic returned HTTP ${resp.code} with empty content."))
+          Result.failure(IllegalStateException("Anthropic returned HTTP ${resp.code} without a valid model response."))
         } else {
           Result.success(text)
         }
@@ -701,6 +664,9 @@ internal class GoogleGeminiRestAdapter(
 ) : AiProviderAdapter {
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+  /**
+   * Validates via actual generateContent inference — never marks Connected solely from GET /models metadata.
+   */
   override suspend fun testConnection(
     config: AiModelConfig,
     endpointBaseUrl: String,
@@ -710,35 +676,36 @@ internal class GoogleGeminiRestAdapter(
       val startedAt = System.currentTimeMillis()
       val secrets = listOf(apiKey)
       try {
-        withTimeout(20_000L) {
-          val encodedModel = URLEncoder.encode(config.modelName.trim(), Charsets.UTF_8.name())
-          val request =
-            Request.Builder()
-              .url("$endpointBaseUrl/models/$encodedModel")
-              .get()
-              .header("Accept", "application/json")
-              .header("x-goog-api-key", apiKey)
-              .build()
-
-          httpClient.newCall(request).execute().use { resp ->
-            val rawBody = resp.body?.string().orEmpty()
-            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            if (resp.isSuccessful && runCatching { JSONObject(rawBody).has("name") }.getOrDefault(false)) {
-              AiConnectionTestResult(
-                ok = true,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-              )
-            } else {
-              AiConnectionTestResult(
-                ok = false,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-                errorMessage = extractHttpErrorMessage(resp.code, rawBody, secrets),
-              )
-            }
+        withTimeout(25_000L) {
+          val ping =
+            executeGenerateContent(
+              config = config,
+              endpointBaseUrl = endpointBaseUrl,
+              modelName = config.modelName.trim(),
+              apiKey = apiKey,
+              systemPrompt = "",
+              messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
+              temperature = 0f,
+              maxTokens = 32,
+              expectJson = false,
+            )
+          val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+          if (ping.isSuccess) {
+            AiConnectionTestResult(
+              ok = true,
+              httpStatusCode = 200,
+              responseTimeMs = elapsed,
+              testedAtEpochMs = System.currentTimeMillis(),
+            )
+          } else {
+            val err = ping.exceptionOrNull()
+            AiConnectionTestResult(
+              ok = false,
+              httpStatusCode = (err as? HttpStatusException)?.statusCode ?: 0,
+              responseTimeMs = elapsed,
+              testedAtEpochMs = System.currentTimeMillis(),
+              errorMessage = AiProviderRegistry.sanitizeErrorForUi(err?.message ?: "Gemini connection failed", secrets),
+            )
           }
         }
       } catch (e: CancellationException) {
@@ -774,6 +741,7 @@ internal class GoogleGeminiRestAdapter(
           for (attempt in 1..3) {
             val res =
               executeGenerateContent(
+                config = config,
                 endpointBaseUrl = endpointBaseUrl,
                 modelName = config.modelName.trim(),
                 apiKey = apiKey,
@@ -825,6 +793,7 @@ internal class GoogleGeminiRestAdapter(
     }
 
   private fun executeGenerateContent(
+    config: AiModelConfig,
     endpointBaseUrl: String,
     modelName: String,
     apiKey: String,
@@ -868,6 +837,7 @@ internal class GoogleGeminiRestAdapter(
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .header("x-goog-api-key", apiKey)
+        .applyExtraHeaders(effectiveHeadersFor(config))
         .build()
 
     return try {
@@ -877,6 +847,9 @@ internal class GoogleGeminiRestAdapter(
           return Result.failure(
             HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, rawBody, secrets))
           )
+        }
+        extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
+          return Result.failure(HttpStatusException(resp.code, embeddedErr))
         }
         val text = parseGeminiText(rawBody)
         if (text.isEmpty()) {
@@ -908,7 +881,7 @@ internal class GoogleGeminiRestAdapter(
     }.getOrDefault("")
 }
 
-internal class HuggingFaceAdapter(
+internal class CohereChatAdapter(
   private val httpClient: OkHttpClient,
 ) : AiProviderAdapter {
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -922,58 +895,34 @@ internal class HuggingFaceAdapter(
       val startedAt = System.currentTimeMillis()
       val secrets = listOf(apiKey)
       try {
-        withTimeout(30_000L) {
-          val encodedModel = URLEncoder.encode(config.modelName.trim(), Charsets.UTF_8.name())
-          val url = if (endpointBaseUrl.contains("/models/")) {
-            endpointBaseUrl
-          } else {
-            "$endpointBaseUrl/models/$encodedModel"
-          }
-          val payload =
-            JSONObject()
-              .put("inputs", "Reply with OK.")
-              .put(
-                "parameters",
-                JSONObject().put("max_new_tokens", 10).put("temperature", 0.0)
-              )
-          val request =
-            Request.Builder()
-              .url(url)
-              .post(payload.toString().toRequestBody(jsonMediaType))
-              .header("Accept", "application/json")
-              .header("Content-Type", "application/json")
-              .header("Authorization", "Bearer $apiKey")
-              .build()
-
-          httpClient.newCall(request).execute().use { resp ->
-            val rawBody = resp.body?.string().orEmpty()
-            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            if (resp.isSuccessful && parseHfText(rawBody).isNotEmpty()) {
-              return@withTimeout AiConnectionTestResult(
-                ok = true,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-              )
-            }
-            if (resp.code == 401 || resp.code == 403) {
-              return@withTimeout AiConnectionTestResult(
-                ok = false,
-                httpStatusCode = resp.code,
-                responseTimeMs = elapsed,
-                testedAtEpochMs = System.currentTimeMillis(),
-                errorMessage = extractHttpErrorMessage(resp.code, rawBody, secrets),
-              )
-            }
-            return@withTimeout AiConnectionTestResult(
-              ok = false,
-              httpStatusCode = resp.code,
+        withTimeout(25_000L) {
+          val ping =
+            executeCohereChat(
+              config = config,
+              endpointBaseUrl = endpointBaseUrl,
+              modelName = config.modelName.trim(),
+              apiKey = apiKey,
+              systemPrompt = "",
+              messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
+              temperature = 0f,
+              maxTokens = 32,
+            )
+          val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+          if (ping.isSuccess) {
+            AiConnectionTestResult(
+              ok = true,
+              httpStatusCode = 200,
               responseTimeMs = elapsed,
               testedAtEpochMs = System.currentTimeMillis(),
-              errorMessage = AiProviderRegistry.sanitizeErrorForUi(
-                "Hugging Face returned HTTP ${resp.code}: ${parseHfError(rawBody).ifBlank { rawBody.take(200) }}",
-                secrets,
-              ),
+            )
+          } else {
+            val err = ping.exceptionOrNull()
+            AiConnectionTestResult(
+              ok = false,
+              httpStatusCode = (err as? HttpStatusException)?.statusCode ?: 0,
+              responseTimeMs = elapsed,
+              testedAtEpochMs = System.currentTimeMillis(),
+              errorMessage = AiProviderRegistry.sanitizeErrorForUi(err?.message ?: "Cohere connection failed", secrets),
             )
           }
         }
@@ -986,10 +935,7 @@ internal class HuggingFaceAdapter(
           httpStatusCode = 0,
           responseTimeMs = elapsed,
           testedAtEpochMs = System.currentTimeMillis(),
-          errorMessage = AiProviderRegistry.sanitizeErrorForUi(
-            e.localizedMessage ?: "Hugging Face connection failed",
-            secrets,
-          ),
+          errorMessage = AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Network error", secrets),
         )
       }
     }
@@ -1012,7 +958,8 @@ internal class HuggingFaceAdapter(
         withTimeout(65_000L) {
           for (attempt in 1..3) {
             val res =
-              executeHfInference(
+              executeCohereChat(
+                config = config,
                 endpointBaseUrl = endpointBaseUrl,
                 modelName = config.modelName.trim(),
                 apiKey = apiKey,
@@ -1020,7 +967,6 @@ internal class HuggingFaceAdapter(
                 messages = messages,
                 temperature = temperature,
                 maxTokens = maxTokens,
-                expectJson = expectJson,
               )
             if (res.isSuccess) {
               val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
@@ -1040,7 +986,7 @@ internal class HuggingFaceAdapter(
             if (!retryable || attempt == 3) {
               return@withTimeout Result.failure(
                 IllegalStateException(
-                  AiProviderRegistry.sanitizeErrorForUi(err?.message ?: "Hugging Face request failed", secrets)
+                  AiProviderRegistry.sanitizeErrorForUi(err?.message ?: "Cohere request failed", secrets)
                 )
               )
             }
@@ -1048,7 +994,7 @@ internal class HuggingFaceAdapter(
           }
           Result.failure(
             IllegalStateException(
-              AiProviderRegistry.sanitizeErrorForUi(lastError?.message ?: "Hugging Face request failed", secrets)
+              AiProviderRegistry.sanitizeErrorForUi(lastError?.message ?: "Cohere request failed", secrets)
             )
           )
         }
@@ -1057,13 +1003,14 @@ internal class HuggingFaceAdapter(
       } catch (e: Exception) {
         Result.failure(
           IllegalStateException(
-            AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Hugging Face request failed", secrets)
+            AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Cohere request failed", secrets)
           )
         )
       }
     }
 
-  private fun executeHfInference(
+  private fun executeCohereChat(
+    config: AiModelConfig,
     endpointBaseUrl: String,
     modelName: String,
     apiKey: String,
@@ -1071,62 +1018,283 @@ internal class HuggingFaceAdapter(
     messages: List<AiChatTurn>,
     temperature: Float,
     maxTokens: Int,
-    expectJson: Boolean,
   ): Result<String> {
     val secrets = listOf(apiKey)
-    val url = if (endpointBaseUrl.contains("/models/")) {
-      endpointBaseUrl
-    } else {
-      "$endpointBaseUrl/models/${URLEncoder.encode(modelName, Charsets.UTF_8.name())}"
-    }
-
-    val promptBuilder = StringBuilder()
+    val msgArr = JSONArray()
     if (systemPrompt.isNotBlank()) {
-      promptBuilder.append(systemPrompt).append("\n\n")
+      msgArr.put(JSONObject().put("role", "system").put("content", systemPrompt))
     }
     messages.forEach { turn ->
-      val role = if (turn.isUser) "User" else "Assistant"
-      promptBuilder.append("$role: ${turn.text}\n")
+      msgArr.put(
+        JSONObject()
+          .put("role", if (turn.isUser) "user" else "assistant")
+          .put("content", turn.text)
+      )
     }
-    promptBuilder.append("Assistant: ")
-    val prompt = promptBuilder.toString()
-
-    val parameters = JSONObject()
-      .put("max_new_tokens", maxTokens.coerceAtLeast(1))
-      .put("temperature", temperature.coerceIn(0.0f, 2.0f).toDouble())
-      .put("return_full_text", false)
-    if (expectJson) {
-      parameters.put("response_format", JSONObject().put("type", "json_object"))
-    }
-
     val payload =
       JSONObject()
-        .put("inputs", prompt)
-        .put("parameters", parameters)
+        .put("model", modelName)
+        .put("messages", msgArr)
+        .put("temperature", temperature.coerceIn(0f, 1f).toDouble())
+        .put("max_tokens", maxTokens.coerceAtLeast(1))
 
-    val request =
+    val req =
       Request.Builder()
-        .url(url)
+        .url("$endpointBaseUrl/chat")
         .post(payload.toString().toRequestBody(jsonMediaType))
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .header("Authorization", "Bearer $apiKey")
+        .applyExtraHeaders(effectiveHeadersFor(config))
         .build()
 
     return try {
-      httpClient.newCall(request).execute().use { resp ->
+      httpClient.newCall(req).execute().use { resp ->
         val rawBody = resp.body?.string().orEmpty()
         if (!resp.isSuccessful) {
           return Result.failure(
             HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, rawBody, secrets))
           )
         }
-        val text = parseHfText(rawBody)
+        extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
+          return Result.failure(HttpStatusException(resp.code, embeddedErr))
+        }
+        val text = parseCohereText(rawBody)
         if (text.isEmpty()) {
-          return Result.failure(
-            IllegalStateException(
-              "Hugging Face returned HTTP ${resp.code} with no generated text."
+          Result.failure(IllegalStateException("Cohere returned HTTP ${resp.code} without a valid model response."))
+        } else {
+          Result.success(text)
+        }
+      }
+    } catch (e: IOException) {
+      Result.failure(e)
+    } catch (e: Exception) {
+      Result.failure(
+        IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Invalid Cohere response", secrets))
+      )
+    }
+  }
+
+  private fun parseCohereText(rawBody: String): String =
+    runCatching {
+      val root = JSONObject(rawBody)
+      val message = root.optJSONObject("message")
+      if (message != null) {
+        val contentArr = message.optJSONArray("content")
+        if (contentArr != null) {
+          val joined =
+            buildString {
+              for (i in 0 until contentArr.length()) {
+                val block = contentArr.optJSONObject(i) ?: continue
+                append(block.optString("text"))
+              }
+            }.trim()
+          if (joined.isNotEmpty()) return joined
+        }
+        val directStr = message.optString("text").trim()
+        if (directStr.isNotEmpty()) return directStr
+      }
+      root.optString("text").trim()
+    }.getOrDefault("")
+}
+
+internal class CustomRestAdapter(
+  private val httpClient: OkHttpClient,
+) : AiProviderAdapter {
+  private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+  override suspend fun testConnection(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    apiKey: String,
+  ): AiConnectionTestResult =
+    withContext(Dispatchers.IO) {
+      val startedAt = System.currentTimeMillis()
+      val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
+      try {
+        withTimeout(25_000L) {
+          val ping =
+            executeCustomRestCall(
+              config = config,
+              endpointUrl = endpointBaseUrl,
+              modelName = config.modelName.trim(),
+              apiKey = apiKey,
+              systemPrompt = "",
+              messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
+              temperature = 0f,
+              maxTokens = 32,
             )
+          val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+          if (ping.isSuccess) {
+            AiConnectionTestResult(
+              ok = true,
+              httpStatusCode = 200,
+              responseTimeMs = elapsed,
+              testedAtEpochMs = System.currentTimeMillis(),
+            )
+          } else {
+            val err = ping.exceptionOrNull()
+            AiConnectionTestResult(
+              ok = false,
+              httpStatusCode = (err as? HttpStatusException)?.statusCode ?: 0,
+              responseTimeMs = elapsed,
+              testedAtEpochMs = System.currentTimeMillis(),
+              errorMessage = AiProviderRegistry.sanitizeErrorForUi(err?.message ?: "Custom REST validation failed", secrets),
+            )
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        AiConnectionTestResult(
+          ok = false,
+          httpStatusCode = 0,
+          responseTimeMs = elapsed,
+          testedAtEpochMs = System.currentTimeMillis(),
+          errorMessage = AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Network error", secrets),
+        )
+      }
+    }
+
+  override suspend fun generateText(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    apiKey: String,
+    systemPrompt: String,
+    messages: List<AiChatTurn>,
+    temperature: Float,
+    maxTokens: Int,
+    expectJson: Boolean,
+  ): Result<AiGenerationResponse> =
+    withContext(Dispatchers.IO) {
+      val startedAt = System.currentTimeMillis()
+      val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
+      var lastError: Throwable? = null
+      try {
+        withTimeout(65_000L) {
+          for (attempt in 1..3) {
+            val res =
+              executeCustomRestCall(
+                config = config,
+                endpointUrl = endpointBaseUrl,
+                modelName = config.modelName.trim(),
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                temperature = temperature,
+                maxTokens = maxTokens,
+              )
+            if (res.isSuccess) {
+              val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+              return@withTimeout Result.success(
+                AiGenerationResponse(
+                  text = res.getOrThrow(),
+                  modelUsed = config.modelName.trim(),
+                  latencyMs = elapsed,
+                )
+              )
+            }
+            val err = res.exceptionOrNull()
+            lastError = err
+            val retryable =
+              (err is HttpStatusException && err.statusCode in setOf(429, 502, 503, 504)) ||
+                err is IOException
+            if (!retryable || attempt == 3) {
+              return@withTimeout Result.failure(
+                IllegalStateException(
+                  AiProviderRegistry.sanitizeErrorForUi(err?.message ?: "Custom REST request failed", secrets)
+                )
+              )
+            }
+            delay(500L * attempt)
+          }
+          Result.failure(
+            IllegalStateException(
+              AiProviderRegistry.sanitizeErrorForUi(lastError?.message ?: "Custom REST request failed", secrets)
+            )
+          )
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Result.failure(
+          IllegalStateException(
+            AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Custom REST request failed", secrets)
+          )
+        )
+      }
+    }
+
+  private fun executeCustomRestCall(
+    config: AiModelConfig,
+    endpointUrl: String,
+    modelName: String,
+    apiKey: String,
+    systemPrompt: String,
+    messages: List<AiChatTurn>,
+    temperature: Float,
+    maxTokens: Int,
+  ): Result<String> {
+    val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
+    val msgArr = JSONArray()
+    if (systemPrompt.isNotBlank()) {
+      msgArr.put(JSONObject().put("role", "system").put("content", systemPrompt))
+    }
+    messages.forEach { turn ->
+      msgArr.put(
+        JSONObject()
+          .put("role", if (turn.isUser) "user" else "assistant")
+          .put("content", turn.text)
+      )
+    }
+    val combinedPrompt =
+      buildString {
+        if (systemPrompt.isNotBlank()) append(systemPrompt).append("\n\n")
+        append(messages.lastOrNull()?.text.orEmpty())
+      }.trim()
+
+    val payload =
+      JSONObject()
+        .put("model", modelName)
+        .put("messages", msgArr)
+        .put("prompt", combinedPrompt)
+        .put("max_tokens", maxTokens.coerceAtLeast(1))
+        .put("temperature", temperature.coerceIn(0f, 2f).toDouble())
+
+    val extraHeaders = effectiveHeadersFor(config)
+    val builder =
+      Request.Builder()
+        .url(endpointUrl)
+        .post(payload.toString().toRequestBody(jsonMediaType))
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+    val hasExplicitAuthHeader =
+      extraHeaders.keys.any {
+        it.equals("Authorization", ignoreCase = true) ||
+          it.equals("x-api-key", ignoreCase = true) ||
+          it.equals("api-key", ignoreCase = true)
+      }
+    if (apiKey.isNotBlank() && !hasExplicitAuthHeader) {
+      builder.header("Authorization", "Bearer $apiKey")
+    }
+    builder.applyExtraHeaders(extraHeaders)
+
+    return try {
+      httpClient.newCall(builder.build()).execute().use { resp ->
+        val rawBody = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          return Result.failure(
+            HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, rawBody, secrets))
+          )
+        }
+        extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
+          return Result.failure(HttpStatusException(resp.code, embeddedErr))
+        }
+        val text = parseGenericCustomRestText(rawBody)
+        if (text.isEmpty()) {
+          Result.failure(
+            IllegalStateException("Custom REST endpoint returned HTTP ${resp.code} without a recognizable model response.")
           )
         } else {
           Result.success(text)
@@ -1136,33 +1304,65 @@ internal class HuggingFaceAdapter(
       Result.failure(e)
     } catch (e: Exception) {
       Result.failure(
-        IllegalStateException(
-          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Invalid Hugging Face response", secrets)
-        )
+        IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Invalid Custom REST response", secrets))
       )
     }
   }
 
-  private fun parseHfText(rawBody: String): String =
+  private fun parseGenericCustomRestText(rawBody: String): String =
     runCatching {
       val trimmed = rawBody.trim()
-      if (trimmed.startsWith("[")) {
-        val arr = JSONArray(trimmed)
-        if (arr.length() > 0) {
-          arr.optJSONObject(0)?.optString("generated_text")?.trim().orEmpty()
-        } else {
-          ""
-        }
-      } else {
-        val obj = JSONObject(trimmed)
-        obj.optString("generated_text").trim()
+      if (trimmed.isEmpty()) return ""
+      val root = JSONObject(trimmed)
+      // OpenAI style
+      val choices = root.optJSONArray("choices")
+      if (choices != null && choices.length() > 0) {
+        val first = choices.optJSONObject(0)
+        val msgContent = first?.optJSONObject("message")?.optString("content")?.trim().orEmpty()
+        if (msgContent.isNotEmpty()) return msgContent
+        val textChoice = first?.optString("text")?.trim().orEmpty()
+        if (textChoice.isNotEmpty()) return textChoice
       }
-    }.getOrDefault("")
-
-  private fun parseHfError(rawBody: String): String =
-    runCatching {
-      val obj = JSONObject(rawBody)
-      obj.optString("error").takeIf { it.isNotBlank() }.orEmpty()
+      // Anthropic / Cohere content array style
+      val contentArr = root.optJSONArray("content")
+      if (contentArr != null && contentArr.length() > 0) {
+        val joined =
+          buildString {
+            for (i in 0 until contentArr.length()) {
+              append(contentArr.optJSONObject(i)?.optString("text").orEmpty())
+            }
+          }.trim()
+        if (joined.isNotEmpty()) return joined
+      }
+      // Gemini candidates style
+      val candidates = root.optJSONArray("candidates")
+      if (candidates != null && candidates.length() > 0) {
+        val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+        if (parts != null) {
+          val joined =
+            buildString {
+              for (i in 0 until parts.length()) {
+                append(parts.optJSONObject(i)?.optString("text").orEmpty())
+              }
+            }.trim()
+          if (joined.isNotEmpty()) return joined
+        }
+      }
+      // Common REST response keys
+      for (key in listOf("text", "output", "response", "content", "result", "answer", "generated_text")) {
+        val v = root.optString(key).trim()
+        if (v.isNotEmpty() && !v.startsWith("{") && !v.startsWith("[")) return v
+      }
+      val nestedMsg = root.optJSONObject("message")?.optString("content")?.trim().orEmpty()
+      if (nestedMsg.isNotEmpty()) return nestedMsg
+      val nestedData = root.optJSONObject("data")
+      if (nestedData != null) {
+        for (key in listOf("text", "output", "response", "content", "result")) {
+          val v = nestedData.optString(key).trim()
+          if (v.isNotEmpty()) return v
+        }
+      }
+      ""
     }.getOrDefault("")
 }
 
@@ -1170,6 +1370,22 @@ private class HttpStatusException(
   val statusCode: Int,
   override val message: String,
 ) : Exception(message)
+
+internal fun extractEmbeddedJsonError(
+  rawBody: String,
+  knownSecrets: Collection<String>,
+): String? =
+  runCatching {
+    val obj = JSONObject(rawBody.trim())
+    val errVal = obj.opt("error")
+    val msg =
+      when (errVal) {
+        is JSONObject -> errVal.optString("message").takeIf { it.isNotBlank() } ?: errVal.optString("type").takeIf { it.isNotBlank() }
+        is String -> errVal.takeIf { it.isNotBlank() }
+        else -> null
+      }
+    msg?.let { AiProviderRegistry.sanitizeErrorForUi("Provider error: $it", knownSecrets) }
+  }.getOrNull()
 
 internal fun extractHttpErrorMessage(
   statusCode: Int,

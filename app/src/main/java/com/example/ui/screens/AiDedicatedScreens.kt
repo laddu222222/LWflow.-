@@ -1056,6 +1056,131 @@ fun AiFieldAssistantScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun AiUsageAnalyticsScreen(
+  stats: AiUsageStats,
+  onBack: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  BackHandler(onBack = onBack)
+  val successRate =
+    if (stats.totalRequests <= 0) "—"
+    else "${(stats.successfulRequests * 100) / stats.totalRequests}%"
+
+  Scaffold(
+    modifier = modifier.fillMaxSize(),
+    containerColor = Color.Transparent,
+    topBar = {
+      TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+        title = { Text("AI Usage & Analytics", fontWeight = FontWeight.Bold) },
+        navigationIcon = {
+          IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+          }
+        },
+      )
+    },
+  ) { innerPadding ->
+    LazyColumn(
+      modifier = Modifier.fillMaxSize().padding(innerPadding),
+      contentPadding = PaddingValues(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      item {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          MetricTile(
+            label = "Total AI Calls",
+            value = stats.totalRequests.toString(),
+            icon = Icons.Default.Analytics,
+            tone = PillTone.VIOLET,
+            modifier = Modifier.weight(1f),
+          )
+          MetricTile(
+            label = "Success Rate",
+            value = successRate,
+            icon = Icons.Default.CheckCircle,
+            tone = PillTone.SUCCESS,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+
+      item {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          MetricTile(
+            label = "Failed Calls",
+            value = stats.failedRequests.toString(),
+            icon = Icons.Default.Close,
+            tone = PillTone.ERROR,
+            modifier = Modifier.weight(1f),
+          )
+          MetricTile(
+            label = "Avg Latency",
+            value = if (stats.averageLatencyMs > 0L) "${stats.averageLatencyMs}ms" else "—",
+            icon = Icons.Default.Refresh,
+            tone = PillTone.PRIMARY,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+
+      item {
+        LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Usage by Feature", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            if (stats.perFeatureCounts.isEmpty()) {
+              Text(
+                text = "Run AI Chat, Workflow Creator, or Error Diagnosis to track feature usage here.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              stats.perFeatureCounts.entries.sortedByDescending { it.value }.forEach { (feat, count) ->
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(feat, style = MaterialTheme.typography.bodyMedium)
+                  StatusPill(label = "$count calls", tone = PillTone.PRIMARY)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      item {
+        LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Usage by Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            if (stats.perModelCounts.isEmpty()) {
+              Text(
+                text = "No model execution counts recorded yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              stats.perModelCounts.entries.sortedByDescending { it.value }.forEach { (model, count) ->
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(model, style = MaterialTheme.typography.bodyMedium)
+                  StatusPill(label = "$count calls", tone = PillTone.VIOLET)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun AiPreferencesScreen(
   preferences: AiPreferencesState,
   models: List<AiModelConfig> = emptyList(),

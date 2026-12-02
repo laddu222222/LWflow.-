@@ -28,6 +28,7 @@ import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionStatus
 import com.example.domain.model.AiPreferencesState
+import com.example.domain.model.AiProtocol
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.AiUsageStats
 import com.example.domain.model.ApprovalPolicyConfig
@@ -2172,12 +2173,15 @@ class LwflowViewModel(
     modelName: String,
     rawApiKey: String,
     rawBaseUrl: String,
+    providerId: String = "",
+    apiFormat: AiProtocol? = null,
+    customHeaders: Map<String, String> = emptyMap(),
     onCompleted: (SaveModelOutcome) -> Unit = {},
   ) {
     if (_testingConnectionMode.value != null || _testingAiModelId.value != null) return
     viewModelScope.launch {
       _testingConnectionMode.value = mode
-      _testingAiModelId.value = editingModelId ?: "pending_${mode.wireValue}"
+      _testingAiModelId.value = editingModelId ?: "pending_${providerId.ifBlank { mode.wireValue }}"
       try {
         val outcome =
           aiModelService.saveAndTestModel(
@@ -2187,6 +2191,9 @@ class LwflowViewModel(
             modelName = modelName,
             rawApiKey = rawApiKey,
             rawBaseUrl = rawBaseUrl,
+            providerId = providerId,
+            apiFormat = apiFormat,
+            customHeaders = customHeaders,
           )
         if (outcome.validationError == null) {
           preferences.saveAiProvidersRaw(AiModelConfig.serializeList(outcome.updatedModels))

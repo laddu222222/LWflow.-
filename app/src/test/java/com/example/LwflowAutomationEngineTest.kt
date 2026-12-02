@@ -164,23 +164,12 @@ class LwflowAutomationEngineTest {
   }
 
   @Test
-  fun navigationDrawer_hasSixCategoriesWithoutPrimaryTabDuplicates() {
-    val tree = com.example.ui.components.getThreeLevelDrawerMenuTree()
-    assertEquals(6, tree.size)
-    assertEquals(6, tree.map { it.id }.distinct().size)
-    val primaryIds = setOf("home", "workflows", "ai_hub", "chrome", "integrations")
+  fun navigationDrawer_hasExact24UniqueItemsWithoutPrimaryTabDuplicates() {
+    val tree = com.example.ui.components.getExactDrawerMenuTree()
+    assertEquals(24, tree.size)
+    assertEquals(24, tree.map { it.id }.distinct().size)
+    val primaryIds = setOf("home", "workflows", "ai_agents", "chrome", "integrations")
     assertTrue(tree.none { it.id in primaryIds })
-    // Every category holds expandable sections; every section holds navigable leaf items.
-    tree.forEach { category ->
-      assertTrue(category.children.isNotEmpty())
-      category.children.forEach { section ->
-        assertTrue(section.children.isNotEmpty())
-        section.children.forEach { leaf ->
-          assertTrue(leaf.children.isEmpty())
-          assertTrue(leaf.route.isNotBlank())
-        }
-      }
-    }
   }
 
   @Test

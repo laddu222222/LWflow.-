@@ -66,7 +66,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.auth.domain.model.AuthSession
 import com.example.auth.domain.model.AuthUiState
-import com.example.auth.navigation.AuthNavigation
+import com.example.auth.domain.model.AuthUser
 import com.example.auth.presentation.AuthContainer
 import com.example.auth.presentation.AuthViewModel
 import com.example.data.local.AppFontChoice
@@ -88,6 +88,7 @@ import com.example.ui.screens.AiExecutionAssistantScreen
 import com.example.ui.screens.AiFieldAssistantScreen
 import com.example.ui.screens.AiModelsScreen
 import com.example.ui.screens.AiPreferencesScreen
+import com.example.ui.screens.AiUsageAnalyticsScreen
 import com.example.ui.screens.AiWorkflowCreatorScreen
 import com.example.ui.screens.AiWorkspaceHubScreen
 import com.example.ui.screens.ApprovalsCenterScreen
@@ -201,21 +202,6 @@ fun LwflowAppRoot() {
     }
   }
 
-  // Notices raised while the welcome screen is showing (for example a cancelled sign-in) are
-  // already reflected by that screen's own state. Drop them once the attempt has reached a
-  // terminal outcome so they cannot resurface later as a stale snackbar once the workspace
-  // shell mounts. In-flight states are deliberately excluded so the post-login "Signed in as"
-  // confirmation is never swallowed.
-  val isTerminalAuthOutcome =
-    authState is AuthUiState.SignedOut ||
-      authState is AuthUiState.AuthenticationFailed ||
-      authState is AuthUiState.NetworkUnavailable
-  LaunchedEffect(pendingAuthNotice, isTerminalAuthOutcome) {
-    if (pendingAuthNotice != null && isTerminalAuthOutcome) {
-      pendingAuthNotice = null
-    }
-  }
-
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
@@ -230,39 +216,44 @@ fun LwflowAppRoot() {
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
+  val guestSession = remember {
+    AuthSession(
+      user =
+        AuthUser(
+          uid = "user_default_operator",
+          displayName = "LWflow Operator",
+          email = "Guest Local Mode",
+          photoUrl = null,
+        ),
+      activeWorkspaceId = "ws_default",
+      isLocalSandbox = true,
+    )
+  }
+
+  // Never block launch on auth; Guest Local mode is immediately active and optional Google/Email Sign-In swaps smoothly.
+  val activeSession: AuthSession =
+    (authState as? AuthUiState.Authenticated)?.session ?: guestSession
+
   LWflowTheme(
     darkTheme = isDark,
     themePresetId = themePresetId,
     fontChoice = fontChoice,
     cornerRadiusDp = cornerRadiusDp,
   ) {
-    // The welcome screen owns the native Google account picker entry point. A returning
-    // authenticated operator goes straight to the workspace; a first-time operator is offered
-    // "Sign in with Google" (native account picker) or "Continue without account" (Local Sandbox).
-    AuthNavigation(
-      authState = authState,
-      isFirebaseConfigured = authViewModel.isFirebaseConfigured,
-      firebaseConfigError = authViewModel.firebaseConfigError,
-      onGoogleSignIn = { activity -> authViewModel.signInWithGoogle(activity) },
-      onRetryAuth = { activity -> authViewModel.retryAuthentication(activity) },
-      onContinueSandbox = { authViewModel.enterLocalSandbox() },
-      authenticatedContent = { session ->
-        key(session.user.uid) {
-          LwflowMainShell(
-            session = session,
-            authState = authState,
-            isFirebaseConfigured = authViewModel.isFirebaseConfigured,
-            pendingAuthNotice = pendingAuthNotice,
-            onConsumeAuthNotice = { pendingAuthNotice = null },
-            onSignInWithGoogle = { authViewModel.signInWithGoogle(context.findActivity()) },
-            onSignInWithEmail = { email, password, createMissing ->
-              authViewModel.signInWithEmail(email, password, createMissing)
-            },
-            onSignOut = { authViewModel.signOut() },
-          )
-        }
-      },
-    )
+    key(activeSession.user.uid) {
+      LwflowMainShell(
+        session = activeSession,
+        authState = authState,
+        isFirebaseConfigured = authViewModel.isFirebaseConfigured,
+        pendingAuthNotice = pendingAuthNotice,
+        onConsumeAuthNotice = { pendingAuthNotice = null },
+        onSignInWithGoogle = { authViewModel.signInWithGoogle(context.findActivity()) },
+        onSignInWithEmail = { email, password, createMissing ->
+          authViewModel.signInWithEmail(email, password, createMissing)
+        },
+        onSignOut = { authViewModel.signOut() },
+      )
+    }
   }
 }
 
@@ -390,12 +381,6 @@ private fun LwflowMainShell(
     scope.launch { drawerState.close() }
   }
 
-  LaunchedEffect(currentRoute) {
-    if (currentRoute != LwflowRoutes.HOME && drawerState.isOpen) {
-      drawerState.close()
-    }
-  }
-
   val activeWsName =
     (dashboardState as? UiState.Success)?.data?.activeWorkspace?.name ?: "Primary Workspace"
   val pendingCount =
@@ -407,7 +392,6 @@ private fun LwflowMainShell(
     session = session,
     activeWorkspaceName = activeWsName,
     activeEnvironment = activeEnvironment,
-    gesturesEnabled = currentRoute == LwflowRoutes.HOME,
     onNavigate = { route ->
       scope.launch { drawerState.close() }
       if (route in primaryTabs.map { it.route }) {
@@ -730,6 +714,13 @@ private fun LwflowMainShell(
                     onSetModelActive = viewModel::setAiModelActive,
                     onDisconnectModel = viewModel::disconnectAiModel,
                     onDeleteModel = viewModel::deleteAiModel,
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(LwflowRoutes.AI_USAGE) {
+                  AiUsageAnalyticsScreen(
+                    stats = aiUsageStats,
                     onBack = { navController.popBackStack() },
                   )
                 }

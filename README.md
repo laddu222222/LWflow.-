@@ -2,23 +2,7 @@
 
 > **Connect apps. Build workflows. Automate work.**
 
-LWflow is an Android-first work automation platform built with **Kotlin**, **Jetpack Compose**, **Material Design 3**, **Firebase Firestore**, **Firebase Auth (native Google account picker via Credential Manager + Google Identity Services)**, **Firebase AI Logic (Gemini)**, **Room**, **DataStore**, **OkHttp**, and **Android Keystore (AES-256-GCM)**.
-
-## Native Google Sign-In
-
-Tapping **"Sign in with Google"** opens the phone's own Google account picker through AndroidX
-Credential Manager and the Google Identity Services provider bundled with Google Play services.
-
-1. The native account picker lists **every Google account on the device** (`filterByAuthorizedAccounts = false`).
-2. Auto-select is disabled, so the operator always chooses an account explicitly.
-3. The selected account's Google ID token is exchanged for a Firebase session with
-   `GoogleAuthProvider`; the app then returns straight to the LWflow workspace.
-4. A cryptographically random nonce is attached to every request to mitigate replay attacks.
-5. If the picker cannot be displayed (no accounts, re-authentication required, or the known
-   Android 14+ multi-account `TransactionTooLargeException`), the Google-branded button flow is used.
-
-No browser, Chrome tab, WebView, or imitation Google login screen is ever used. Cancellations are
-never auto-retried, and authentication tokens are never logged or persisted in plaintext.
+LWflow is an Android-first work automation platform built with **Kotlin**, **Jetpack Compose**, **Material Design 3**, **Firebase Firestore**, **Firebase Auth (Google Sign-In via Credential Manager)**, **Firebase AI Logic (Gemini)**, **Room**, **DataStore**, **OkHttp**, and **Android Keystore (AES-256-GCM)**.
 
 ## Core Capabilities
 

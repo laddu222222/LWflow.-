@@ -136,6 +136,14 @@ fun HomeDashboardScreen(
     val unreadCount = snapshot?.notifications?.count { it.unread } ?: 0
 
     TopAppBar(
+      navigationIcon = {
+        IconButton(
+          onClick = onOpenDrawer,
+          modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("home_drawer_button"),
+        ) {
+          Icon(Icons.Default.Menu, contentDescription = "Open navigation drawer")
+        }
+      },
       title = {
         Row(verticalAlignment = Alignment.CenterVertically) {
           LwflowBrandMark(size = 32.dp)
