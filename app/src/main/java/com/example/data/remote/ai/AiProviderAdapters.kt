@@ -137,7 +137,7 @@ class AiAdapterRouter(
     when (config.mode) {
       AiConnectionMode.CUSTOM -> {
         AiProviderRegistry.validateCustomEndpointUrl(config.baseUrl).map { validUrl ->
-          validUrl to AiProtocol.OPENAI_COMPATIBLE
+          validUrl to AiProviderRegistry.detectProtocolFromUrl(validUrl)
         }
       }
       AiConnectionMode.DIRECT_API -> {
@@ -389,6 +389,17 @@ internal class OpenAiCompatibleAdapter(
             HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, rawBody, secrets))
           )
         }
+        // The endpoint returned HTML (a web page) instead of JSON — the user likely
+        // pointed at a provider website instead of its API endpoint.
+        if (isLikelyHtmlResponse(rawBody)) {
+          return Result.failure(
+            IllegalStateException(
+              "Endpoint returned a web page instead of JSON. This looks like a provider website, " +
+              "not an API endpoint. For Google Gemini, use https://generativelanguage.googleapis.com/v1beta " +
+              "as the Base URL."
+            )
+          )
+        }
         val parsed = parseOpenAiText(rawBody)
         if (parsed.isEmpty()) {
           Result.failure(IllegalStateException("Endpoint returned HTTP ${resp.code} without valid message choices."))
@@ -410,6 +421,19 @@ internal class OpenAiCompatibleAdapter(
       val obj = JSONObject(rawBody)
       obj.has("id") || obj.has("data") || obj.has("object")
     }.getOrDefault(false)
+
+  /**
+   * Returns true when [rawBody] looks like an HTML web page rather than a JSON API response.
+   * Used to surface a clearer error when a user points the app at a provider's website
+   * instead of its API endpoint.
+   */
+  private fun isLikelyHtmlResponse(rawBody: String): Boolean {
+    val trimmed = rawBody.trim()
+    return trimmed.startsWith("<!DOCTYPE") ||
+      trimmed.startsWith("<html") ||
+      trimmed.startsWith("<HTML") ||
+      trimmed.startsWith("<!doctype")
+  }
 
   private fun parseOpenAiText(rawBody: String): String =
     runCatching {

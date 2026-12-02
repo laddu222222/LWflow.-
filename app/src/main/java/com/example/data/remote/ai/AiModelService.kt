@@ -81,7 +81,21 @@ class AiModelService(
         }
         normalizedUrl = urlCheck.getOrThrow()
         providerName = "Custom HTTPS"
-        protocol = AiProtocol.OPENAI_COMPATIBLE
+
+        // Reject provider web UI URLs that are not API endpoints.
+        if (AiProviderRegistry.isKnownWebUiUrl(normalizedUrl)) {
+          return SaveModelOutcome(
+            updatedModels = existingModels,
+            savedConfig = null,
+            testResult = null,
+            validationError =
+              "${normalizedUrl} is a provider website, not an API endpoint. " +
+              "For Google Gemini, use https://generativelanguage.googleapis.com/v1beta as the Base URL.",
+          )
+        }
+
+        // Detect the protocol from the URL host instead of forcing OpenAI-compatible.
+        protocol = AiProviderRegistry.detectProtocolFromUrl(normalizedUrl)
       }
       AiConnectionMode.DIRECT_API -> {
         val resolved = AiProviderRegistry.resolveDirectApiProvider(cleanModel)

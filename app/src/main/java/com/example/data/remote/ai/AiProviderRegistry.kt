@@ -59,6 +59,34 @@ object AiProviderRegistry {
   }
 
   /**
+   * Detects the AI protocol from a custom Base URL's host. Used so Custom-mode connections
+   * are not forced into the OpenAI-compatible protocol when the URL targets a different
+   * provider (for example, Google Gemini).
+   */
+  fun detectProtocolFromUrl(baseUrl: String): AiProtocol {
+    val host = baseUrl.toHttpUrlOrNull()?.host ?: ""
+    return when {
+      host.contains("generativelanguage.googleapis.com") -> AiProtocol.GOOGLE_GEMINI
+      host.contains("api.openai.com") -> AiProtocol.OPENAI_COMPATIBLE
+      host.contains("api.anthropic.com") -> AiProtocol.ANTHROPIC_MESSAGES
+      else -> AiProtocol.OPENAI_COMPATIBLE
+    }
+  }
+
+  /**
+   * Returns true if [baseUrl] points to a provider's web UI rather than an API endpoint.
+   * These hosts do not serve JSON API responses and should be rejected with guidance
+   * toward the correct API endpoint.
+   */
+  fun isKnownWebUiUrl(baseUrl: String): Boolean {
+    val host = baseUrl.toHttpUrlOrNull()?.host ?: ""
+    return host.contains("aistudio.google.com") ||
+      host.contains("studio.google.com") ||
+      host.contains("platform.openai.com") ||
+      host.contains("console.anthropic.com")
+  }
+
+  /**
    * Resolves a Direct API model name strictly against documented, supported provider APIs.
    * Never silently falls back to an incompatible endpoint or protocol.
    */
