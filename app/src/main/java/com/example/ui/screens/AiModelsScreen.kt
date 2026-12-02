@@ -90,6 +90,41 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private data class HfModelPreset(
+  val displayName: String,
+  val modelId: String,
+  val size: String,
+  val description: String,
+) {
+  val baseUrl: String = "https://api-inference.huggingface.co/models/$modelId"
+}
+
+/**
+ * Popular free Hugging Face models you can import with one tap.
+ * All are accessible via the Hugging Face Inference API with a free HF token.
+ */
+private val popularHfModels = listOf(
+  HfModelPreset("Qwen3 0.6B", "Qwen/Qwen3-0.6B", "0.6B", "Fast, lightweight model for simple tasks"),
+  HfModelPreset("Qwen2.5 1.5B Instruct", "Qwen/Qwen2.5-1.5B-Instruct", "1.5B", "Instruction-following, good for chat"),
+  HfModelPreset("Qwen2.5 7B Instruct", "Qwen/Qwen2.5-7B-Instruct", "7B", "Balanced quality and speed"),
+  HfModelPreset("Qwen2.5 32B Instruct", "Qwen/Qwen2.5-32B-Instruct", "32B", "High-quality reasoning and code"),
+  HfModelPreset("Llama 3.1 8B Instruct", "meta-llama/Llama-3.1-8B-Instruct", "8B", "General purpose, strong performance"),
+  HfModelPreset("Llama 3.1 70B Instruct", "meta-llama/Llama-3.1-70B-Instruct", "70B", "Large, highly capable model"),
+  HfModelPreset("DeepSeek V3", "deepseek-ai/DeepSeek-V3", "671B", "Mixture-of-experts, strong coding & reasoning"),
+  HfModelPreset("OPT 125M", "facebook/opt-125m", "125M", "Very lightweight, good for testing"),
+  HfModelPreset("GPT-2", "openai-community/gpt2", "1.5B", "Legacy model, simple text generation"),
+  HfModelPreset("Mistral 7B Instruct", "mistralai/Mistral-7B-Instruct-v0.3", "7B", "Efficient, capable instruction model"),
+)
+
+private val popularDirectModels = listOf(
+  HfModelPreset("GPT-4o Mini (OpenAI)", "gpt-4o-mini", "-", "OpenAI's small, fast model"),
+  HfModelPreset("GPT-4o (OpenAI)", "gpt-4o", "-", "OpenAI's flagship model"),
+  HfModelPreset("Claude 3.5 Sonnet (Anthropic)", "claude-3-5-sonnet-latest", "-", "Anthropic's latest model"),
+  HfModelPreset("Claude 3 Haiku (Anthropic)", "claude-3-haiku-20240307", "-", "Fast, affordable Anthropic model"),
+  HfModelPreset("Gemini 2.5 Flash (Google)", "gemini-2.5-flash", "-", "Google's fast multimodal model"),
+  HfModelPreset("Gemini 2.5 Pro (Google)", "gemini-2.5-pro", "-", "Google's most capable model"),
+)
+
 private data class ConnectionStatusDisplay(
   val status: AiModelConnectionStatus,
   val modelName: String,
@@ -131,6 +166,7 @@ fun AiModelsScreen(
   var customKeyVisible by rememberSaveable { mutableStateOf(false) }
   var customEditingId by rememberSaveable { mutableStateOf<String?>(null) }
   var customValidationError by remember { mutableStateOf<String?>(null) }
+  var customHfPreset by rememberSaveable { mutableStateOf<HfModelPreset?>(null) }
 
   var directModelName by rememberSaveable { mutableStateOf("") }
   var directApiKey by rememberSaveable { mutableStateOf("") }
@@ -310,11 +346,95 @@ fun AiModelsScreen(
               }
 
               if (activeTab == AiConnectionMode.CUSTOM) {
+                // Popular Hugging Face model presets — tap one to auto-fill Model Name and Base URL
+                Column(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Text(
+                    text = "Popular free Hugging Face models",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    popularHfModels.forEach { preset ->
+                      val isSelected = customHfPreset?.modelId == preset.modelId
+                      Box(
+                        modifier =
+                          Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                              if (isSelected) NeonViolet.copy(alpha = 0.2f) else Color.Transparent
+                            )
+                            .border(
+                              if (isSelected) BorderStroke(1.dp, NeonViolet) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                              RoundedCornerShape(10.dp),
+                            )
+                            .clickable {
+                              customHfPreset = preset
+                              customModelName = preset.modelId
+                              customBaseUrl = preset.baseUrl
+                              customValidationError = null
+                            },
+                      ) {
+                        Column(
+                          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                          horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                          Text(
+                            text = preset.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) NeonViolet else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                          )
+                          Text(
+                            text = preset.size,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                              fontSize = 10.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                          )
+                        }
+                      }
+                    }
+                  }
+                  if (customHfPreset != null) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                      )
+                      Spacer(Modifier.width(6.dp))
+                      Text(
+                        text = "Selected: ${customHfPreset?.description} • Base URL: ${customHfPreset?.baseUrl}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                }
+
                 OutlinedTextField(
                   value = customModelName,
                   onValueChange = {
                     customModelName = it
                     customValidationError = null
+                    if (it.isNotBlank()) customHfPreset = null
                   },
                   label = { Text("Model Name") },
                   placeholder = { Text("e.g. gpt-4o-mini or llama-3.3-70b") },
