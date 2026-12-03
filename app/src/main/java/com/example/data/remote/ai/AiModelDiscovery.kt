@@ -9,104 +9,116 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 
 data class AiModelDiscoveryResult(
-  val providerId: String,
+  val apiLabel: String,
+  val resolvedBaseUrl: String,
+  val resolvedProtocol: AiProtocol,
+  val resolvedAuthScheme: AiAuthScheme,
   val models: List<AiCatalogModel>,
   val usedLiveApi: Boolean,
   val errorMessage: String? = null,
+  val latencyMs: Long = 0L,
 )
 
 internal class AiModelDiscoveryClient(
   private val httpClient: OkHttpClient,
 ) {
-  suspend fun fetchAvailableModels(
-    provider: AiCatalogProvider,
+  /**
+   * Connects directly to the resolved live API endpoint and fetches the complete
+   * list of available models accessible through that API key.
+   * Never falls back to hardcoded models and never displays unavailable/unverified models.
+   */
+  suspend fun fetchModelsDirect(
+    apiLabel: String,
     endpointBaseUrl: String,
+    protocol: AiProtocol,
     apiKey: String,
-    authScheme: AiAuthScheme = provider.authScheme,
-    customHeaders: Map<String, String> = provider.defaultHeaders,
+    authScheme: AiAuthScheme,
+    customHeaders: Map<String, String> = emptyMap(),
   ): AiModelDiscoveryResult =
     withContext(Dispatchers.IO) {
+      val startedAt = System.currentTimeMillis()
       val cleanKey = apiKey.trim()
       val secrets = listOfNotNull(cleanKey.takeIf { it.isNotBlank() })
-      if (!provider.supportsDynamicDiscovery) {
-        return@withContext AiModelDiscoveryResult(
-          providerId = provider.id,
-          models = provider.verifiedModels,
-          usedLiveApi = false,
-          errorMessage = null,
-        )
-      }
-      if (provider.requiresApiKey && cleanKey.isEmpty()) {
-        return@withContext AiModelDiscoveryResult(
-          providerId = provider.id,
-          models = provider.verifiedModels,
-          usedLiveApi = false,
-          errorMessage = "Enter your ${provider.apiKeyLabel} to load live models from ${provider.name}.",
-        )
-      }
 
-      val allowLocal = provider.id == "ollama" || provider.allowCustomBaseUrl
-      val validBaseUrl =
-        AiProviderRegistry.validateCustomEndpointUrl(
-          rawUrl = endpointBaseUrl.ifBlank { provider.defaultBaseUrl },
-          allowLocalHttp = allowLocal,
-          stripOpenAiSuffix = provider.protocol == AiProtocol.OPENAI_COMPATIBLE,
-        ).getOrElse { err ->
-          return@withContext AiModelDiscoveryResult(
-            providerId = provider.id,
-            models = provider.verifiedModels,
-            usedLiveApi = false,
-            errorMessage = AiProviderRegistry.sanitizeErrorForUi(err.message ?: "Invalid Base URL", secrets),
-          )
-        }
+      if (authScheme != AiAuthScheme.NONE && cleanKey.isEmpty()) {
+        return@withContext AiModelDiscoveryResult(
+          apiLabel = apiLabel,
+          resolvedBaseUrl = endpointBaseUrl,
+          resolvedProtocol = protocol,
+          resolvedAuthScheme = authScheme,
+          models = emptyList(),
+          usedLiveApi = false,
+          errorMessage = "API Key is required.",
+        )
+      }
 
       try {
-        withTimeout(18_000L) {
-          val mergedHeaders = buildMap {
-            putAll(provider.defaultHeaders)
-            putAll(customHeaders)
-          }
+        withTimeout(25_000L) {
           val liveModelsResult =
-            when (provider.protocol) {
+            when (protocol) {
               AiProtocol.OPENAI_COMPATIBLE ->
-                fetchOpenAiCompatibleModels(provider, validBaseUrl, cleanKey, authScheme, mergedHeaders, secrets)
+                fetchOpenAiCompatibleModels(endpointBaseUrl, cleanKey, authScheme, customHeaders, secrets)
               AiProtocol.ANTHROPIC_MESSAGES ->
-                fetchAnthropicModels(provider, validBaseUrl, cleanKey, mergedHeaders, secrets)
+                fetchAnthropicModels(endpointBaseUrl, cleanKey, customHeaders, secrets)
               AiProtocol.GOOGLE_GEMINI,
               AiProtocol.GOOGLE_AI_STUDIO ->
-                fetchGoogleModels(provider, validBaseUrl, cleanKey, mergedHeaders, secrets)
+                fetchGoogleModels(endpointBaseUrl, cleanKey, customHeaders, secrets)
               AiProtocol.COHERE_CHAT ->
-                fetchCohereModels(provider, validBaseUrl, cleanKey, mergedHeaders, secrets)
+                fetchCohereModels(endpointBaseUrl, cleanKey, customHeaders, secrets)
               AiProtocol.ELEVENLABS ->
-                fetchElevenLabsModels(provider, validBaseUrl, cleanKey, mergedHeaders, secrets)
+                fetchElevenLabsModels(endpointBaseUrl, cleanKey, customHeaders, secrets)
               AiProtocol.DEEPGRAM ->
-                fetchDeepgramModels(provider, validBaseUrl, cleanKey, mergedHeaders, secrets)
+                fetchDeepgramModels(endpointBaseUrl, cleanKey, customHeaders, secrets)
               AiProtocol.REPLICATE ->
-                fetchReplicateModels(provider, validBaseUrl, cleanKey, mergedHeaders, secrets)
-              AiProtocol.CARTESIA ->
-                fetchCartesiaModels(provider, validBaseUrl, cleanKey, mergedHeaders, secrets)
-              else -> Result.success(provider.verifiedModels)
+                fetchReplicateModels(endpointBaseUrl, cleanKey, customHeaders, secrets)
+              else ->
+                fetchOpenAiCompatibleModels(endpointBaseUrl, cleanKey, authScheme, customHeaders, secrets)
             }
 
+          val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
           liveModelsResult.fold(
             onSuccess = { fetched ->
-              val deduped = mergeVerifiedAndDiscovered(provider, fetched)
-              AiModelDiscoveryResult(
-                providerId = provider.id,
-                models = deduped,
-                usedLiveApi = true,
-              )
+              val deduped = dedupeLiveModels(fetched)
+              if (deduped.isEmpty()) {
+                AiModelDiscoveryResult(
+                  apiLabel = apiLabel,
+                  resolvedBaseUrl = endpointBaseUrl,
+                  resolvedProtocol = protocol,
+                  resolvedAuthScheme = authScheme,
+                  models = emptyList(),
+                  usedLiveApi = false,
+                  errorMessage = "No available models were returned for this API key.",
+                  latencyMs = elapsed,
+                )
+              } else {
+                AiModelDiscoveryResult(
+                  apiLabel = apiLabel,
+                  resolvedBaseUrl = endpointBaseUrl,
+                  resolvedProtocol = protocol,
+                  resolvedAuthScheme = authScheme,
+                  models = deduped,
+                  usedLiveApi = true,
+                  errorMessage = null,
+                  latencyMs = elapsed,
+                )
+              }
             },
             onFailure = { err ->
               AiModelDiscoveryResult(
-                providerId = provider.id,
-                models = provider.verifiedModels,
+                apiLabel = apiLabel,
+                resolvedBaseUrl = endpointBaseUrl,
+                resolvedProtocol = protocol,
+                resolvedAuthScheme = authScheme,
+                models = emptyList(),
                 usedLiveApi = false,
-                errorMessage = AiProviderRegistry.sanitizeErrorForUi(err.message ?: "Unable to fetch models", secrets),
+                errorMessage = AiProviderRegistry.sanitizeErrorForUi(err.message ?: "Unable to fetch available models.", secrets),
+                latencyMs = elapsed,
               )
             },
           )
@@ -114,29 +126,31 @@ internal class AiModelDiscoveryClient(
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
         AiModelDiscoveryResult(
-          providerId = provider.id,
-          models = provider.verifiedModels,
+          apiLabel = apiLabel,
+          resolvedBaseUrl = endpointBaseUrl,
+          resolvedProtocol = protocol,
+          resolvedAuthScheme = authScheme,
+          models = emptyList(),
           usedLiveApi = false,
-          errorMessage = AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed fetching model catalog", secrets),
+          errorMessage = AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Connection failed while fetching models.", secrets),
+          latencyMs = elapsed,
         )
       }
     }
 
-  private fun mergeVerifiedAndDiscovered(
-    provider: AiCatalogProvider,
-    discovered: List<AiCatalogModel>,
-  ): List<AiCatalogModel> {
-    if (discovered.isEmpty()) return provider.verifiedModels
+  private fun dedupeLiveModels(fetched: List<AiCatalogModel>): List<AiCatalogModel> {
     val byId = linkedMapOf<String, AiCatalogModel>()
-    discovered.forEach { m ->
-      if (m.id.isNotBlank()) byId.putIfAbsent(m.id.lowercase(), m)
+    fetched.forEach { m ->
+      if (m.id.isNotBlank()) {
+        byId.putIfAbsent(m.id.lowercase(), m)
+      }
     }
     return byId.values.toList()
   }
 
   private fun fetchOpenAiCompatibleModels(
-    provider: AiCatalogProvider,
     baseUrl: String,
     apiKey: String,
     scheme: AiAuthScheme,
@@ -151,6 +165,7 @@ internal class AiModelDiscoveryClient(
         .applyAuthScheme(scheme, apiKey, headers)
         .applyExtraHeaders(headers)
         .build()
+    var primaryFailure: String? = null
     httpClient.newCall(req).execute().use { resp ->
       val raw = resp.body?.string().orEmpty()
       if (resp.isSuccessful) {
@@ -163,12 +178,21 @@ internal class AiModelDiscoveryClient(
               for (i in 0 until data.length()) {
                 val item = data.optJSONObject(i) ?: continue
                 val id = item.optString("id").ifBlank { item.optString("name") }.trim()
-                if (id.isEmpty() || isDeprecatedOrNoiseModel(provider.id, id)) continue
+                if (id.isEmpty()) continue
+                val apiName =
+                  item.optString("display_name")
+                    .ifBlank { item.optString("displayName") }
+                    .ifBlank {
+                      item.optString("name").takeIf { it.isNotBlank() && it != id }.orEmpty()
+                    }
+                    .trim()
+                    .ifBlank { AiProviderRegistry.formatModelDisplayName(id) }
                 add(
                   AiCatalogModel(
                     id = id,
-                    displayName = id,
-                    capabilities = AiProviderRegistry.detectModelCapabilities(provider.id, id),
+                    displayName = apiName,
+                    capabilities = AiProviderRegistry.detectModelCapabilities(null, id),
+                    ownedBy = item.optString("owned_by").trim(),
                     isFromLiveDiscovery = true,
                   )
                 )
@@ -183,13 +207,18 @@ internal class AiModelDiscoveryClient(
               buildList {
                 for (i in 0 until arr.length()) {
                   val item = arr.optJSONObject(i) ?: continue
-                  val id = item.optString("id").trim()
-                  if (id.isEmpty() || isDeprecatedOrNoiseModel(provider.id, id)) continue
+                  val id = item.optString("id").ifBlank { item.optString("name") }.trim()
+                  if (id.isEmpty()) continue
+                  val apiName =
+                    item.optString("display_name")
+                      .ifBlank { item.optString("name").takeIf { it.isNotBlank() && it != id }.orEmpty() }
+                      .trim()
+                      .ifBlank { AiProviderRegistry.formatModelDisplayName(id) }
                   add(
                     AiCatalogModel(
                       id = id,
-                      displayName = id,
-                      capabilities = AiProviderRegistry.detectModelCapabilities(provider.id, id),
+                      displayName = apiName,
+                      capabilities = AiProviderRegistry.detectModelCapabilities(null, id),
                       isFromLiveDiscovery = true,
                     )
                   )
@@ -198,147 +227,180 @@ internal class AiModelDiscoveryClient(
             if (parsed.isNotEmpty()) return Result.success(parsed)
           }
         }
-      } else if (!provider.id.equals("ollama", ignoreCase = true)) {
-        return Result.failure(IllegalStateException(extractHttpErrorMessage(resp.code, raw, secrets)))
+        primaryFailure = "Endpoint returned HTTP ${resp.code} with no model entries."
+      } else {
+        primaryFailure = extractHttpErrorMessage(resp.code, raw, secrets)
       }
     }
 
-    // Ollama native /api/tags fallback
-    if (provider.id.equals("ollama", ignoreCase = true)) {
+    // Local Ollama /api/tags fallback only when pointing to a local host
+    val host = baseUrl.toHttpUrlOrNull()?.host.orEmpty()
+    if (AiProviderRegistry.isLocalOrPrivateHost(host) || baseUrl.contains(":11434")) {
       val rootBase = baseUrl.removeSuffix("/v1")
       val tagsReq = Request.Builder().url("$rootBase/api/tags").get().header("Accept", "application/json").build()
-      httpClient.newCall(tagsReq).execute().use { resp ->
+      runCatching {
+        httpClient.newCall(tagsReq).execute().use { resp ->
+          val raw = resp.body?.string().orEmpty()
+          if (!resp.isSuccessful) {
+            return Result.failure(IllegalStateException(extractHttpErrorMessage(resp.code, raw, secrets)))
+          }
+          val modelsArr = JSONObject(raw).optJSONArray("models") ?: JSONArray()
+          val parsed =
+            buildList {
+              for (i in 0 until modelsArr.length()) {
+                val item = modelsArr.optJSONObject(i) ?: continue
+                val id = item.optString("name").ifBlank { item.optString("model") }.trim()
+                if (id.isNotEmpty()) {
+                  add(
+                    AiCatalogModel(
+                      id = id,
+                      displayName = AiProviderRegistry.formatModelDisplayName(id),
+                      capabilities = AiProviderRegistry.detectModelCapabilities(null, id),
+                      isFromLiveDiscovery = true,
+                    )
+                  )
+                }
+              }
+            }
+          return Result.success(parsed)
+        }
+      }
+    }
+
+    return Result.failure(IllegalStateException(primaryFailure ?: "Unable to retrieve models from $baseUrl/models."))
+  }
+
+  private fun fetchAnthropicModels(
+    baseUrl: String,
+    apiKey: String,
+    headers: Map<String, String>,
+    secrets: List<String>,
+  ): Result<List<AiCatalogModel>> {
+    val allModels = mutableListOf<AiCatalogModel>()
+    var afterId: String? = null
+    for (page in 0 until 5) {
+      val url =
+        buildString {
+          append("$baseUrl/models?limit=1000")
+          if (!afterId.isNullOrBlank()) {
+            append("&after_id=").append(URLEncoder.encode(afterId, "UTF-8"))
+          }
+        }
+      val req =
+        Request.Builder()
+          .url(url)
+          .get()
+          .header("Accept", "application/json")
+          .header("x-api-key", apiKey)
+          .header("anthropic-version", "2023-06-01")
+          .applyExtraHeaders(headers)
+          .build()
+      httpClient.newCall(req).execute().use { resp ->
         val raw = resp.body?.string().orEmpty()
         if (!resp.isSuccessful) {
           return Result.failure(IllegalStateException(extractHttpErrorMessage(resp.code, raw, secrets)))
         }
-        val modelsArr = JSONObject(raw).optJSONArray("models") ?: JSONArray()
-        val parsed =
-          buildList {
-            for (i in 0 until modelsArr.length()) {
-              val item = modelsArr.optJSONObject(i) ?: continue
-              val name = item.optString("name").trim()
-              if (name.isNotEmpty()) {
-                add(
-                  AiCatalogModel(
-                    id = name,
-                    displayName = name,
-                    capabilities = AiProviderRegistry.detectModelCapabilities(provider.id, name),
-                    isFromLiveDiscovery = true,
-                  )
-                )
-              }
-            }
-          }
-        return Result.success(parsed)
-      }
-    }
-
-    return Result.failure(IllegalStateException("${provider.name} returned no models from /models."))
-  }
-
-  private fun fetchAnthropicModels(
-    provider: AiCatalogProvider,
-    baseUrl: String,
-    apiKey: String,
-    headers: Map<String, String>,
-    secrets: List<String>,
-  ): Result<List<AiCatalogModel>> {
-    val req =
-      Request.Builder()
-        .url("$baseUrl/models?limit=50")
-        .get()
-        .header("Accept", "application/json")
-        .header("x-api-key", apiKey)
-        .header("anthropic-version", "2023-06-01")
-        .applyExtraHeaders(headers)
-        .build()
-    return httpClient.newCall(req).execute().use { resp ->
-      val raw = resp.body?.string().orEmpty()
-      if (!resp.isSuccessful) {
-        return Result.failure(IllegalStateException(extractHttpErrorMessage(resp.code, raw, secrets)))
-      }
-      extractEmbeddedJsonError(raw, secrets)?.let { return Result.failure(IllegalStateException(it)) }
-      val data = JSONObject(raw).optJSONArray("data")
-        ?: return Result.failure(IllegalStateException("Anthropic /models returned no data array."))
-      val parsed =
-        buildList {
-          for (i in 0 until data.length()) {
-            val item = data.optJSONObject(i) ?: continue
-            val id = item.optString("id").trim()
-            if (id.isEmpty() || isDeprecatedOrNoiseModel(provider.id, id)) continue
-            val display = item.optString("display_name").trim().ifBlank { id }
-            add(
-              AiCatalogModel(
-                id = id,
-                displayName = display,
-                capabilities = AiProviderRegistry.detectModelCapabilities(provider.id, id),
-                isFromLiveDiscovery = true,
-              )
+        extractEmbeddedJsonError(raw, secrets)?.let { return Result.failure(IllegalStateException(it)) }
+        val root = JSONObject(raw)
+        val data = root.optJSONArray("data")
+          ?: return Result.failure(IllegalStateException("Anthropic /models returned an unexpected format."))
+        for (i in 0 until data.length()) {
+          val item = data.optJSONObject(i) ?: continue
+          val id = item.optString("id").trim()
+          if (id.isEmpty()) continue
+          val display = item.optString("display_name").trim().ifBlank { AiProviderRegistry.formatModelDisplayName(id) }
+          allModels +=
+            AiCatalogModel(
+              id = id,
+              displayName = display,
+              capabilities = AiProviderRegistry.detectModelCapabilities(null, id),
+              isFromLiveDiscovery = true,
             )
-          }
         }
-      Result.success(parsed)
+        val hasMore = root.optBoolean("has_more", false)
+        val nextAfter = root.optString("last_id").trim()
+        if (!hasMore || nextAfter.isEmpty()) return Result.success(allModels)
+        afterId = nextAfter
+      }
     }
+    return Result.success(allModels)
   }
 
   private fun fetchGoogleModels(
-    provider: AiCatalogProvider,
     baseUrl: String,
     apiKey: String,
     headers: Map<String, String>,
     secrets: List<String>,
   ): Result<List<AiCatalogModel>> {
-    val req =
-      Request.Builder()
-        .url("$baseUrl/models?pageSize=100")
-        .get()
-        .header("Accept", "application/json")
-        .header("x-goog-api-key", apiKey)
-        .applyExtraHeaders(headers)
-        .build()
-    return httpClient.newCall(req).execute().use { resp ->
-      val raw = resp.body?.string().orEmpty()
-      if (!resp.isSuccessful) {
-        return Result.failure(IllegalStateException(extractHttpErrorMessage(resp.code, raw, secrets)))
-      }
-      extractEmbeddedJsonError(raw, secrets)?.let { return Result.failure(IllegalStateException(it)) }
-      val models = JSONObject(raw).optJSONArray("models")
-        ?: return Result.failure(IllegalStateException("Google /models returned no models array."))
-      val parsed =
-        buildList {
-          for (i in 0 until models.length()) {
-            val item = models.optJSONObject(i) ?: continue
-            val rawName = item.optString("name").trim()
-            val id = rawName.removePrefix("models/")
-            if (id.isEmpty() || isDeprecatedOrNoiseModel(provider.id, id)) continue
-            val methodsArr = item.optJSONArray("supportedGenerationMethods")
-            val methods =
-              buildList {
-                if (methodsArr != null) {
-                  for (mIdx in 0 until methodsArr.length()) {
-                    add(methodsArr.optString(mIdx))
-                  }
-                }
-              }
-            if (methods.isEmpty()) continue
-            val display = item.optString("displayName").trim().ifBlank { id }
-            add(
-              AiCatalogModel(
-                id = id,
-                displayName = display,
-                capabilities = AiProviderRegistry.detectModelCapabilities(provider.id, id, methods),
-                isFromLiveDiscovery = true,
-              )
-            )
+    val allModels = mutableListOf<AiCatalogModel>()
+    var pageToken: String? = null
+    for (page in 0 until 5) {
+      val url =
+        buildString {
+          append("$baseUrl/models?pageSize=1000")
+          if (!pageToken.isNullOrBlank()) {
+            append("&pageToken=").append(URLEncoder.encode(pageToken, "UTF-8"))
           }
         }
-      Result.success(parsed)
+      val req =
+        Request.Builder()
+          .url(url)
+          .get()
+          .header("Accept", "application/json")
+          .header("x-goog-api-key", apiKey)
+          .applyExtraHeaders(headers)
+          .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          return Result.failure(IllegalStateException(extractHttpErrorMessage(resp.code, raw, secrets)))
+        }
+        extractEmbeddedJsonError(raw, secrets)?.let { return Result.failure(IllegalStateException(it)) }
+        val root = JSONObject(raw)
+        val isPublisherList = !root.has("models") && root.has("publisherModels")
+        val models =
+          root.optJSONArray("models")
+            ?: root.optJSONArray("publisherModels")
+            ?: return Result.failure(IllegalStateException("Google /models returned no models array."))
+        for (i in 0 until models.length()) {
+          val item = models.optJSONObject(i) ?: continue
+          val rawName = item.optString("name").trim()
+          val id = rawName.substringAfterLast('/').trim()
+          if (id.isEmpty()) continue
+          val methodsArr =
+            item.optJSONArray("supportedGenerationMethods")
+              ?: item.optJSONArray("supportedActions")
+          val methods =
+            buildList {
+              if (methodsArr != null) {
+                for (mIdx in 0 until methodsArr.length()) {
+                  add(methodsArr.optString(mIdx))
+                }
+              }
+            }
+          if (!isPublisherList && methods.isEmpty()) continue
+          val display =
+            item.optString("displayName")
+              .ifBlank { item.optString("versionId").takeIf { false }.orEmpty() }
+              .trim()
+              .ifBlank { AiProviderRegistry.formatModelDisplayName(id) }
+          allModels +=
+            AiCatalogModel(
+              id = id,
+              displayName = display,
+              capabilities = AiProviderRegistry.detectModelCapabilities(null, id, methods),
+              isFromLiveDiscovery = true,
+            )
+        }
+        val nextToken = root.optString("nextPageToken").trim()
+        if (nextToken.isEmpty()) return Result.success(allModels)
+        pageToken = nextToken
+      }
     }
+    return Result.success(allModels)
   }
 
   private fun fetchCohereModels(
-    provider: AiCatalogProvider,
     baseUrl: String,
     apiKey: String,
     headers: Map<String, String>,
@@ -347,7 +409,7 @@ internal class AiModelDiscoveryClient(
     val listBase = baseUrl.replace(Regex("/v2$"), "/v1")
     val req =
       Request.Builder()
-        .url("$listBase/models?page_size=100")
+        .url("$listBase/models?page_size=1000")
         .get()
         .header("Accept", "application/json")
         .header("Authorization", "Bearer $apiKey")
@@ -365,7 +427,7 @@ internal class AiModelDiscoveryClient(
           for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
             val id = item.optString("name").trim()
-            if (id.isEmpty() || isDeprecatedOrNoiseModel(provider.id, id)) continue
+            if (id.isEmpty()) continue
             val endpointsArr = item.optJSONArray("endpoints")
             val endpoints =
               buildList {
@@ -373,8 +435,14 @@ internal class AiModelDiscoveryClient(
                   for (eIdx in 0 until endpointsArr.length()) add(endpointsArr.optString(eIdx))
                 }
               }
-            val caps = AiProviderRegistry.detectModelCapabilities(provider.id, id, endpoints)
-            add(AiCatalogModel(id = id, displayName = id, capabilities = caps, isFromLiveDiscovery = true))
+            add(
+              AiCatalogModel(
+                id = id,
+                displayName = AiProviderRegistry.formatModelDisplayName(id),
+                capabilities = AiProviderRegistry.detectModelCapabilities(null, id, endpoints),
+                isFromLiveDiscovery = true,
+              )
+            )
           }
         }
       Result.success(parsed)
@@ -382,7 +450,6 @@ internal class AiModelDiscoveryClient(
   }
 
   private fun fetchElevenLabsModels(
-    provider: AiCatalogProvider,
     baseUrl: String,
     apiKey: String,
     headers: Map<String, String>,
@@ -409,7 +476,7 @@ internal class AiModelDiscoveryClient(
             val item = arr.optJSONObject(i) ?: continue
             val id = item.optString("model_id").trim()
             if (id.isEmpty()) continue
-            val label = item.optString("name").trim().ifBlank { id }
+            val label = item.optString("name").trim().ifBlank { AiProviderRegistry.formatModelDisplayName(id) }
             add(AiCatalogModel(id = id, displayName = label, capabilities = setOf(AiCapability.AUDIO), isFromLiveDiscovery = true))
           }
         }
@@ -418,7 +485,6 @@ internal class AiModelDiscoveryClient(
   }
 
   private fun fetchDeepgramModels(
-    provider: AiCatalogProvider,
     baseUrl: String,
     apiKey: String,
     headers: Map<String, String>,
@@ -445,17 +511,17 @@ internal class AiModelDiscoveryClient(
         for (i in 0 until arr.length()) {
           val obj = arr.optJSONObject(i) ?: continue
           val id = obj.optString("canonical_name").ifBlank { obj.optString("name") }.trim()
+          val display = obj.optString("name").trim().ifBlank { AiProviderRegistry.formatModelDisplayName(id) }
           if (id.isNotEmpty() && seen.add(id)) {
-            parsed += AiCatalogModel(id = id, displayName = id, capabilities = setOf(AiCapability.AUDIO), isFromLiveDiscovery = true)
+            parsed += AiCatalogModel(id = id, displayName = display, capabilities = setOf(AiCapability.AUDIO), isFromLiveDiscovery = true)
           }
         }
       }
-      if (parsed.isEmpty()) Result.success(provider.verifiedModels) else Result.success(parsed)
+      Result.success(parsed)
     }
   }
 
   private fun fetchReplicateModels(
-    provider: AiCatalogProvider,
     baseUrl: String,
     apiKey: String,
     headers: Map<String, String>,
@@ -486,59 +552,16 @@ internal class AiModelDiscoveryClient(
               add(
                 AiCatalogModel(
                   id = fullId,
-                  displayName = fullId,
-                  capabilities = AiProviderRegistry.detectModelCapabilities(provider.id, fullId),
+                  displayName = AiProviderRegistry.formatModelDisplayName(name),
+                  capabilities = AiProviderRegistry.detectModelCapabilities(null, fullId),
+                  ownedBy = owner,
                   isFromLiveDiscovery = true,
                 )
               )
             }
           }
         }
-      Result.success(if (parsed.isEmpty()) provider.verifiedModels else parsed)
-    }
-  }
-
-  private fun fetchCartesiaModels(
-    provider: AiCatalogProvider,
-    baseUrl: String,
-    apiKey: String,
-    headers: Map<String, String>,
-    secrets: List<String>,
-  ): Result<List<AiCatalogModel>> {
-    // Verify API key against /voices and return verified Cartesia Sonic models
-    val req =
-      Request.Builder()
-        .url("$baseUrl/voices")
-        .get()
-        .header("Accept", "application/json")
-        .header("x-api-key", apiKey)
-        .applyExtraHeaders(headers)
-        .build()
-    return httpClient.newCall(req).execute().use { resp ->
-      val raw = resp.body?.string().orEmpty()
-      if (!resp.isSuccessful) {
-        return Result.failure(IllegalStateException(extractHttpErrorMessage(resp.code, raw, secrets)))
-      }
-      Result.success(provider.verifiedModels.map { it.copy(isFromLiveDiscovery = true) })
-    }
-  }
-
-  private fun isDeprecatedOrNoiseModel(providerId: String, modelId: String): Boolean {
-    val lower = modelId.lowercase()
-    if (lower.startsWith("ft:") || lower.contains("realtime") || lower.contains("audio-preview")) {
-      return false
-    }
-    return when (providerId.lowercase()) {
-      "openai" ->
-        lower.contains("davinci") || lower.contains("babbage") || lower.contains("curie") ||
-          lower.contains("ada") || lower == "dall-e-2" || lower == "dall-e-3" || lower.contains("moderation")
-      "gemini", "google_ai_studio" ->
-        lower.startsWith("gemini-1.0") || lower.startsWith("chat-bison") || lower.startsWith("text-bison") ||
-          lower == "aqa" || lower == "embedding-001"
-      "anthropic" ->
-        lower.startsWith("claude-2") || lower.startsWith("claude-instant") ||
-          lower.startsWith("claude-3-opus-2024") || lower.endsWith("-latest")
-      else -> false
+      Result.success(parsed)
     }
   }
 }

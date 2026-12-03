@@ -95,15 +95,17 @@ class AiAdapterRouter(
   private val discoveryClient = AiModelDiscoveryClient(httpClient)
 
   suspend fun fetchAvailableModels(
-    provider: AiCatalogProvider,
+    apiLabel: String,
     endpointBaseUrl: String,
+    protocol: AiProtocol,
     apiKey: String,
-    authScheme: AiAuthScheme = provider.authScheme,
-    customHeaders: Map<String, String> = provider.defaultHeaders,
+    authScheme: AiAuthScheme,
+    customHeaders: Map<String, String> = emptyMap(),
   ): AiModelDiscoveryResult =
-    discoveryClient.fetchAvailableModels(
-      provider = provider,
+    discoveryClient.fetchModelsDirect(
+      apiLabel = apiLabel,
       endpointBaseUrl = endpointBaseUrl,
+      protocol = protocol,
       apiKey = apiKey,
       authScheme = authScheme,
       customHeaders = customHeaders,
@@ -347,26 +349,25 @@ class AiAdapterRouter(
     }
 
   private fun resolveEndpointAndProtocol(config: AiModelConfig): Result<Pair<String, AiProtocol>> {
-    val catalogProvider = AiProviderRegistry.findProviderById(config.providerId)
-    if (catalogProvider != null) {
-      val chosenUrl = config.baseUrl.trim().ifBlank { catalogProvider.defaultBaseUrl }
-      val allowLocal = catalogProvider.id == "ollama" || catalogProvider.allowCustomBaseUrl || !catalogProvider.requiresApiKey
+    val cleanUrl = config.baseUrl.trim()
+    if (cleanUrl.isNotEmpty()) {
+      val protocol = config.resolvedProtocol
+      val parsedHost = okhttp3.HttpUrl.Builder().let { cleanUrl }
+      val allowLocal =
+        config.authScheme == AiAuthScheme.NONE ||
+          cleanUrl.startsWith("http://127.0.0.1") ||
+          cleanUrl.startsWith("http://localhost") ||
+          cleanUrl.startsWith("http://10.0.2.2")
       return AiProviderRegistry.validateCustomEndpointUrl(
-        rawUrl = chosenUrl,
+        rawUrl = cleanUrl,
         allowLocalHttp = allowLocal,
-        stripOpenAiSuffix = catalogProvider.protocol == AiProtocol.OPENAI_COMPATIBLE,
-      ).map { validUrl -> validUrl to catalogProvider.protocol }
+        stripOpenAiSuffix = protocol == AiProtocol.OPENAI_COMPATIBLE,
+      ).map { validUrl -> validUrl to protocol }
     }
 
     return when (config.mode) {
       AiConnectionMode.CUSTOM -> {
-        val protocol = config.resolvedProtocol
-        val allowLocal = config.authScheme == AiAuthScheme.NONE
-        AiProviderRegistry.validateCustomEndpointUrl(
-          rawUrl = config.baseUrl,
-          allowLocalHttp = allowLocal,
-          stripOpenAiSuffix = protocol == AiProtocol.OPENAI_COMPATIBLE,
-        ).map { validUrl -> validUrl to protocol }
+        Result.failure(InvalidEndpointUrlException("Base URL is required."))
       }
       AiConnectionMode.DIRECT_API -> {
         AiProviderRegistry.resolveDirectApiProvider(config.modelName).map { spec ->
@@ -386,13 +387,7 @@ class AiAdapterRouter(
   }
 }
 
-internal fun effectiveHeadersFor(config: AiModelConfig): Map<String, String> {
-  val providerDefaults = AiProviderRegistry.findProviderById(config.providerId)?.defaultHeaders.orEmpty()
-  return buildMap {
-    putAll(providerDefaults)
-    putAll(config.customHeaders)
-  }
-}
+internal fun effectiveHeadersFor(config: AiModelConfig): Map<String, String> = config.customHeaders
 
 internal fun Request.Builder.applyExtraHeaders(
   headers: Map<String, String>,

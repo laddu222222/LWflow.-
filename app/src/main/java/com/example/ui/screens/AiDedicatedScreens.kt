@@ -150,6 +150,7 @@ fun AiChatScreen(
   isPrimaryTab: Boolean = false,
   onBack: (() -> Unit)? = null,
   onOpenHistory: (() -> Unit)? = null,
+  directKeyHint: String? = null,
   modifier: Modifier = Modifier,
 ) {
   if (onBack != null) {
@@ -165,18 +166,25 @@ fun AiChatScreen(
   var composerNotice by remember { mutableStateOf<String?>(null) }
   val listState = rememberLazyListState()
 
-  val selectableModels =
-    remember(models, defaultModelId) {
-      val chatConfigured =
-        models.filter { it.isUsableForInference && it.isChatCapable }
-          .map { it.modelName.trim() }
-          .filter { it.isNotBlank() }
-      val anyConfigured =
-        if (chatConfigured.isNotEmpty()) chatConfigured
-        else models.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() }
-      val fallback = defaultModelId.trim().takeIf { it.isNotBlank() }
-      (listOfNotNull(fallback) + anyConfigured).distinct()
+  val usableChatModels =
+    remember(models) {
+      models.filter { it.isUsableForInference && it.isChatCapable }
+        .ifEmpty { models.filter { it.isUsableForInference } }
     }
+  val selectableModels =
+    remember(usableChatModels) {
+      usableChatModels
+        .filter { it.modelName.isNotBlank() }
+        .distinctBy { it.modelName.lowercase() }
+    }
+  val selectedModelConfig =
+    remember(selectableModels, defaultModelId) {
+      selectableModels.firstOrNull { it.modelName.equals(defaultModelId, ignoreCase = true) }
+        ?: selectableModels.firstOrNull { it.isDefault }
+        ?: selectableModels.firstOrNull()
+    }
+  val effectiveModelId = selectedModelConfig?.modelName.orEmpty()
+  val effectiveModelLabel = selectedModelConfig?.effectiveDisplayName ?: "No Model"
 
   fun loadAttachmentFromUri(uri: Uri, fallbackMime: String) {
     coroutineScope.launch {
@@ -337,7 +345,7 @@ fun AiChatScreen(
                   )
                 }
                 DropdownMenuItem(
-                  text = { Text("AI Models & Providers") },
+                  text = { Text("AI Models") },
                   leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
                   onClick = { showToolsMenu = false; onOpenModels() },
                 )
@@ -395,7 +403,15 @@ fun AiChatScreen(
             modifier = Modifier.size(18.dp),
           )
           Text(
-            text = "Started a fresh AI Chat thread. Ask about workflow logic, nodes, or debugging.",
+            text =
+              when {
+                effectiveModelId.isNotBlank() ->
+                  "Active model: ${effectiveModelLabel} (${effectiveModelId}). Ask about workflows, nodes, or debugging."
+                !directKeyHint.isNullOrBlank() ->
+                  "API key (${directKeyHint}) ready — tap No Model or menu > AI Models to select a verified model."
+                else ->
+                  "Started a fresh AI Chat thread. Ask about workflow logic, nodes, or debugging."
+              },
             style = MaterialTheme.typography.bodySmall,
             color =
               if (isDark) MaterialTheme.colorScheme.onSurface
@@ -494,7 +510,7 @@ fun AiChatScreen(
                     ) {
                       CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
                       Text(
-                        text = "Generating ($defaultModelId)...",
+                        text = "Generating (${effectiveModelId.ifBlank { "AI" }})...",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
@@ -538,7 +554,7 @@ fun AiChatScreen(
               ) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 Text(
-                  text = "Thinking ($defaultModelId)...",
+                  text = "Thinking (${effectiveModelId.ifBlank { "AI" }})...",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -699,7 +715,7 @@ fun AiChatScreen(
               Box {
                 TextButton(
                   onClick = {
-                    if (onSelectModel != null) showModelMenu = true else onOpenModels()
+                    if (onSelectModel != null && selectableModels.isNotEmpty()) showModelMenu = true else onOpenModels()
                   },
                   contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                   modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_chat_model_selector"),
@@ -707,7 +723,7 @@ fun AiChatScreen(
                   Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
                   Spacer(Modifier.width(4.dp))
                   Text(
-                    text = defaultModelId,
+                    text = effectiveModelLabel,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -718,13 +734,18 @@ fun AiChatScreen(
                     expanded = showModelMenu,
                     onDismissRequest = { showModelMenu = false },
                   ) {
-                    selectableModels.forEach { modelId ->
-                      val matched = models.firstOrNull { it.isUsableForInference && it.modelName.equals(modelId, ignoreCase = true) }
-                      val subtitle = matched?.resolvedProviderName?.takeIf { it.isNotBlank() }?.let { "$modelId · $it" } ?: modelId
+                    selectableModels.forEach { config ->
+                      val isSelected = config.modelName.equals(effectiveModelId, ignoreCase = true)
+                      val subtitle =
+                        if (config.effectiveDisplayName.equals(config.modelName, ignoreCase = true)) {
+                          config.modelName
+                        } else {
+                          "${config.effectiveDisplayName}\n${config.modelName}"
+                        }
                       DropdownMenuItem(
-                        text = { Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        text = { Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         trailingIcon = {
-                          if (modelId == defaultModelId) {
+                          if (isSelected) {
                             Icon(
                               Icons.Default.Check,
                               contentDescription = "Selected",
@@ -735,12 +756,12 @@ fun AiChatScreen(
                         },
                         onClick = {
                           showModelMenu = false
-                          onSelectModel(modelId)
+                          onSelectModel(config.modelName)
                         },
                       )
                     }
                     DropdownMenuItem(
-                      text = { Text("Configure AI Providers...") },
+                      text = { Text("Configure AI Models...") },
                       leadingIcon = {
                         Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                       },
@@ -762,12 +783,12 @@ fun AiChatScreen(
                   attachedPayloads = emptyList()
                   composerNotice = null
                   if (onSendMessageWithAttachments != null) {
-                    onSendMessageWithAttachments(text, defaultModelId, payloads)
+                    onSendMessageWithAttachments(text, effectiveModelId, payloads)
                   } else {
                     val fallbackText =
                       if (payloads.isEmpty()) text
                       else "${text.ifBlank { "Analyze attached files" }}\n[Attached: ${payloads.joinToString(", ") { it.filename }}]"
-                    onSendMessage(fallbackText, defaultModelId)
+                    onSendMessage(fallbackText, effectiveModelId)
                   }
                 }
               },
@@ -1359,13 +1380,10 @@ fun AiPreferencesScreen(
   var draft by remember(preferences) { mutableStateOf(preferences) }
   val availableModels =
     remember(models) {
-      val names =
-        models.filter { it.isUsableForInference && it.isChatCapable }
-          .map { it.modelName.trim() }
-          .filter { it.isNotBlank() }
-          .ifEmpty { models.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() } }
-      if (names.isNotEmpty()) names.distinct()
-      else listOf("gemini-2.5-flash", "gemini-2.5-pro")
+      models.filter { it.isUsableForInference && it.isChatCapable }
+        .ifEmpty { models.filter { it.isUsableForInference } }
+        .filter { it.modelName.isNotBlank() }
+        .distinctBy { it.modelName.lowercase() }
     }
 
   Scaffold(
@@ -1392,23 +1410,31 @@ fun AiPreferencesScreen(
         LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Default Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              items(availableModels) { m ->
-                FilterChip(
-                  selected = draft.defaultModelId == m,
-                  onClick = { draft = draft.copy(defaultModelId = m) },
-                  label = { Text(m) },
-                )
+            if (availableModels.isEmpty()) {
+              Text(
+                text = "No verified AI models connected yet. Open AI Models to connect your API key and select a model.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(availableModels, key = { "def_${it.id}" }) { m ->
+                  FilterChip(
+                    selected = draft.defaultModelId == m.modelName,
+                    onClick = { draft = draft.copy(defaultModelId = m.modelName) },
+                    label = { Text("${m.effectiveDisplayName} (${m.modelName})") },
+                  )
+                }
               }
-            }
-            Text("Fallback Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              items(availableModels) { m ->
-                FilterChip(
-                  selected = draft.fallbackModelId == m,
-                  onClick = { draft = draft.copy(fallbackModelId = m) },
-                  label = { Text(m) },
-                )
+              Text("Fallback Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(availableModels, key = { "fb_${it.id}" }) { m ->
+                  FilterChip(
+                    selected = draft.fallbackModelId == m.modelName,
+                    onClick = { draft = draft.copy(fallbackModelId = m.modelName) },
+                    label = { Text("${m.effectiveDisplayName} (${m.modelName})") },
+                  )
+                }
               }
             }
           }

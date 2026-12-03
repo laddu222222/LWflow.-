@@ -7,9 +7,10 @@ import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionStatus
 import com.example.domain.model.AiProtocol
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class NoConnectedAiModelException(
-  message: String = "No connected AI model configured. Open AI Models to connect and test a model.",
+  message: String = "No connected AI model configured. Open AI Models to connect your API key and select a verified model.",
 ) : IllegalStateException(message)
 
 interface AiSecretStore {
@@ -37,32 +38,126 @@ class AiModelService(
   private val secretStore: AiSecretStore,
   private val adapterRouter: AiAdapterRouter = AiAdapterRouter(),
 ) {
-  suspend fun fetchProviderModels(
-    providerId: String,
+  companion object {
+    const val DIRECT_CONNECTION_SECRET_ALIAS = "ai_direct_connection_key"
+  }
+
+  fun readDirectConnectionKeyHint(): String? {
+    val raw = secretStore.readSecret(DIRECT_CONNECTION_SECRET_ALIAS)?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    return AndroidKeystoreVault.maskSecret(raw)
+  }
+
+  fun clearDirectConnectionKey() {
+    secretStore.deleteSecret(DIRECT_CONNECTION_SECRET_ALIAS)
+  }
+
+  suspend fun connectAndFetchDirectModels(
+    rawApiKey: String,
     rawBaseUrl: String = "",
-    rawApiKey: String = "",
-    editingModelId: String? = null,
-    existingModels: List<AiModelConfig> = emptyList(),
-    authScheme: AiAuthScheme? = null,
+    formatOverride: AiProtocol? = null,
+    authOverride: AiAuthScheme? = null,
     customHeaders: Map<String, String> = emptyMap(),
+    useStoredKeyIfBlank: Boolean = true,
   ): AiModelDiscoveryResult {
-    val provider =
-      AiProviderRegistry.findProviderById(providerId)
-        ?: return AiModelDiscoveryResult(providerId = providerId, models = emptyList(), usedLiveApi = false, errorMessage = "Unknown provider.")
+    val enteredKey = rawApiKey.trim()
+    val effectiveKey =
+      enteredKey.ifBlank {
+        if (useStoredKeyIfBlank) secretStore.readSecret(DIRECT_CONNECTION_SECRET_ALIAS)?.trim().orEmpty()
+        else ""
+      }
+    val headersCheck = AiProviderRegistry.validateCustomHeaders(customHeaders)
+    if (headersCheck.isFailure) {
+      return AiModelDiscoveryResult(
+        apiLabel = "Direct AI API",
+        resolvedBaseUrl = rawBaseUrl.trim(),
+        resolvedProtocol = formatOverride ?: AiProtocol.OPENAI_COMPATIBLE,
+        resolvedAuthScheme = authOverride ?: AiAuthScheme.BEARER,
+        models = emptyList(),
+        usedLiveApi = false,
+        errorMessage = headersCheck.exceptionOrNull()?.message ?: "Invalid custom headers.",
+      )
+    }
+    val resolved =
+      AiProviderRegistry.resolveDirectConnection(
+        rawApiKey = effectiveKey,
+        rawBaseUrl = rawBaseUrl,
+        formatOverride = formatOverride,
+        authOverride = authOverride,
+      ).getOrElse { err ->
+        return AiModelDiscoveryResult(
+          apiLabel = "Direct AI API",
+          resolvedBaseUrl = rawBaseUrl.trim(),
+          resolvedProtocol = formatOverride ?: AiProtocol.OPENAI_COMPATIBLE,
+          resolvedAuthScheme = authOverride ?: AiAuthScheme.BEARER,
+          models = emptyList(),
+          usedLiveApi = false,
+          errorMessage = AiProviderRegistry.sanitizeErrorForUi(err.message ?: "Invalid API configuration.", listOfNotNull(effectiveKey.takeIf { it.isNotBlank() })),
+        )
+      }
+
+    val mergedHeaders = resolved.defaultHeaders + headersCheck.getOrThrow()
+    val result =
+      adapterRouter.fetchAvailableModels(
+        apiLabel = resolved.apiLabel,
+        endpointBaseUrl = resolved.baseUrl,
+        protocol = resolved.protocol,
+        apiKey = effectiveKey,
+        authScheme = resolved.authScheme,
+        customHeaders = mergedHeaders,
+      )
+
+    if (result.usedLiveApi && result.models.isNotEmpty() && effectiveKey.isNotEmpty()) {
+      secretStore.storeSecret(DIRECT_CONNECTION_SECRET_ALIAS, effectiveKey)
+    }
+    return result
+  }
+
+  suspend fun selectAndVerifyDirectModel(
+    existingModels: List<AiModelConfig>,
+    selectedModel: AiCatalogModel,
+    endpointBaseUrl: String,
+    protocol: AiProtocol,
+    authScheme: AiAuthScheme,
+    apiLabel: String,
+    rawApiKey: String = "",
+    customHeaders: Map<String, String> = emptyMap(),
+  ): SaveModelOutcome {
     val cleanKey =
       rawApiKey.trim().ifBlank {
-        editingModelId?.let { id ->
-          existingModels.firstOrNull { it.id == id }?.let { secretStore.readSecret(it.secretAlias())?.trim() }
-        }.orEmpty()
+        secretStore.readSecret(DIRECT_CONNECTION_SECRET_ALIAS)?.trim().orEmpty()
       }
-    val validHeaders = AiProviderRegistry.validateCustomHeaders(customHeaders).getOrElse { emptyMap() }
-    return adapterRouter.fetchAvailableModels(
-      provider = provider,
-      endpointBaseUrl = rawBaseUrl.trim().ifBlank { provider.defaultBaseUrl },
-      apiKey = cleanKey,
-      authScheme = authScheme ?: provider.authScheme,
-      customHeaders = provider.defaultHeaders + validHeaders,
-    )
+    val existingTarget =
+      existingModels.firstOrNull {
+        it.modelName.equals(selectedModel.id, ignoreCase = true) &&
+          it.baseUrl.trimEnd('/').equals(endpointBaseUrl.trimEnd('/'), ignoreCase = true)
+      }
+    val outcome =
+      saveAndTestModel(
+        existingModels = existingModels,
+        editingModelId = existingTarget?.id,
+        mode = AiConnectionMode.CUSTOM,
+        modelName = selectedModel.id,
+        displayName = selectedModel.displayName,
+        rawApiKey = cleanKey,
+        rawBaseUrl = endpointBaseUrl,
+        providerId = "",
+        apiFormat = protocol,
+        customHeaders = customHeaders,
+        customProviderName = apiLabel,
+        authScheme = authScheme,
+        capabilities = selectedModel.capabilities,
+      )
+    if (outcome.savedConfig != null && outcome.testResult?.ok == true) {
+      val savedId = outcome.savedConfig.id
+      val selectedAsDefault = setDefaultModel(outcome.updatedModels, savedId).getOrElse { outcome.updatedModels }
+      val updatedSaved = selectedAsDefault.firstOrNull { it.id == savedId } ?: outcome.savedConfig
+      return outcome.copy(
+        updatedModels = selectedAsDefault,
+        savedConfig = updatedSaved,
+      )
+    }
+    return outcome
   }
 
   suspend fun saveAndTestModel(
@@ -78,8 +173,10 @@ class AiModelService(
     customProviderName: String = "",
     authScheme: AiAuthScheme? = null,
     capabilities: Set<AiCapability>? = null,
+    displayName: String = "",
   ): SaveModelOutcome {
     val cleanModel = modelName.trim()
+    val cleanDisplayName = displayName.trim().ifBlank { AiProviderRegistry.formatModelDisplayName(cleanModel) }
     val cleanKey = rawApiKey.trim()
     val cleanProviderId = providerId.trim()
     val cleanProviderLabel = customProviderName.trim()
@@ -88,7 +185,7 @@ class AiModelService(
         updatedModels = existingModels,
         savedConfig = null,
         testResult = null,
-        validationError = "Model Name is required.",
+        validationError = "Model ID is required.",
       )
     }
 
@@ -104,15 +201,10 @@ class AiModelService(
     val validHeaders = headersCheck.getOrThrow()
 
     val existingTarget = editingModelId?.let { id -> existingModels.firstOrNull { it.id == id } }
-    val catalogProvider = AiProviderRegistry.findProviderById(cleanProviderId)
+    val chosenProtocolFallback = apiFormat ?: existingTarget?.resolvedProtocol ?: AiProtocol.OPENAI_COMPATIBLE
     val chosenAuthScheme =
-      authScheme ?: catalogProvider?.authScheme ?: AiProtocol.defaultAuthSchemeFor(apiFormat ?: AiProtocol.OPENAI_COMPATIBLE)
-    val requiresKey =
-      when {
-        chosenAuthScheme == AiAuthScheme.NONE -> false
-        catalogProvider != null -> catalogProvider.requiresApiKey
-        else -> true
-      }
+      authScheme ?: existingTarget?.authScheme ?: AiProtocol.defaultAuthSchemeFor(chosenProtocolFallback)
+    val requiresKey = chosenAuthScheme != AiAuthScheme.NONE
 
     if (requiresKey && cleanKey.isEmpty() && (existingTarget == null || !existingTarget.hasKey)) {
       return SaveModelOutcome(
@@ -128,33 +220,14 @@ class AiModelService(
     val protocol: AiProtocol
 
     when {
-      catalogProvider != null -> {
-        val candidateUrl = rawBaseUrl.trim().ifBlank { catalogProvider.defaultBaseUrl }
-        val urlCheck =
-          AiProviderRegistry.validateCustomEndpointUrl(
-            rawUrl = candidateUrl,
-            allowLocalHttp = catalogProvider.id == "ollama" || catalogProvider.allowCustomBaseUrl || !requiresKey,
-            stripOpenAiSuffix = catalogProvider.protocol == AiProtocol.OPENAI_COMPATIBLE,
-          )
-        if (urlCheck.isFailure) {
-          return SaveModelOutcome(
-            updatedModels = existingModels,
-            savedConfig = null,
-            testResult = null,
-            validationError = urlCheck.exceptionOrNull()?.message ?: "Invalid Base URL.",
-          )
-        }
-        normalizedUrl = urlCheck.getOrThrow()
-        providerName = catalogProvider.name
-        protocol = catalogProvider.protocol
-      }
-
-      mode == AiConnectionMode.CUSTOM -> {
+      rawBaseUrl.trim().isNotEmpty() || mode == AiConnectionMode.CUSTOM -> {
         val chosenFormat = apiFormat ?: AiProtocol.OPENAI_COMPATIBLE
+        val host = rawBaseUrl.trim().toHttpUrlOrNull()?.host.orEmpty()
+        val allowLocal = !requiresKey || AiProviderRegistry.isLocalOrPrivateHost(host)
         val urlCheck =
           AiProviderRegistry.validateCustomEndpointUrl(
             rawUrl = rawBaseUrl,
-            allowLocalHttp = !requiresKey,
+            allowLocalHttp = allowLocal,
             stripOpenAiSuffix = chosenFormat == AiProtocol.OPENAI_COMPATIBLE,
           )
         if (urlCheck.isFailure) {
@@ -166,15 +239,7 @@ class AiModelService(
           )
         }
         normalizedUrl = urlCheck.getOrThrow()
-        providerName =
-          cleanProviderLabel.ifBlank {
-            when (chosenFormat) {
-              AiProtocol.OPENAI_COMPATIBLE -> "Manual OpenAI-Compatible"
-              AiProtocol.ANTHROPIC_MESSAGES -> "Manual Anthropic-Compatible"
-              AiProtocol.CUSTOM_REST -> "Manual Custom REST"
-              else -> chosenFormat.displayLabel
-            }
-          }
+        providerName = cleanProviderLabel.ifBlank { AiProviderRegistry.deriveEndpointLabel(normalizedUrl, chosenFormat) }
         protocol = chosenFormat
       }
 
@@ -190,20 +255,21 @@ class AiModelService(
         }
         val spec = resolved.getOrThrow()
         normalizedUrl = spec.baseUrl
-        providerName = spec.providerName
+        providerName = cleanProviderLabel.ifBlank { spec.providerName }
         protocol = spec.protocol
       }
     }
 
     val detectedCapabilities =
       capabilities?.takeIf { it.isNotEmpty() }
-        ?: AiProviderRegistry.detectModelCapabilities(catalogProvider?.id ?: cleanProviderId, cleanModel)
+        ?: AiProviderRegistry.detectModelCapabilities(cleanProviderId, cleanModel)
 
     val candidateDraft =
       (existingTarget ?: AiModelConfig(mode = mode, modelName = cleanModel)).copy(
         mode = mode,
-        providerId = catalogProvider?.id ?: cleanProviderId,
+        providerId = cleanProviderId,
         modelName = cleanModel,
+        displayName = cleanDisplayName,
         baseUrl = normalizedUrl,
         resolvedProviderName = providerName,
         resolvedProtocol = protocol,
@@ -221,7 +287,7 @@ class AiModelService(
         updatedModels = existingModels,
         savedConfig = null,
         testResult = null,
-        validationError = "A configuration for '$cleanModel' on $providerName already exists.",
+        validationError = "A configuration for '$cleanModel' on $normalizedUrl already exists.",
       )
     }
 
@@ -319,7 +385,7 @@ class AiModelService(
           status = AiModelConnectionStatus.FAILED,
           isActive = false,
           isDefault = false,
-          lastErrorMessage = "No API Key found in Keystore. Edit or reconnect to provide an API Key.",
+          lastErrorMessage = "No API Key found in Keystore. Reconnect your API key to restore credentials.",
           lastTestedEpochMs = System.currentTimeMillis(),
         )
       return SaveModelOutcome(
@@ -409,7 +475,7 @@ class AiModelService(
       existingModels.firstOrNull { it.id == modelId }
         ?: return Result.failure(IllegalArgumentException("Model not found."))
     if (!target.isVerifiedConnected) {
-      return Result.failure(IllegalStateException("Test and connect '${target.modelName}' before setting it as default."))
+      return Result.failure(IllegalStateException("Test and connect '${target.effectiveDisplayName}' before setting it as default."))
     }
     val updated =
       existingModels.map { item ->
@@ -428,7 +494,7 @@ class AiModelService(
       existingModels.firstOrNull { it.id == modelId }
         ?: return Result.failure(IllegalArgumentException("Model not found."))
     if (active && !target.isVerifiedConnected) {
-      return Result.failure(IllegalStateException("Connect '${target.modelName}' via Save & Test before activating."))
+      return Result.failure(IllegalStateException("Verify '${target.effectiveDisplayName}' via connection test before activating."))
     }
     val updated =
       existingModels.map { item ->

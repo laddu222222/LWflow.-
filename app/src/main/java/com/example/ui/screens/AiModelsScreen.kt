@@ -1,8 +1,9 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,18 +25,28 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,6 +64,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,76 +72,53 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.ai.AiCatalogModel
-import com.example.data.remote.ai.AiCatalogProvider
 import com.example.data.remote.ai.AiProviderRegistry
 import com.example.data.remote.ai.SaveModelOutcome
 import com.example.domain.model.AiAuthScheme
 import com.example.domain.model.AiCapability
 import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
-import com.example.domain.model.AiModelConnectionStatus
 import com.example.domain.model.AiProtocol
-import com.example.domain.model.AiProviderCategory
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
+import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.isDarkSurfaceTheme
-import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.NeonViolet
+import com.example.ui.viewmodel.DirectApiConnectionUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private sealed interface ConnectFilterMode {
-  data object Popular : ConnectFilterMode
-  data object AllProviders : ConnectFilterMode
-  data class Category(val category: AiProviderCategory) : ConnectFilterMode
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiModelsScreen(
   models: List<AiModelConfig>,
+  directApiState: DirectApiConnectionUiState,
   testingModelId: String?,
   testingMode: AiConnectionMode?,
-  onSaveAndTest: (
-    editingModelId: String?,
-    mode: AiConnectionMode,
-    modelName: String,
+  onConnectAndFetchModels: (
     rawApiKey: String,
     rawBaseUrl: String,
-    providerId: String,
-    apiFormat: AiProtocol?,
+    formatOverride: AiProtocol?,
+    authOverride: AiAuthScheme?,
     customHeaders: Map<String, String>,
-    onCompleted: (SaveModelOutcome) -> Unit,
   ) -> Unit,
-  onTestModel: (modelId: String) -> Unit,
-  onSetDefaultModel: (modelId: String) -> Unit,
-  onSetModelActive: (modelId: String, active: Boolean) -> Unit,
-  onDisconnectModel: (modelId: String) -> Unit,
-  onDeleteModel: (modelId: String) -> Unit,
-  onBack: () -> Unit,
-  modifier: Modifier = Modifier,
-  discoveredModelsByProvider: Map<String, List<AiCatalogModel>> = emptyMap(),
-  fetchingModelsProviderId: String? = null,
-  discoveryErrorByProvider: Map<String, String> = emptyMap(),
-  onFetchProviderModels: (
-    providerId: String,
-    rawBaseUrl: String,
-    rawApiKey: String,
-    editingModelId: String?,
-    authScheme: AiAuthScheme,
-  ) -> Unit = { _, _, _, _, _ -> },
-  onSaveAndTestConfigured: ((
+  onRefreshModels: () -> Unit,
+  onSelectAvailableModel: (AiCatalogModel) -> Unit,
+  onClearDirectConnection: () -> Unit,
+  onSaveAndTest: (
     editingModelId: String?,
     mode: AiConnectionMode,
     modelName: String,
@@ -142,57 +131,55 @@ fun AiModelsScreen(
     authScheme: AiAuthScheme?,
     capabilities: Set<AiCapability>?,
     onCompleted: (SaveModelOutcome) -> Unit,
-  ) -> Unit)? = null,
+  ) -> Unit,
+  onTestModel: (modelId: String) -> Unit,
+  onSetDefaultModel: (modelId: String) -> Unit,
+  onSetModelActive: (modelId: String, active: Boolean) -> Unit,
+  onDisconnectModel: (modelId: String) -> Unit,
+  onDeleteModel: (modelId: String) -> Unit,
+  onBack: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
 
-  var activeProviderSheet by remember { mutableStateOf<AiCatalogProvider?>(null) }
-  var editingProviderModel by remember { mutableStateOf<AiModelConfig?>(null) }
-  var showAllProvidersSheet by remember { mutableStateOf(false) }
-  var showManualSheet by remember { mutableStateOf(false) }
-  var editingManualModel by remember { mutableStateOf<AiModelConfig?>(null) }
+  var apiKeyInput by rememberSaveable { mutableStateOf("") }
+  var keyVisible by rememberSaveable { mutableStateOf(false) }
+  var showEndpointSettings by rememberSaveable { mutableStateOf(false) }
+  var baseUrlInput by rememberSaveable { mutableStateOf("") }
+  var selectedFormatOverride by rememberSaveable { mutableStateOf<AiProtocol?>(null) }
+  var selectedAuthOverride by rememberSaveable { mutableStateOf<AiAuthScheme?>(null) }
+  val customHeaders = remember { mutableStateListOf<HeaderDraft>() }
+  var manualModelIdInput by rememberSaveable { mutableStateOf("") }
+  var localFormError by remember { mutableStateOf<String?>(null) }
+
+  var modelSearchQuery by rememberSaveable { mutableStateOf("") }
+  var editingModel by remember { mutableStateOf<AiModelConfig?>(null) }
   var deleteTarget by remember { mutableStateOf<AiModelConfig?>(null) }
-  var selectedFilterWire by rememberSaveable { mutableStateOf("popular") }
 
   val totalConnectedCount = remember(models) { models.count { it.isVerifiedConnected } }
-  val selectedFilterMode =
-    remember(selectedFilterWire) {
-      when (selectedFilterWire) {
-        "popular" -> ConnectFilterMode.Popular
-        "all" -> ConnectFilterMode.AllProviders
-        else ->
-          AiProviderCategory.entries
-            .firstOrNull { it.wireValue == selectedFilterWire }
-            ?.let { ConnectFilterMode.Category(it) }
-            ?: ConnectFilterMode.Popular
-      }
-    }
+  val isBusy =
+    directApiState.isFetching ||
+      directApiState.selectingModelId != null ||
+      testingModelId != null ||
+      testingMode != null
 
-  val displayedProviders =
-    remember(selectedFilterMode) {
-      when (selectedFilterMode) {
-        ConnectFilterMode.Popular -> {
-          // Always show both Google Gemini and Google AI Studio at the top under Google,
-          // alongside the popular provider roster.
-          val googleStudio = AiProviderRegistry.findProviderById("google_ai_studio")
-          val popular = AiProviderRegistry.popularProviders
-          if (googleStudio != null && popular.none { it.id == googleStudio.id }) {
-            buildList {
-              popular.firstOrNull { it.id == "gemini" }?.let { add(it) }
-              add(googleStudio)
-              popular.filterNot { it.id == "gemini" }.forEach { add(it) }
-            }
-          } else {
-            popular
-          }
+  val filteredAvailableModels =
+    remember(directApiState.availableModels, modelSearchQuery) {
+      val query = modelSearchQuery.trim()
+      if (query.isEmpty()) directApiState.availableModels
+      else {
+        directApiState.availableModels.filter { m ->
+          m.displayName.contains(query, ignoreCase = true) ||
+            m.id.contains(query, ignoreCase = true)
         }
-        ConnectFilterMode.AllProviders -> AiProviderRegistry.allProviders
-        is ConnectFilterMode.Category -> AiProviderRegistry.providersByCategory(selectedFilterMode.category)
       }
     }
 
-  val providerRows = remember(displayedProviders) { displayedProviders.chunked(2) }
-  val isBusy = testingModelId != null || testingMode != null
+  val canRefresh =
+    !isBusy &&
+      (directApiState.resolvedBaseUrl.isNotBlank() ||
+        directApiState.savedKeyHint != null ||
+        apiKeyInput.isNotBlank())
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
@@ -204,7 +191,7 @@ fun AiModelsScreen(
           Column {
             Text("AI Models", fontWeight = FontWeight.Bold)
             Text(
-              text = "40 verified providers across 7 capabilities",
+              text = "Connect your API key to fetch available models.",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -236,200 +223,490 @@ fun AiModelsScreen(
       LazyColumn(
         modifier = Modifier.widthIn(max = 900.dp).fillMaxSize().testTag("ai_models_lazy_list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
-        // SECTION 1: CONNECT
-        item {
-          Row(
-            modifier = Modifier.fillMaxWidth().testTag("ai_section_connect_header"),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "CONNECT",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
-              )
-              Text(
-                text = "Tap any provider to view verified models & configure API auth",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            OutlinedButton(
-              onClick = { showAllProvidersSheet = true },
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-              border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.55f)),
-              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_all_providers_button"),
-            ) {
-              Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("All AI Providers", maxLines = 1)
-            }
-          }
-        }
-
-        // Category Filter Row (Popular | All 40 | 7 Categories)
-        item {
-          LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().testTag("ai_provider_category_row"),
-          ) {
-            item {
-              FilterChip(
-                selected = selectedFilterWire == "popular",
-                onClick = { selectedFilterWire = "popular" },
-                label = { Text("Popular") },
-                modifier = Modifier.testTag("ai_category_chip_popular"),
-              )
-            }
-            item {
-              FilterChip(
-                selected = selectedFilterWire == "all",
-                onClick = { selectedFilterWire = "all" },
-                label = { Text("All (${AiProviderRegistry.allProviders.size})") },
-                modifier = Modifier.testTag("ai_category_chip_all"),
-              )
-            }
-            items(AiProviderRegistry.categories) { category ->
-              val count = AiProviderRegistry.providersByCategory(category).size
-              FilterChip(
-                selected = selectedFilterWire == category.wireValue,
-                onClick = { selectedFilterWire = category.wireValue },
-                label = { Text("${category.displayLabel} ($count)") },
-                modifier = Modifier.testTag("ai_category_chip_${category.wireValue}"),
-              )
-            }
-          }
-        }
-
-        items(providerRows, key = { row -> row.joinToString("_") { it.id } }) { rowProviders ->
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            rowProviders.forEach { provider ->
-              val status = statusForProvider(provider.id, models)
-              val liveCount =
-                discoveredModelsByProvider[provider.id]?.size?.takeIf { it > 0 }
-                  ?: provider.verifiedModels.size
-              PopularProviderCard(
-                provider = provider,
-                modelCount = liveCount,
-                status = status,
-                onClick = {
-                  editingProviderModel = models.firstOrNull { it.providerId.equals(provider.id, ignoreCase = true) }
-                  activeProviderSheet = provider
-                },
-                modifier = Modifier.weight(1f),
-              )
-            }
-            if (rowProviders.size == 1) {
-              Spacer(modifier = Modifier.weight(1f))
-            }
-          }
-        }
-
-        // SECTION 2: MANUAL
-        item {
-          Spacer(Modifier.height(4.dp))
-          Text(
-            text = "MANUAL",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.testTag("ai_section_manual_header"),
-          )
-        }
-
+        // 1. Direct AI API Connection Card
         item {
           LwflowGlassCard(
             highlightBorder = true,
-            onClick = {
-              editingManualModel = null
-              showManualSheet = true
-            },
-            modifier = Modifier.fillMaxWidth().testTag("ai_add_manually_button"),
+            modifier = Modifier.fillMaxWidth().testTag("ai_direct_connection_card"),
           ) {
-            Row(
+            Column(
               modifier = Modifier.fillMaxWidth().padding(16.dp),
-              horizontalArrangement = Arrangement.spacedBy(14.dp),
-              verticalAlignment = Alignment.CenterVertically,
+              verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-              Box(
-                modifier =
-                  Modifier.size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                      Brush.linearGradient(
-                        listOf(NeonViolet.copy(alpha = 0.25f), ElectricBlue.copy(alpha = 0.2f))
-                      )
-                    ),
-                contentAlignment = Alignment.Center,
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
               ) {
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Key,
+                    contentDescription = null,
+                    tint = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
+                  )
+                  Column {
+                    Text(
+                      text = "Direct AI API Connection",
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                      text = "Enter an API key to auto-detect the endpoint and load verified models.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
+
+              OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = {
+                  apiKeyInput = it
+                  localFormError = null
+                },
+                label = {
+                  Text(
+                    if (!directApiState.savedKeyHint.isNullOrBlank())
+                      "API Key (Saved: ${directApiState.savedKeyHint})"
+                    else "API Key"
+                  )
+                },
+                placeholder = { Text("Paste your API key") },
+                singleLine = true,
+                visualTransformation = if (keyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                  IconButton(
+                    onClick = { keyVisible = !keyVisible },
+                    modifier = Modifier.testTag("ai_direct_key_visibility_toggle"),
+                  ) {
+                    Icon(
+                      imageVector = if (keyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                      contentDescription = if (keyVisible) "Hide API Key" else "Show API Key",
+                    )
+                  }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("ai_direct_key_input"),
+              )
+
+              if (directApiState.resolvedBaseUrl.isNotBlank()) {
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  StatusPill(
+                    label = directApiState.apiLabel.ifBlank { "Connected API" },
+                    tone = PillTone.VIOLET,
+                    modifier = Modifier.testTag("ai_direct_resolved_label"),
+                  )
+                  StatusPill(
+                    label = directApiState.resolvedProtocol.displayLabel,
+                    tone = PillTone.NEUTRAL,
+                  )
+                  directApiState.lastFetchedLatencyMs?.let { latency ->
+                    StatusPill(label = "${latency}ms", tone = PillTone.PRIMARY)
+                  }
+                }
+                Text(
+                  text = directApiState.resolvedBaseUrl,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showEndpointSettings = !showEndpointSettings }
+                    .padding(vertical = 6.dp)
+                    .testTag("ai_direct_advanced_toggle"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Endpoint Settings & Custom Headers (Optional)",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
+                  fontWeight = FontWeight.SemiBold,
+                )
                 Icon(
-                  imageVector = Icons.Default.Tune,
-                  contentDescription = null,
+                  imageVector = if (showEndpointSettings) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                  contentDescription = if (showEndpointSettings) "Collapse settings" else "Expand settings",
                   tint = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
                 )
               }
-              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                  text = "Add Manually",
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.Bold,
-                )
-                Text(
-                  text = "Custom Provider Name, OpenAI/Anthropic/REST format, auth scheme & capabilities",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+
+              AnimatedVisibility(visible = showEndpointSettings) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  OutlinedTextField(
+                    value = baseUrlInput,
+                    onValueChange = {
+                      baseUrlInput = it
+                      localFormError = null
+                    },
+                    label = { Text("Base URL (Optional for non-standard keys)") },
+                    placeholder = { Text("https://api.example.com/v1 or http://localhost:11434") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth().testTag("ai_direct_url_input"),
+                  )
+
+                  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                      text = "API Format",
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                    FlowRow(
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      FilterChip(
+                        selected = selectedFormatOverride == null,
+                        onClick = {
+                          selectedFormatOverride = null
+                          selectedAuthOverride = null
+                          localFormError = null
+                        },
+                        label = { Text("Auto-Detect") },
+                        modifier = Modifier.testTag("ai_direct_format_auto"),
+                      )
+                      val formats = AiProtocol.manualFormats() + AiProtocol.GOOGLE_GEMINI
+                      formats.forEach { format ->
+                        FilterChip(
+                          selected = selectedFormatOverride == format,
+                          onClick = {
+                            selectedFormatOverride = format
+                            selectedAuthOverride = AiProtocol.defaultAuthSchemeFor(format)
+                            localFormError = null
+                          },
+                          label = { Text(format.displayLabel) },
+                          modifier = Modifier.testTag("ai_direct_format_${format.wireValue}"),
+                        )
+                      }
+                    }
+                  }
+
+                  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                      text = "Authentication Scheme",
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      item {
+                        FilterChip(
+                          selected = selectedAuthOverride == null,
+                          onClick = {
+                            selectedAuthOverride = null
+                            localFormError = null
+                          },
+                          label = { Text("Auto") },
+                          modifier = Modifier.testTag("ai_direct_auth_auto"),
+                        )
+                      }
+                      items(AiAuthScheme.manualSchemes()) { scheme ->
+                        FilterChip(
+                          selected = selectedAuthOverride == scheme,
+                          onClick = {
+                            selectedAuthOverride = scheme
+                            localFormError = null
+                          },
+                          label = { Text(scheme.displayLabel) },
+                          modifier = Modifier.testTag("ai_direct_auth_${scheme.wireValue}"),
+                        )
+                      }
+                    }
+                  }
+
+                  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(
+                        text = "Custom Headers (Optional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                      )
+                      TextButton(
+                        onClick = { customHeaders.add(HeaderDraft()) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_direct_add_header_button"),
+                      ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Header")
+                      }
+                    }
+                    customHeaders.forEachIndexed { index, draft ->
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        OutlinedTextField(
+                          value = draft.key,
+                          onValueChange = {
+                            draft.key = it
+                            localFormError = null
+                          },
+                          label = { Text("Header") },
+                          singleLine = true,
+                          modifier = Modifier.weight(1f).testTag("ai_direct_header_key_$index"),
+                        )
+                        OutlinedTextField(
+                          value = draft.value,
+                          onValueChange = {
+                            draft.value = it
+                            localFormError = null
+                          },
+                          label = { Text("Value") },
+                          singleLine = true,
+                          modifier = Modifier.weight(1f).testTag("ai_direct_header_value_$index"),
+                        )
+                        IconButton(
+                          onClick = { customHeaders.removeAt(index) },
+                          modifier = Modifier.testTag("ai_direct_remove_header_$index"),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Remove header",
+                            tint = MaterialTheme.colorScheme.error,
+                          )
+                        }
+                      }
+                    }
+                  }
+
+                  // Optional explicit Model ID verification for custom endpoints without /models listing
+                  OutlinedTextField(
+                    value = manualModelIdInput,
+                    onValueChange = {
+                      manualModelIdInput = it
+                      localFormError = null
+                    },
+                    label = { Text("Direct Model ID (Optional — for endpoints without model listing)") },
+                    placeholder = { Text("Enter exact Model ID to verify directly") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_direct_manual_model_input"),
+                  )
+                  if (manualModelIdInput.isNotBlank()) {
+                    OutlinedButton(
+                      onClick = {
+                        localFormError = null
+                        val headersMap = buildHeadersMap(customHeaders)
+                        val detectedCaps = AiProviderRegistry.detectModelCapabilities(null, manualModelIdInput)
+                        onSaveAndTest(
+                          null,
+                          AiConnectionMode.CUSTOM,
+                          manualModelIdInput,
+                          apiKeyInput,
+                          baseUrlInput,
+                          "",
+                          selectedFormatOverride ?: AiProtocol.OPENAI_COMPATIBLE,
+                          headersMap,
+                          "",
+                          selectedAuthOverride,
+                          detectedCaps,
+                        ) { outcome ->
+                          val err = outcome.validationError ?: outcome.testResult?.takeIf { !it.ok }?.errorMessage
+                          if (err != null) {
+                            localFormError = err
+                          } else {
+                            localFormError = null
+                            manualModelIdInput = ""
+                          }
+                        }
+                      },
+                      enabled = !isBusy,
+                      modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("ai_direct_manual_save_test_button"),
+                    ) {
+                      Text("Verify & Save Model ID")
+                    }
+                  }
+                }
               }
-              Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = NeonViolet.copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.45f)),
+
+              val displayedError = localFormError ?: directApiState.errorMessage
+              displayedError?.let { err ->
+                ValidationErrorBanner(message = err, tag = "ai_direct_connection_error")
+              }
+
+              PrimaryGradientButton(
+                onClick = {
+                  localFormError = null
+                  val headersMap = buildHeadersMap(customHeaders)
+                  onConnectAndFetchModels(
+                    apiKeyInput,
+                    baseUrlInput,
+                    selectedFormatOverride,
+                    selectedAuthOverride,
+                    headersMap,
+                  )
+                },
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth().testTag("ai_direct_connect_fetch_button"),
               ) {
+                if (directApiState.isFetching) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White,
+                  )
+                  Spacer(Modifier.width(8.dp))
+                  Text("Connecting & Fetching Models...", fontWeight = FontWeight.Bold)
+                } else {
+                  Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(8.dp))
+                  Text("Connect & Fetch Models", fontWeight = FontWeight.Bold)
+                }
+              }
+
+              if (canRefresh || !directApiState.savedKeyHint.isNullOrBlank()) {
                 Row(
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                  Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    tint = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
-                  )
-                  Text(
-                    text = "Add",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                  )
+                  if (canRefresh) {
+                    OutlinedButton(
+                      onClick = {
+                        localFormError = null
+                        if (directApiState.resolvedBaseUrl.isNotBlank() || !directApiState.savedKeyHint.isNullOrBlank()) {
+                          onRefreshModels()
+                        } else {
+                          onConnectAndFetchModels(
+                            apiKeyInput,
+                            baseUrlInput,
+                            selectedFormatOverride,
+                            selectedAuthOverride,
+                            buildHeadersMap(customHeaders),
+                          )
+                        }
+                      },
+                      enabled = !isBusy,
+                      modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("ai_direct_refresh_button"),
+                    ) {
+                      Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(6.dp))
+                      Text("Refresh Models")
+                    }
+                  }
+                  if (!directApiState.savedKeyHint.isNullOrBlank()) {
+                    OutlinedButton(
+                      onClick = {
+                        apiKeyInput = ""
+                        localFormError = null
+                        onClearDirectConnection()
+                      },
+                      enabled = !isBusy,
+                      colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_direct_clear_key_button"),
+                    ) {
+                      Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Clear Key")
+                    }
+                  }
                 }
               }
             }
           }
         }
 
-        // SECTION 3: CONNECTED & CONFIGURED MODELS
+        // 2. Complete Dynamically Fetched Available Models List
+        if (directApiState.availableModels.isNotEmpty()) {
+          item {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Available Models",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+              )
+              StatusPill(
+                label = "${directApiState.availableModels.size} available",
+                tone = PillTone.PRIMARY,
+                modifier = Modifier.testTag("ai_available_models_count"),
+              )
+            }
+          }
+
+          if (directApiState.availableModels.size > 6) {
+            item {
+              OutlinedTextField(
+                value = modelSearchQuery,
+                onValueChange = { modelSearchQuery = it },
+                label = { Text("Search available models by Name or ID") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                  if (modelSearchQuery.isNotEmpty()) {
+                    IconButton(onClick = { modelSearchQuery = "" }) {
+                      Icon(Icons.Default.Close, contentDescription = "Clear search")
+                    }
+                  }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("ai_available_models_search"),
+              )
+            }
+          }
+
+          if (filteredAvailableModels.isEmpty()) {
+            item {
+              EmptyStateCard(
+                icon = Icons.Default.Search,
+                title = "No matching models",
+                message = "No models returned by the API match \"$modelSearchQuery\".",
+              )
+            }
+          } else {
+            items(filteredAvailableModels, key = { "avail_${it.id}" }) { catalogModel ->
+              val savedMatch =
+                models.firstOrNull { saved ->
+                  saved.modelName.equals(catalogModel.id, ignoreCase = true) &&
+                    saved.baseUrl.trimEnd('/').equals(directApiState.resolvedBaseUrl.trimEnd('/'), ignoreCase = true)
+                }
+              val isCurrentlySelecting = directApiState.selectingModelId == catalogModel.id
+
+              AvailableApiModelCard(
+                model = catalogModel,
+                savedConfig = savedMatch,
+                isSelectingThis = isCurrentlySelecting,
+                isBusy = isBusy,
+                onSelectModel = { onSelectAvailableModel(catalogModel) },
+              )
+            }
+          }
+        }
+
+        // 3. Connected & Selected Models List
         item {
-          Spacer(Modifier.height(4.dp))
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text(
-              text = "Configured Models",
+              text = "Selected & Connected Models",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
             )
             StatusPill(
               label = "${models.size} saved",
-              tone = if (totalConnectedCount > 0) PillTone.PRIMARY else PillTone.NEUTRAL,
+              tone = if (totalConnectedCount > 0) PillTone.SUCCESS else PillTone.NEUTRAL,
               modifier = Modifier.testTag("ai_saved_models_count"),
             )
           }
@@ -439,8 +716,8 @@ fun AiModelsScreen(
           item {
             EmptyStateCard(
               icon = Icons.Default.NetworkCheck,
-              title = "No AI models connected yet",
-              message = "Select any of the 40 providers in Connect or choose Add Manually to validate a live model response.",
+              title = "No AI models selected yet",
+              message = "Enter your API key above, tap Connect & Fetch Models, and select any verified model for AI Chat and AI Workflows.",
             )
           }
         } else {
@@ -450,16 +727,7 @@ fun AiModelsScreen(
               isTestingThis = testingModelId == item.id,
               isBusy = isBusy,
               onTest = { onTestModel(item.id) },
-              onEdit = {
-                val matchedProvider = AiProviderRegistry.findProviderById(item.providerId)
-                if (matchedProvider != null) {
-                  editingProviderModel = item
-                  activeProviderSheet = matchedProvider
-                } else {
-                  editingManualModel = item
-                  showManualSheet = true
-                }
-              },
+              onEdit = { editingModel = item },
               onSetDefault = { onSetDefaultModel(item.id) },
               onToggleActive = { onSetModelActive(item.id, !item.isActive) },
               onDisconnect = { onDisconnectModel(item.id) },
@@ -471,104 +739,27 @@ fun AiModelsScreen(
     }
   }
 
-  activeProviderSheet?.let { provider ->
-    ProviderConnectSheet(
-      provider = provider,
-      editingConfig = editingProviderModel,
-      discoveredModels = discoveredModelsByProvider[provider.id].orEmpty(),
-      isFetchingModels = fetchingModelsProviderId == provider.id,
-      discoveryError = discoveryErrorByProvider[provider.id],
+  editingModel?.let { target ->
+    EditModelSheet(
+      editingConfig = target,
       isBusy = isBusy,
-      isTesting = testingModelId == "pending_${provider.id}" || (editingProviderModel != null && testingModelId == editingProviderModel?.id),
-      onFetchModels = { rawUrl, rawKey, editId, chosenAuth ->
-        onFetchProviderModels(provider.id, rawUrl, rawKey, editId, chosenAuth)
-      },
-      onDismiss = {
-        activeProviderSheet = null
-        editingProviderModel = null
-      },
-      onSaveAndTest = { editId, modelName, rawApiKey, rawBaseUrl, chosenAuth, chosenCaps, customHeaders, onCompleted ->
-        if (onSaveAndTestConfigured != null) {
-          onSaveAndTestConfigured(
-            editId,
-            AiConnectionMode.DIRECT_API,
-            modelName,
-            rawApiKey,
-            rawBaseUrl,
-            provider.id,
-            provider.protocol,
-            customHeaders,
-            provider.name,
-            chosenAuth,
-            chosenCaps,
-            onCompleted,
-          )
-        } else {
-          onSaveAndTest(
-            editId,
-            AiConnectionMode.DIRECT_API,
-            modelName,
-            rawApiKey,
-            rawBaseUrl,
-            provider.id,
-            provider.protocol,
-            customHeaders,
-            onCompleted,
-          )
-        }
-      },
-    )
-  }
-
-  if (showAllProvidersSheet) {
-    AllProvidersBrowserSheet(
-      models = models,
-      onDismiss = { showAllProvidersSheet = false },
-      onSelectProvider = { chosen ->
-        editingProviderModel = models.firstOrNull { it.providerId.equals(chosen.id, ignoreCase = true) }
-        activeProviderSheet = chosen
-      },
-    )
-  }
-
-  if (showManualSheet) {
-    ManualModelSheet(
-      editingConfig = editingManualModel,
-      isBusy = isBusy,
-      isTesting = testingMode == AiConnectionMode.CUSTOM,
-      onDismiss = {
-        showManualSheet = false
-        editingManualModel = null
-      },
-      onSaveAndTest = { editId, customProviderName, modelName, rawApiKey, rawBaseUrl, apiFormat, chosenAuth, chosenCaps, customHeaders, onCompleted ->
-        if (onSaveAndTestConfigured != null) {
-          onSaveAndTestConfigured(
-            editId,
-            AiConnectionMode.CUSTOM,
-            modelName,
-            rawApiKey,
-            rawBaseUrl,
-            "",
-            apiFormat,
-            customHeaders,
-            customProviderName,
-            chosenAuth,
-            chosenCaps,
-            onCompleted,
-          )
-        } else {
-          onSaveAndTest(
-            editId,
-            AiConnectionMode.CUSTOM,
-            modelName,
-            rawApiKey,
-            rawBaseUrl,
-            "",
-            apiFormat,
-            customHeaders,
-            onCompleted,
-          )
-        }
+      isTesting = testingModelId == target.id || testingMode != null,
+      onDismiss = { editingModel = null },
+      onSaveAndTest = { editId, customLabel, modelName, rawApiKey, rawBaseUrl, apiFormat, chosenAuth, chosenCaps, headersMap, onCompleted ->
+        onSaveAndTest(
+          editId,
+          AiConnectionMode.CUSTOM,
+          modelName,
+          rawApiKey,
+          rawBaseUrl,
+          "",
+          apiFormat,
+          headersMap,
+          customLabel,
+          chosenAuth,
+          chosenCaps,
+          onCompleted,
+        )
       },
     )
   }
@@ -576,10 +767,10 @@ fun AiModelsScreen(
   deleteTarget?.let { target ->
     AlertDialog(
       onDismissRequest = { deleteTarget = null },
-      title = { Text("Delete ${target.modelName}?") },
+      title = { Text("Delete ${target.effectiveDisplayName}?") },
       text = {
         Text(
-          "This removes the saved ${target.resolvedProviderName.ifBlank { target.mode.label }} configuration and permanently deletes its encrypted API key from Android Keystore."
+          "This removes '${target.modelName}' and permanently deletes its encrypted API key from Android Keystore."
         )
       },
       confirmButton = {
@@ -602,59 +793,103 @@ fun AiModelsScreen(
   }
 }
 
+private fun buildHeadersMap(drafts: List<HeaderDraft>): Map<String, String> =
+  buildMap {
+    drafts.forEach { item ->
+      if (item.key.isNotBlank() || item.value.isNotBlank()) {
+        put(item.key, item.value)
+      }
+    }
+  }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PopularProviderCard(
-  provider: AiCatalogProvider,
-  modelCount: Int,
-  status: AiModelConnectionStatus,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier,
+private fun AvailableApiModelCard(
+  model: AiCatalogModel,
+  savedConfig: AiModelConfig?,
+  isSelectingThis: Boolean,
+  isBusy: Boolean,
+  onSelectModel: () -> Unit,
 ) {
+  val isSelectedDefault = savedConfig?.isDefault == true && savedConfig.isUsableForInference
+  val isAlreadyConnected = savedConfig?.isVerifiedConnected == true
+
   LwflowGlassCard(
-    highlightBorder = status == AiModelConnectionStatus.CONNECTED,
-    onClick = onClick,
-    modifier = modifier.defaultMinSize(minHeight = 136.dp).testTag("ai_provider_card_${provider.id}"),
+    highlightBorder = isSelectedDefault,
+    modifier = Modifier.fillMaxWidth().testTag("ai_available_model_${model.id}"),
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth().padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(7.dp),
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Top,
       ) {
-        ProviderIconBadge(providerId = provider.id, sizeDp = 34)
-        StatusPill(
-          label = status.label,
-          tone = statusPillTone(status),
-        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+          Text(
+            text = model.displayName,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("ai_available_model_name_${model.id}"),
+          )
+          Text(
+            text = "Model ID: ${model.id}",
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("ai_available_model_id_${model.id}"),
+          )
+        }
+
+        if (isSelectedDefault) {
+          StatusPill(label = "Selected", tone = PillTone.SUCCESS)
+        } else if (isAlreadyConnected) {
+          StatusPill(label = "Verified", tone = PillTone.PRIMARY)
+        }
       }
-      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-          text = provider.name,
-          style = MaterialTheme.typography.titleSmall,
-          fontWeight = FontWeight.Bold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = provider.shortDescription,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          minLines = 2,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
+
       FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        StatusPill(label = "$modelCount models", tone = PillTone.NEUTRAL)
-        provider.capabilities.firstOrNull()?.let { primaryCap ->
-          StatusPill(label = primaryCap.label, tone = capabilityTone(primaryCap))
+        model.capabilities.forEach { cap ->
+          StatusPill(label = cap.label, tone = capabilityTone(cap))
+        }
+        if (model.ownedBy.isNotBlank()) {
+          StatusPill(label = model.ownedBy, tone = PillTone.NEUTRAL)
+        }
+      }
+
+      Button(
+        onClick = onSelectModel,
+        enabled = !isBusy && !isSelectedDefault,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        modifier =
+          Modifier.fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag("ai_available_select_${model.id}"),
+      ) {
+        if (isSelectingThis) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            strokeWidth = 2.dp,
+            color = MaterialTheme.colorScheme.onPrimary,
+          )
+          Spacer(Modifier.width(8.dp))
+          Text("Testing & Connecting...")
+        } else if (isSelectedDefault) {
+          Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Active Selected Model")
+        } else {
+          Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Select & Verify Model")
         }
       }
     }
@@ -675,6 +910,7 @@ private fun SavedModelItemCard(
   onDelete: () -> Unit,
 ) {
   val statusTone = statusPillTone(item.status)
+  val titleName = item.effectiveDisplayName
 
   LwflowGlassCard(
     highlightBorder = item.isDefault && item.isUsableForInference,
@@ -686,14 +922,19 @@ private fun SavedModelItemCard(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top,
       ) {
-        if (item.providerId.isNotBlank()) {
-          ProviderIconBadge(providerId = item.providerId, sizeDp = 40)
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ModelBadgeIcon(sizeDp = 40)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text(
-            text = item.modelName,
+            text = titleName,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = "Model ID: ${item.modelName}",
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -701,10 +942,9 @@ private fun SavedModelItemCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            StatusPill(
-              label = item.resolvedProviderName.ifBlank { item.mode.label },
-              tone = PillTone.VIOLET,
-            )
+            if (item.resolvedProviderName.isNotBlank()) {
+              StatusPill(label = item.resolvedProviderName, tone = PillTone.VIOLET)
+            }
             StatusPill(label = item.resolvedProtocol.displayLabel, tone = PillTone.NEUTRAL)
             StatusPill(label = item.status.label, tone = statusTone)
             item.capabilities.forEach { cap ->
@@ -717,7 +957,7 @@ private fun SavedModelItemCard(
               )
             }
             if (item.isDefault) {
-              StatusPill(label = "Default", tone = PillTone.SUCCESS)
+              StatusPill(label = "Selected Default", tone = PillTone.SUCCESS)
             }
           }
         }
@@ -794,7 +1034,7 @@ private fun SavedModelItemCard(
           } else {
             Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Test Model")
+            Text("Test Connection")
           }
         }
 
@@ -818,7 +1058,7 @@ private fun SavedModelItemCard(
           ) {
             Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Set Default")
+            Text("Use as Default")
           }
         }
 

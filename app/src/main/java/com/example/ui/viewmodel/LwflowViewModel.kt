@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.AppFontChoice
 import com.example.data.local.ConnectivityObserver
 import com.example.data.local.LwflowLocalDao
@@ -191,6 +192,20 @@ data class AiMediaStudioState(
   val errorMessage: String? = null,
 )
 
+data class DirectApiConnectionUiState(
+  val apiLabel: String = "",
+  val resolvedBaseUrl: String = "",
+  val resolvedProtocol: AiProtocol = AiProtocol.OPENAI_COMPATIBLE,
+  val resolvedAuthScheme: AiAuthScheme = AiAuthScheme.BEARER,
+  val customHeaders: Map<String, String> = emptyMap(),
+  val savedKeyHint: String? = null,
+  val availableModels: List<AiCatalogModel> = emptyList(),
+  val isFetching: Boolean = false,
+  val selectingModelId: String? = null,
+  val errorMessage: String? = null,
+  val lastFetchedLatencyMs: Long? = null,
+)
+
 private data class WorkspaceCoreStreams(
   val profile: UserProfile?,
   val workspaces: List<Workspace>,
@@ -329,14 +344,19 @@ class LwflowViewModel(
   private val _testingConnectionMode = MutableStateFlow<AiConnectionMode?>(null)
   val testingConnectionMode: StateFlow<AiConnectionMode?> = _testingConnectionMode.asStateFlow()
 
-  private val _discoveredModelsByProvider = MutableStateFlow<Map<String, List<AiCatalogModel>>>(emptyMap())
-  val discoveredModelsByProvider: StateFlow<Map<String, List<AiCatalogModel>>> = _discoveredModelsByProvider.asStateFlow()
+  private val _directApiState by lazy {
+    MutableStateFlow(
+      DirectApiConnectionUiState(
+        savedKeyHint = aiModelService.readDirectConnectionKeyHint(),
+      )
+    )
+  }
+  val directApiState: StateFlow<DirectApiConnectionUiState> get() = _directApiState.asStateFlow()
 
-  private val _fetchingModelsProviderId = MutableStateFlow<String?>(null)
-  val fetchingModelsProviderId: StateFlow<String?> = _fetchingModelsProviderId.asStateFlow()
-
-  private val _discoveryErrorByProvider = MutableStateFlow<Map<String, String>>(emptyMap())
-  val discoveryErrorByProvider: StateFlow<Map<String, String>> = _discoveryErrorByProvider.asStateFlow()
+  private var lastDirectBaseUrl: String = ""
+  private var lastDirectFormatOverride: AiProtocol? = null
+  private var lastDirectAuthOverride: AiAuthScheme? = null
+  private var lastDirectHeaders: Map<String, String> = emptyMap()
 
   private val _testingSingleNodeId = MutableStateFlow<String?>(null)
   val testingSingleNodeId: StateFlow<String?> = _testingSingleNodeId.asStateFlow()
@@ -1031,6 +1051,67 @@ class LwflowViewModel(
     }
     loadAiChatHistory()
     loadAiWorkflowHistory()
+    bootstrapDefaultAiApiKeyIfConfigured()
+  }
+
+  private fun readDefaultConfiguredAiApiKey(): String {
+    val raw = BuildConfig.DEFAULT_AI_API_KEY.trim()
+    if (raw.isEmpty()) return ""
+    val upper = raw.uppercase(Locale.US)
+    if (upper.startsWith("YOUR_") || upper == "DEFAULT_AI_API_KEY" || upper.endsWith("_DEFAULT_VALUE")) {
+      return ""
+    }
+    return raw
+  }
+
+  private fun bootstrapDefaultAiApiKeyIfConfigured() {
+    val defaultKey = readDefaultConfiguredAiApiKey()
+    if (defaultKey.isEmpty()) return
+    viewModelScope.launch {
+      if (preferences.defaultAiKeyDismissed.first()) return@launch
+      if (aiModelService.readDirectConnectionKeyHint() != null) return@launch
+      val result =
+        aiModelService.connectAndFetchDirectModels(
+          rawApiKey = defaultKey,
+          useStoredKeyIfBlank = false,
+        )
+      val keyHint = aiModelService.readDirectConnectionKeyHint()
+      _directApiState.update { prev ->
+        prev.copy(
+          apiLabel = result.apiLabel,
+          resolvedBaseUrl = result.resolvedBaseUrl,
+          resolvedProtocol = result.resolvedProtocol,
+          resolvedAuthScheme = result.resolvedAuthScheme,
+          savedKeyHint = keyHint,
+          availableModels = if (result.usedLiveApi) result.models else emptyList(),
+          errorMessage = result.errorMessage,
+          lastFetchedLatencyMs = if (result.usedLiveApi && result.errorMessage == null) result.latencyMs else null,
+        )
+      }
+      val storedModels = AiModelConfig.parseList(preferences.aiProvidersRaw.first())
+      if (result.usedLiveApi && result.models.isNotEmpty() && storedModels.none { it.isUsableForInference }) {
+        val preferred =
+          result.models.firstOrNull { AiCapability.CHAT in it.capabilities } ?: result.models.first()
+        val outcome =
+          aiModelService.selectAndVerifyDirectModel(
+            existingModels = storedModels,
+            selectedModel = preferred,
+            endpointBaseUrl = result.resolvedBaseUrl,
+            protocol = result.resolvedProtocol,
+            authScheme = result.resolvedAuthScheme,
+            apiLabel = result.apiLabel,
+            rawApiKey = defaultKey,
+          )
+        if (outcome.validationError == null) {
+          preferences.saveAiProvidersRaw(AiModelConfig.serializeList(outcome.updatedModels))
+          val defaultName =
+            (AiModelConfig.resolveDefaultModel(outcome.updatedModels, AiCapability.CHAT)
+              ?: AiModelConfig.resolveDefaultModel(outcome.updatedModels))
+              ?.modelName.orEmpty()
+          preferences.setAiDefaultModelId(defaultName)
+        }
+      }
+    }
   }
 
   fun dismissSnackbar() {
@@ -2988,38 +3069,148 @@ class LwflowViewModel(
     }
   }
 
-  fun fetchProviderModels(
-    providerId: String,
+  fun connectAndFetchDirectModels(
+    rawApiKey: String,
     rawBaseUrl: String = "",
-    rawApiKey: String = "",
-    editingModelId: String? = null,
-    authScheme: AiAuthScheme? = null,
+    formatOverride: AiProtocol? = null,
+    authOverride: AiAuthScheme? = null,
+    customHeaders: Map<String, String> = emptyMap(),
+    useStoredKeyIfBlank: Boolean = true,
   ) {
-    if (providerId.isBlank() || _fetchingModelsProviderId.value != null) return
+    if (_directApiState.value.isFetching || _directApiState.value.selectingModelId != null) return
+    lastDirectBaseUrl = rawBaseUrl.trim()
+    lastDirectFormatOverride = formatOverride
+    lastDirectAuthOverride = authOverride
+    lastDirectHeaders = customHeaders
     viewModelScope.launch {
-      _fetchingModelsProviderId.value = providerId
-      _discoveryErrorByProvider.update { it - providerId }
+      _directApiState.update {
+        it.copy(
+          isFetching = true,
+          errorMessage = null,
+        )
+      }
+      val startedAt = System.currentTimeMillis()
       try {
         val result =
-          aiModelService.fetchProviderModels(
-            providerId = providerId,
-            rawBaseUrl = rawBaseUrl,
+          aiModelService.connectAndFetchDirectModels(
             rawApiKey = rawApiKey,
-            editingModelId = editingModelId,
-            existingModels = aiModels.value,
-            authScheme = authScheme,
+            rawBaseUrl = lastDirectBaseUrl,
+            formatOverride = formatOverride,
+            authOverride = authOverride,
+            customHeaders = customHeaders,
+            useStoredKeyIfBlank = useStoredKeyIfBlank,
           )
-        _discoveredModelsByProvider.update { it + (providerId to result.models) }
-        val err = result.errorMessage
-        if (!err.isNullOrBlank()) {
-          _discoveryErrorByProvider.update { it + (providerId to err) }
-        } else if (result.usedLiveApi) {
-          _snackbarMessage.value = "Loaded ${result.models.size} verified models"
+        val elapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        val keyHint = aiModelService.readDirectConnectionKeyHint()
+        _directApiState.update { prev ->
+          prev.copy(
+            apiLabel = result.apiLabel,
+            resolvedBaseUrl = result.resolvedBaseUrl,
+            resolvedProtocol = result.resolvedProtocol,
+            resolvedAuthScheme = result.resolvedAuthScheme,
+            customHeaders = customHeaders,
+            savedKeyHint = keyHint,
+            availableModels = if (result.usedLiveApi) result.models else emptyList(),
+            isFetching = false,
+            errorMessage = result.errorMessage,
+            lastFetchedLatencyMs = if (result.usedLiveApi && result.errorMessage == null) elapsedMs else null,
+          )
         }
-      } finally {
-        _fetchingModelsProviderId.value = null
+        val err = result.errorMessage
+        if (err.isNullOrBlank() && result.usedLiveApi) {
+          preferences.setDefaultAiKeyDismissed(false)
+          _snackbarMessage.value = "Loaded ${result.models.size} verified model(s) from ${result.apiLabel}"
+        }
+      } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        _directApiState.update {
+          it.copy(
+            availableModels = emptyList(),
+            isFetching = false,
+            errorMessage = e.localizedMessage ?: "Failed to connect to API endpoint.",
+          )
+        }
       }
     }
+  }
+
+  fun refreshDirectModels() {
+    val state = _directApiState.value
+    if (state.isFetching || state.selectingModelId != null) return
+    val baseUrl = lastDirectBaseUrl.ifBlank { state.resolvedBaseUrl }
+    connectAndFetchDirectModels(
+      rawApiKey = "",
+      rawBaseUrl = baseUrl,
+      formatOverride = lastDirectFormatOverride,
+      authOverride = lastDirectAuthOverride,
+      customHeaders = lastDirectHeaders.ifEmpty { state.customHeaders },
+      useStoredKeyIfBlank = true,
+    )
+  }
+
+  fun selectAndVerifyDirectModel(
+    model: AiCatalogModel,
+    onCompleted: (SaveModelOutcome) -> Unit = {},
+  ) {
+    val state = _directApiState.value
+    if (state.isFetching || state.selectingModelId != null) return
+    if (state.resolvedBaseUrl.isBlank()) {
+      _directApiState.update {
+        it.copy(errorMessage = "Connect an API key and fetch models before selecting a model.")
+      }
+      return
+    }
+    viewModelScope.launch {
+      _directApiState.update { it.copy(selectingModelId = model.id, errorMessage = null) }
+      try {
+        val outcome =
+          aiModelService.selectAndVerifyDirectModel(
+            existingModels = aiModels.value,
+            selectedModel = model,
+            endpointBaseUrl = state.resolvedBaseUrl,
+            protocol = state.resolvedProtocol,
+            authScheme = state.resolvedAuthScheme,
+            apiLabel = state.apiLabel,
+            rawApiKey = "",
+            customHeaders = state.customHeaders,
+          )
+        if (outcome.validationError == null) {
+          preferences.saveAiProvidersRaw(AiModelConfig.serializeList(outcome.updatedModels))
+          val defaultName =
+            (AiModelConfig.resolveDefaultModel(outcome.updatedModels, AiCapability.CHAT)
+              ?: AiModelConfig.resolveDefaultModel(outcome.updatedModels))
+              ?.modelName.orEmpty()
+          preferences.setAiDefaultModelId(defaultName)
+          val test = outcome.testResult
+          val saved = outcome.savedConfig
+          if (test?.ok == true && saved != null) {
+            _snackbarMessage.value = "${saved.effectiveDisplayName} connected & selected (${test.responseTimeMs}ms)"
+          } else {
+            val errMsg = test?.errorMessage ?: "Model verification failed."
+            _directApiState.update { it.copy(errorMessage = errMsg) }
+            _snackbarMessage.value = "${model.displayName} verification failed: $errMsg"
+          }
+        } else {
+          _directApiState.update { it.copy(errorMessage = outcome.validationError) }
+        }
+        onCompleted(outcome)
+      } finally {
+        _directApiState.update { it.copy(selectingModelId = null) }
+      }
+    }
+  }
+
+  fun clearDirectConnection() {
+    aiModelService.clearDirectConnectionKey()
+    lastDirectBaseUrl = ""
+    lastDirectFormatOverride = null
+    lastDirectAuthOverride = null
+    lastDirectHeaders = emptyMap()
+    _directApiState.value = DirectApiConnectionUiState()
+    viewModelScope.launch {
+      preferences.setDefaultAiKeyDismissed(true)
+    }
+    _snackbarMessage.value = "Stored direct API key cleared"
   }
 
   fun saveAndTestAiModel(

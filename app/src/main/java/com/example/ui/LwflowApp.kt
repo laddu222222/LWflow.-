@@ -334,9 +334,7 @@ private fun LwflowMainShell(
   val isSendingAiChat by viewModel.isSendingAiChat.collectAsStateWithLifecycle()
   val testingAiModelId by viewModel.testingAiModelId.collectAsStateWithLifecycle()
   val testingConnectionMode by viewModel.testingConnectionMode.collectAsStateWithLifecycle()
-  val discoveredModelsByProvider by viewModel.discoveredModelsByProvider.collectAsStateWithLifecycle()
-  val fetchingModelsProviderId by viewModel.fetchingModelsProviderId.collectAsStateWithLifecycle()
-  val discoveryErrorByProvider by viewModel.discoveryErrorByProvider.collectAsStateWithLifecycle()
+  val directApiState by viewModel.directApiState.collectAsStateWithLifecycle()
   val testingSingleNodeId by viewModel.testingSingleNodeId.collectAsStateWithLifecycle()
   val chromeBookmarks by viewModel.chromeBookmarks.collectAsStateWithLifecycle()
   val chromeHistory by viewModel.chromeHistory.collectAsStateWithLifecycle()
@@ -585,6 +583,7 @@ private fun LwflowMainShell(
                     isPrimaryTab = true,
                     onBack = null,
                     onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
+                    directKeyHint = directApiState.savedKeyHint,
                   )
                 }
 
@@ -717,6 +716,7 @@ private fun LwflowMainShell(
                     isPrimaryTab = false,
                     onBack = { navController.popBackStack() },
                     onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
+                    directKeyHint = directApiState.savedKeyHint,
                   )
                 }
 
@@ -782,32 +782,30 @@ private fun LwflowMainShell(
                 composable(LwflowRoutes.AI_MODELS) {
                   AiModelsScreen(
                     models = aiModels,
+                    directApiState = directApiState,
                     testingModelId = testingAiModelId,
                     testingMode = testingConnectionMode,
-                    onSaveAndTest = { editId, mode, modelName, apiKey, baseUrl, providerId, apiFormat, headers, onCompleted ->
-                      viewModel.saveAndTestAiModel(
-                        editingModelId = editId,
-                        mode = mode,
-                        modelName = modelName,
-                        rawApiKey = apiKey,
-                        rawBaseUrl = baseUrl,
-                        providerId = providerId,
-                        apiFormat = apiFormat,
+                    onConnectAndFetchModels = { key, url, format, auth, headers ->
+                      viewModel.connectAndFetchDirectModels(
+                        rawApiKey = key,
+                        rawBaseUrl = url,
+                        formatOverride = format,
+                        authOverride = auth,
                         customHeaders = headers,
-                        onCompleted = onCompleted,
                       )
                     },
+                    onRefreshModels = viewModel::refreshDirectModels,
+                    onSelectAvailableModel = { catalogModel ->
+                      viewModel.selectAndVerifyDirectModel(catalogModel)
+                    },
+                    onClearDirectConnection = viewModel::clearDirectConnection,
+                    onSaveAndTest = viewModel::saveAndTestAiModel,
                     onTestModel = viewModel::testExistingAiModel,
                     onSetDefaultModel = viewModel::setDefaultAiModel,
                     onSetModelActive = viewModel::setAiModelActive,
                     onDisconnectModel = viewModel::disconnectAiModel,
                     onDeleteModel = viewModel::deleteAiModel,
                     onBack = { navController.popBackStack() },
-                    discoveredModelsByProvider = discoveredModelsByProvider,
-                    fetchingModelsProviderId = fetchingModelsProviderId,
-                    discoveryErrorByProvider = discoveryErrorByProvider,
-                    onFetchProviderModels = viewModel::fetchProviderModels,
-                    onSaveAndTestConfigured = viewModel::saveAndTestAiModel,
                   )
                 }
 

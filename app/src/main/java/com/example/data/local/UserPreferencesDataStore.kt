@@ -60,6 +60,7 @@ class UserPreferencesDataStore(private val context: Context) {
   private val aiAutoSuggestKey = booleanPreferencesKey("ai_auto_suggest")
   private val aiProvidersJsonKey = stringPreferencesKey("ai_providers_json")
   private val aiUsageJsonKey = stringPreferencesKey("ai_usage_metrics_json")
+  private val defaultAiKeyDismissedKey = booleanPreferencesKey("default_ai_key_dismissed")
   private val chromeBookmarksJsonKey = stringPreferencesKey("chrome_bookmarks_json")
   private val chromeHistoryJsonKey = stringPreferencesKey("chrome_history_json")
   private val chromeShortcutsJsonKey = stringPreferencesKey("chrome_shortcuts_json")
@@ -133,6 +134,9 @@ class UserPreferencesDataStore(private val context: Context) {
 
   val aiUsageRaw: Flow<String> =
     context.lwflowDataStore.data.map { prefs -> prefs[aiUsageJsonKey] ?: "{}" }
+
+  val defaultAiKeyDismissed: Flow<Boolean> =
+    context.lwflowDataStore.data.map { prefs -> prefs[defaultAiKeyDismissedKey] ?: false }
 
   val chromeBookmarksRaw: Flow<String> =
     context.lwflowDataStore.data.map { prefs -> prefs[chromeBookmarksJsonKey] ?: "[]" }
@@ -236,6 +240,10 @@ class UserPreferencesDataStore(private val context: Context) {
 
   suspend fun saveAiUsageRaw(json: String) {
     context.lwflowDataStore.edit { prefs -> prefs[aiUsageJsonKey] = json }
+  }
+
+  suspend fun setDefaultAiKeyDismissed(dismissed: Boolean) {
+    context.lwflowDataStore.edit { prefs -> prefs[defaultAiKeyDismissedKey] = dismissed }
   }
 
   suspend fun saveChromeBookmarksRaw(json: String) {

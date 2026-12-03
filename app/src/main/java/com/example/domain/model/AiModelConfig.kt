@@ -128,6 +128,7 @@ data class AiModelConfig(
   val mode: AiConnectionMode,
   val providerId: String = "",
   val modelName: String,
+  val displayName: String = "",
   val baseUrl: String = "",
   val resolvedProviderName: String = "",
   val resolvedProtocol: AiProtocol = AiProtocol.OPENAI_COMPATIBLE,
@@ -155,6 +156,9 @@ data class AiModelConfig(
   val isChatCapable: Boolean
     get() = AiCapability.CHAT in capabilities || AiCapability.CODING in capabilities
 
+  val effectiveDisplayName: String
+    get() = displayName.trim().ifBlank { modelName }
+
   fun supports(capability: AiCapability): Boolean = capability in capabilities
 
   fun secretAlias(): String = "ai_model_$id"
@@ -178,6 +182,7 @@ data class AiModelConfig(
       .put("mode", mode.wireValue)
       .put("providerId", providerId)
       .put("modelName", modelName)
+      .put("displayName", displayName)
       .put("baseUrl", baseUrl)
       .put("resolvedProviderName", resolvedProviderName)
       .put("resolvedProtocol", resolvedProtocol.wireValue)
@@ -248,6 +253,7 @@ data class AiModelConfig(
         mode = mode,
         providerId = providerId,
         modelName = modelName,
+        displayName = obj.optString("displayName").trim(),
         baseUrl = obj.optString("baseUrl").trim(),
         resolvedProviderName = obj.optString("resolvedProviderName").trim(),
         resolvedProtocol = protocol,

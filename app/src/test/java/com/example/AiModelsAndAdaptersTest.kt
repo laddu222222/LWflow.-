@@ -22,9 +22,9 @@ import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionStatus
 import com.example.domain.model.AiProtocol
-import com.example.domain.model.AiProviderCategory
 import com.example.ui.screens.AiModelsScreen
 import com.example.ui.theme.LWflowTheme
+import com.example.ui.viewmodel.DirectApiConnectionUiState
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -62,73 +62,37 @@ class AiModelsAndAdaptersTest {
   val composeRule = createComposeRule()
 
   @Test
-  fun providerRegistry_includes40ProvidersAcross7CategoriesAndGoogleAiStudio() {
-    val expectedPopularIds =
-      listOf(
-        "gemini",
-        "openai",
-        "anthropic",
-        "github_copilot",
-        "groq",
-        "openrouter",
-        "huggingface",
-        "nvidia",
-        "mistral",
-        "cohere",
-        "ollama",
-        "deepseek",
-        "xai",
-        "perplexity",
-      )
-    val popularIds = AiProviderRegistry.popularProviders.map { it.id }
-    assertEquals(expectedPopularIds.size, popularIds.size)
-    assertEquals(expectedPopularIds.toSet(), popularIds.toSet())
+  fun directConnectionResolution_autoDetectsEndpointFromKeyAndValidatesUrlsAndHeaders() {
+    val gemini = AiProviderRegistry.resolveDirectConnection("AIzaSyTestKey123").getOrThrow()
+    assertEquals("https://generativelanguage.googleapis.com/v1beta", gemini.baseUrl)
+    assertEquals(AiProtocol.GOOGLE_GEMINI, gemini.protocol)
+    assertEquals(AiAuthScheme.X_GOOG_API_KEY, gemini.authScheme)
 
-    val allProviders = AiProviderRegistry.allProviders
-    val allIds = allProviders.map { it.id }
-    assertEquals(40, allProviders.size)
-    assertEquals(allIds.distinct().size, allIds.size)
+    val vertexExpress = AiProviderRegistry.resolveDirectConnection("AQ.VertexExpressSyntheticTestKey123").getOrThrow()
+    assertEquals("https://aiplatform.googleapis.com/v1beta1/publishers/google", vertexExpress.baseUrl)
+    assertEquals("Google Vertex AI (Express)", vertexExpress.apiLabel)
+    assertEquals(AiProtocol.GOOGLE_GEMINI, vertexExpress.protocol)
+    assertEquals(AiAuthScheme.X_GOOG_API_KEY, vertexExpress.authScheme)
 
-    // Verify all 7 categories are present and populated
-    assertEquals(7, AiProviderCategory.entries.size)
-    AiProviderCategory.entries.forEach { category ->
-      val catProviders = AiProviderRegistry.providersByCategory(category)
-      assertTrue("Expected providers in category ${category.displayLabel}", catProviders.size >= 3)
-    }
+    val anthropic = AiProviderRegistry.resolveDirectConnection("sk-ant-api03-xyz").getOrThrow()
+    assertEquals("https://api.anthropic.com/v1", anthropic.baseUrl)
+    assertEquals(AiProtocol.ANTHROPIC_MESSAGES, anthropic.protocol)
+    assertEquals(AiAuthScheme.X_API_KEY, anthropic.authScheme)
 
-    // Verify Google has both Google Gemini and separate Google AI Studio option
-    val googleProviders = AiProviderRegistry.googleProviders
-    assertEquals(2, googleProviders.size)
-    assertTrue(googleProviders.any { it.id == "gemini" && it.name == "Google Gemini" })
-    assertTrue(googleProviders.any { it.id == "google_ai_studio" && it.name == "Google AI Studio" })
+    val groq = AiProviderRegistry.resolveDirectConnection("gsk_test123").getOrThrow()
+    assertEquals("https://api.groq.com/openai/v1", groq.baseUrl)
+    assertEquals(AiProtocol.OPENAI_COMPATIBLE, groq.protocol)
 
-    // Verify no deprecated / unverified placeholder models exist in any provider
-    val forbiddenDeprecated =
-      setOf(
-        "claude-3-5-sonnet-latest",
-        "claude-3-7-sonnet-latest",
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-4-argon",
-        "dall-e-3",
-      )
+    val openai = AiProviderRegistry.resolveDirectConnection("sk-proj-test123").getOrThrow()
+    assertEquals("https://api.openai.com/v1", openai.baseUrl)
+    assertEquals(AiProtocol.OPENAI_COMPATIBLE, openai.protocol)
 
-    allProviders.forEach { provider ->
-      assertTrue("Missing name for ${provider.id}", provider.name.isNotBlank())
-      assertTrue("Missing description for ${provider.id}", provider.shortDescription.isNotBlank())
-      assertTrue("Missing default model for ${provider.id}", provider.defaultModelName.isNotBlank())
-      assertTrue("Missing base URL for ${provider.id}", provider.defaultBaseUrl.isNotBlank())
-      assertTrue("Expected verified models for ${provider.id}", provider.verifiedModels.isNotEmpty())
-      val modelIds = provider.verifiedModels.map { it.id }
-      assertEquals("Duplicate models in ${provider.id}", modelIds.distinct().size, modelIds.size)
-      modelIds.forEach { modelId ->
-        assertFalse("Deprecated/unverified model '$modelId' found in ${provider.id}", modelId.lowercase() in forbiddenDeprecated)
-      }
-    }
-  }
+    // Unknown prefix without Base URL asks for Endpoint URL clearly without leaking key
+    val unknown = AiProviderRegistry.resolveDirectConnection("custom-opaque-secret-token")
+    assertTrue(unknown.isFailure)
+    assertFalse(unknown.exceptionOrNull()?.message.orEmpty().contains("custom-opaque-secret-token"))
 
-  @Test
-  fun urlAndHeaderValidation_enforcesHttpsAndRejectsInvalidHeaders() {
+    // URL and header validation checks
     assertTrue(AiProviderRegistry.validateCustomEndpointUrl("http://api.example.com/v1").isFailure)
     assertTrue(AiProviderRegistry.validateCustomEndpointUrl("https://user:pass@api.example.com/v1").isFailure)
     assertTrue(AiProviderRegistry.validateCustomEndpointUrl("https://api.example.com/v1?foo=bar").isFailure)
@@ -137,13 +101,12 @@ class AiModelsAndAdaptersTest {
     assertTrue(validRemote.isSuccess)
     assertEquals("https://api.example.com/v1", validRemote.getOrThrow())
 
-    // Ollama local HTTP URL is explicitly permitted
-    val ollamaLocal =
+    val localOllama =
       AiProviderRegistry.validateCustomEndpointUrl(
         rawUrl = "http://10.0.2.2:11434/v1",
         allowLocalHttp = true,
       )
-    assertTrue(ollamaLocal.isSuccess)
+    assertTrue(localOllama.isSuccess)
 
     assertTrue(AiProviderRegistry.validateCustomHeaders(mapOf("" to "val")).isFailure)
     assertTrue(AiProviderRegistry.validateCustomHeaders(mapOf("Bad Header" to "val")).isFailure)
@@ -155,22 +118,20 @@ class AiModelsAndAdaptersTest {
   }
 
   @Test
-  fun modelDiscovery_queriesOfficialApisAndDetectsCapabilities() = runTest {
+  fun directModelDiscovery_fetchesLiveModelsWithNamesIdsAndPagination_andStoresKeyOnSuccess() = runTest {
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     var capturedAnthropicKey: String? = null
     var capturedGoogleKey: String? = null
-    var capturedElevenKey: String? = null
 
     server.createContext("/openai/v1/models") { exchange ->
       val body =
         """
         {
           "data": [
-            {"id": "gpt-4o"},
+            {"id": "gpt-4o", "name": "GPT-4o"},
             {"id": "gpt-image-1"},
             {"id": "text-embedding-3-large"},
-            {"id": "whisper-1"},
-            {"id": "dall-e-3"}
+            {"id": "whisper-1"}
           ]
         }
         """.trimIndent().toByteArray(StandardCharsets.UTF_8)
@@ -179,39 +140,69 @@ class AiModelsAndAdaptersTest {
     }
     server.createContext("/anthropic/v1/models") { exchange ->
       capturedAnthropicKey = exchange.requestHeaders.getFirst("x-api-key")
+      val query = exchange.requestURI.rawQuery.orEmpty()
       val body =
-        """
-        {
-          "data": [
-            {"id": "claude-sonnet-4-20250514", "display_name": "Claude Sonnet 4"},
-            {"id": "claude-3-5-sonnet-latest"}
-          ]
-        }
-        """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+        if (!query.contains("after_id=claude-sonnet-4-20250514")) {
+          """
+          {
+            "data": [
+              {"id": "claude-sonnet-4-20250514", "display_name": "Claude Sonnet 4"}
+            ],
+            "has_more": true,
+            "last_id": "claude-sonnet-4-20250514"
+          }
+          """
+        } else {
+          """
+          {
+            "data": [
+              {"id": "claude-haiku-3-5", "display_name": "Claude 3.5 Haiku"}
+            ],
+            "has_more": false
+          }
+          """
+        }.trimIndent().toByteArray(StandardCharsets.UTF_8)
       exchange.sendResponseHeaders(200, body.size.toLong())
       exchange.responseBody.use { it.write(body) }
     }
     server.createContext("/gemini/v1beta/models") { exchange ->
       capturedGoogleKey = exchange.requestHeaders.getFirst("x-goog-api-key")
+      val query = exchange.requestURI.rawQuery.orEmpty()
       val body =
-        """
-        {
-          "models": [
-            {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/text-embedding-004", "displayName": "Text Embedding 004", "supportedGenerationMethods": ["embedContent"]}
-          ]
-        }
-        """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+        if (!query.contains("pageToken=page2")) {
+          """
+          {
+            "models": [
+              {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]}
+            ],
+            "nextPageToken": "page2"
+          }
+          """
+        } else {
+          """
+          {
+            "models": [
+              {"name": "models/text-embedding-004", "displayName": "Text Embedding 004", "supportedGenerationMethods": ["embedContent"]}
+            ]
+          }
+          """
+        }.trimIndent().toByteArray(StandardCharsets.UTF_8)
       exchange.sendResponseHeaders(200, body.size.toLong())
       exchange.responseBody.use { it.write(body) }
     }
-    server.createContext("/eleven/v1/models") { exchange ->
-      capturedElevenKey = exchange.requestHeaders.getFirst("xi-api-key")
+    server.createContext("/vertex/v1beta1/publishers/google/models") { exchange ->
+      capturedGoogleKey = exchange.requestHeaders.getFirst("x-goog-api-key")
       val body =
         """
-        [
-          {"model_id": "eleven_multilingual_v2", "name": "Eleven Multilingual v2", "can_do_text_to_speech": true}
-        ]
+        {
+          "publisherModels": [
+            {
+              "name": "publishers/google/models/gemini-2.5-pro",
+              "displayName": "Gemini 2.5 Pro",
+              "supportedActions": ["generateContent"]
+            }
+          ]
+        }
         """.trimIndent().toByteArray(StandardCharsets.UTF_8)
       exchange.sendResponseHeaders(200, body.size.toLong())
       exchange.responseBody.use { it.write(body) }
@@ -220,51 +211,186 @@ class AiModelsAndAdaptersTest {
 
     try {
       val port = server.address.port
-      val service = AiModelService(InMemorySecretStore(), AiAdapterRouter())
+      val secretStore = InMemorySecretStore()
+      val service = AiModelService(secretStore, AiAdapterRouter())
 
       val openaiRes =
-        service.fetchProviderModels(
-          providerId = "openai",
+        service.connectAndFetchDirectModels(
+          rawApiKey = "sk-test-openai-live",
           rawBaseUrl = "http://127.0.0.1:$port/openai/v1",
-          rawApiKey = "sk-test-openai",
         )
       assertTrue(openaiRes.usedLiveApi)
       assertNull(openaiRes.errorMessage)
-      assertFalse(openaiRes.models.any { it.id == "dall-e-3" })
+      assertEquals(4, openaiRes.models.size)
+      assertEquals("GPT-4o", openaiRes.models.first { it.id == "gpt-4o" }.displayName)
       assertTrue(openaiRes.models.first { it.id == "gpt-image-1" }.capabilities.contains(AiCapability.IMAGE))
       assertTrue(openaiRes.models.first { it.id == "text-embedding-3-large" }.capabilities.contains(AiCapability.EMBEDDING))
+      assertTrue(openaiRes.models.first { it.id == "whisper-1" }.capabilities.contains(AiCapability.AUDIO))
+      assertEquals("sk-test-openai-live", secretStore.readSecret(AiModelService.DIRECT_CONNECTION_SECRET_ALIAS))
 
       val anthropicRes =
-        service.fetchProviderModels(
-          providerId = "anthropic",
-          rawBaseUrl = "http://127.0.0.1:$port/anthropic/v1",
+        service.connectAndFetchDirectModels(
           rawApiKey = "sk-ant-key-123",
+          rawBaseUrl = "http://127.0.0.1:$port/anthropic/v1",
         )
       assertEquals("sk-ant-key-123", capturedAnthropicKey)
       assertTrue(anthropicRes.usedLiveApi)
-      assertTrue(anthropicRes.models.any { it.id == "claude-sonnet-4-20250514" })
-      assertFalse(anthropicRes.models.any { it.id == "claude-3-5-sonnet-latest" })
+      assertEquals(2, anthropicRes.models.size)
+      assertEquals("Claude Sonnet 4", anthropicRes.models.first { it.id == "claude-sonnet-4-20250514" }.displayName)
+      assertEquals("Claude 3.5 Haiku", anthropicRes.models.first { it.id == "claude-haiku-3-5" }.displayName)
 
       val googleRes =
-        service.fetchProviderModels(
-          providerId = "google_ai_studio",
-          rawBaseUrl = "http://127.0.0.1:$port/gemini/v1beta",
+        service.connectAndFetchDirectModels(
           rawApiKey = "AIza-studio-test",
+          rawBaseUrl = "http://127.0.0.1:$port/gemini/v1beta",
         )
       assertEquals("AIza-studio-test", capturedGoogleKey)
       assertTrue(googleRes.usedLiveApi)
-      assertTrue(googleRes.models.first { it.id == "gemini-2.5-flash" }.capabilities.contains(AiCapability.CHAT))
+      assertEquals(2, googleRes.models.size)
+      assertEquals("Gemini 2.5 Flash", googleRes.models.first { it.id == "gemini-2.5-flash" }.displayName)
       assertTrue(googleRes.models.first { it.id == "text-embedding-004" }.capabilities.contains(AiCapability.EMBEDDING))
 
-      val elevenRes =
-        service.fetchProviderModels(
-          providerId = "elevenlabs",
-          rawBaseUrl = "http://127.0.0.1:$port/eleven/v1",
-          rawApiKey = "xi-test-key",
+      val vertexRes =
+        service.connectAndFetchDirectModels(
+          rawApiKey = "AQ.VertexExpressSyntheticTestKey123",
+          rawBaseUrl = "http://127.0.0.1:$port/vertex/v1beta1/publishers/google",
         )
-      assertEquals("xi-test-key", capturedElevenKey)
-      assertTrue(elevenRes.usedLiveApi)
-      assertTrue(elevenRes.models.first { it.id == "eleven_multilingual_v2" }.capabilities.contains(AiCapability.AUDIO))
+      assertEquals("AQ.VertexExpressSyntheticTestKey123", capturedGoogleKey)
+      assertTrue(vertexRes.usedLiveApi)
+      assertEquals(1, vertexRes.models.size)
+      assertEquals("gemini-2.5-pro", vertexRes.models.single().id)
+      assertEquals("Gemini 2.5 Pro", vertexRes.models.single().displayName)
+    } finally {
+      server.stop(0)
+    }
+  }
+
+  @Test
+  fun directModelDiscovery_returnsEmptyAndSanitizedErrorOnApiFailure_neverShowsUnavailableModels() = runTest {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/badauth/v1/models") { exchange ->
+      val body =
+        """{"error":{"message":"Unauthorized key sk-invalid-secret-777"}}""".toByteArray(StandardCharsets.UTF_8)
+      exchange.sendResponseHeaders(401, body.size.toLong())
+      exchange.responseBody.use { it.write(body) }
+    }
+    server.createContext("/emptymodels/v1/models") { exchange ->
+      val body = """{"data":[]}""".toByteArray(StandardCharsets.UTF_8)
+      exchange.sendResponseHeaders(200, body.size.toLong())
+      exchange.responseBody.use { it.write(body) }
+    }
+    server.start()
+
+    try {
+      val port = server.address.port
+      val secretStore = InMemorySecretStore()
+      val service = AiModelService(secretStore, AiAdapterRouter())
+
+      val badAuthRes =
+        service.connectAndFetchDirectModels(
+          rawApiKey = "sk-invalid-secret-777",
+          rawBaseUrl = "http://127.0.0.1:$port/badauth/v1",
+        )
+      assertFalse(badAuthRes.usedLiveApi)
+      assertTrue(badAuthRes.models.isEmpty())
+      assertNotNull(badAuthRes.errorMessage)
+      assertFalse(badAuthRes.errorMessage.orEmpty().contains("sk-invalid-secret-777"))
+      assertNull(secretStore.readSecret(AiModelService.DIRECT_CONNECTION_SECRET_ALIAS))
+
+      val emptyRes =
+        service.connectAndFetchDirectModels(
+          rawApiKey = "sk-valid-but-empty-acct",
+          rawBaseUrl = "http://127.0.0.1:$port/emptymodels/v1",
+        )
+      assertTrue(emptyRes.models.isEmpty())
+      assertNotNull(emptyRes.errorMessage)
+      assertNull(secretStore.readSecret(AiModelService.DIRECT_CONNECTION_SECRET_ALIAS))
+    } finally {
+      server.stop(0)
+    }
+  }
+
+  @Test
+  fun selectAndVerifyDirectModel_verifiesRealInference_andNeverMarksConnectedOnEmptyHttp200() = runTest {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    var chatResponseJson = """{"choices":[]}"""
+    server.createContext("/v1/models") { exchange ->
+      val body =
+        """{"data":[{"id":"gpt-4o-mini","name":"GPT-4o Mini"}]}""".toByteArray(StandardCharsets.UTF_8)
+      exchange.sendResponseHeaders(200, body.size.toLong())
+      exchange.responseBody.use { it.write(body) }
+    }
+    server.createContext("/v1/chat/completions") { exchange ->
+      val bytes = chatResponseJson.toByteArray(StandardCharsets.UTF_8)
+      exchange.sendResponseHeaders(200, bytes.size.toLong())
+      exchange.responseBody.use { it.write(bytes) }
+    }
+    server.start()
+
+    try {
+      val port = server.address.port
+      val secretStore = InMemorySecretStore()
+      val service = AiModelService(secretStore, AiAdapterRouter())
+
+      val discovery =
+        service.connectAndFetchDirectModels(
+          rawApiKey = "sk-live-direct-key-1234",
+          rawBaseUrl = "http://127.0.0.1:$port/v1",
+        )
+      assertTrue(discovery.usedLiveApi)
+      val modelItem = discovery.models.single()
+      assertEquals("gpt-4o-mini", modelItem.id)
+      assertEquals("GPT-4o Mini", modelItem.displayName)
+
+      // Empty HTTP 200 inference response must FAIL
+      chatResponseJson = """{"choices":[]}"""
+      val failedSelect =
+        service.selectAndVerifyDirectModel(
+          existingModels = emptyList(),
+          selectedModel = modelItem,
+          endpointBaseUrl = discovery.resolvedBaseUrl,
+          protocol = discovery.resolvedProtocol,
+          authScheme = discovery.resolvedAuthScheme,
+          apiLabel = discovery.apiLabel,
+        )
+      assertFalse(failedSelect.testResult!!.ok)
+      assertEquals(AiModelConnectionStatus.FAILED, failedSelect.savedConfig?.status)
+
+      // Real inference response PASSES and marks active + default
+      chatResponseJson = """{"choices":[{"message":{"content":"OK from direct model"}}]}"""
+      val okSelect =
+        service.selectAndVerifyDirectModel(
+          existingModels = failedSelect.updatedModels,
+          selectedModel = modelItem,
+          endpointBaseUrl = discovery.resolvedBaseUrl,
+          protocol = discovery.resolvedProtocol,
+          authScheme = discovery.resolvedAuthScheme,
+          apiLabel = discovery.apiLabel,
+        )
+      assertTrue(okSelect.testResult!!.ok)
+      val saved = okSelect.savedConfig!!
+      assertEquals("GPT-4o Mini", saved.effectiveDisplayName)
+      assertEquals("gpt-4o-mini", saved.modelName)
+      assertEquals(AiModelConnectionStatus.CONNECTED, saved.status)
+      assertTrue(saved.isDefault)
+      assertTrue(saved.isUsableForInference)
+
+      val genResult =
+        service.generateWithConfiguredModel(
+          models = okSelect.updatedModels,
+          systemPrompt = "Be concise.",
+          messages = listOf(AiChatTurn(isUser = true, text = "Hello")),
+        )
+      assertTrue(genResult.isSuccess)
+      assertEquals("OK from direct model", genResult.getOrThrow().text)
+
+      // Disconnect deletes model secret cleanly
+      val disconnectedList = service.disconnectModel(okSelect.updatedModels, saved.id)
+      assertEquals(AiModelConnectionStatus.DISCONNECTED, disconnectedList.first().status)
+      assertNull(secretStore.readSecret(saved.secretAlias()))
+
+      service.clearDirectConnectionKey()
+      assertNull(secretStore.readSecret(AiModelService.DIRECT_CONNECTION_SECRET_ALIAS))
     } finally {
       server.stop(0)
     }
@@ -310,83 +436,77 @@ class AiModelsAndAdaptersTest {
       val secretStore = InMemorySecretStore()
       val service = AiModelService(secretStore, AiAdapterRouter())
 
-      // Voyage HTTP 200 with empty embeddings MUST fail
       voyageResponse = """{"data":[]}"""
       val voyageEmpty =
         service.saveAndTestModel(
           existingModels = emptyList(),
           editingModelId = null,
-          mode = AiConnectionMode.DIRECT_API,
+          mode = AiConnectionMode.CUSTOM,
           modelName = "voyage-3.5",
           rawApiKey = "pa-voyage-secret",
           rawBaseUrl = "http://127.0.0.1:$port/voyage/v1",
-          providerId = "voyage",
+          apiFormat = AiProtocol.VOYAGE_AI,
           authScheme = AiAuthScheme.BEARER,
         )
       assertFalse(voyageEmpty.testResult!!.ok)
 
-      // Voyage valid embedding vector MUST succeed
       voyageResponse = """{"data":[{"embedding":[0.12,-0.04,0.33]}]}"""
       val voyageOk =
         service.saveAndTestModel(
           existingModels = voyageEmpty.updatedModels,
           editingModelId = voyageEmpty.savedConfig?.id,
-          mode = AiConnectionMode.DIRECT_API,
+          mode = AiConnectionMode.CUSTOM,
           modelName = "voyage-3.5",
           rawApiKey = "pa-voyage-secret",
           rawBaseUrl = "http://127.0.0.1:$port/voyage/v1",
-          providerId = "voyage",
+          apiFormat = AiProtocol.VOYAGE_AI,
           authScheme = AiAuthScheme.BEARER,
         )
       assertTrue(voyageOk.testResult!!.ok)
       assertEquals("Bearer pa-voyage-secret", capturedVoyageAuth)
       assertTrue(voyageOk.savedConfig!!.supports(AiCapability.EMBEDDING))
 
-      // Cohere v2 chat adapter
       val cohereOk =
         service.saveAndTestModel(
           existingModels = voyageOk.updatedModels,
           editingModelId = null,
-          mode = AiConnectionMode.DIRECT_API,
+          mode = AiConnectionMode.CUSTOM,
           modelName = "command-a-03-2025",
           rawApiKey = "co-secret-1",
           rawBaseUrl = "http://127.0.0.1:$port/cohere/v2",
-          providerId = "cohere",
+          apiFormat = AiProtocol.COHERE_CHAT,
         )
       assertTrue(cohereOk.testResult!!.ok)
       assertEquals("Bearer co-secret-1", capturedCohereAuth)
 
-      // BFL FLUX uses x-key header
       val bflOk =
         service.saveAndTestModel(
           existingModels = cohereOk.updatedModels,
           editingModelId = null,
-          mode = AiConnectionMode.DIRECT_API,
+          mode = AiConnectionMode.CUSTOM,
           modelName = "flux-pro-1.1",
           rawApiKey = "bfl-secret-key",
           rawBaseUrl = "http://127.0.0.1:$port/bfl/v1",
-          providerId = "bfl",
+          apiFormat = AiProtocol.BFL_FLUX,
         )
       assertTrue(bflOk.testResult!!.ok)
       assertEquals("bfl-secret-key", capturedBflKey)
       assertTrue(bflOk.savedConfig!!.supports(AiCapability.IMAGE))
 
-      // ElevenLabs uses xi-api-key header
       val elevenOk =
         service.saveAndTestModel(
           existingModels = bflOk.updatedModels,
           editingModelId = null,
-          mode = AiConnectionMode.DIRECT_API,
+          mode = AiConnectionMode.CUSTOM,
           modelName = "eleven_multilingual_v2",
           rawApiKey = "xi-secret-99",
           rawBaseUrl = "http://127.0.0.1:$port/eleven/v1",
-          providerId = "elevenlabs",
+          apiFormat = AiProtocol.ELEVENLABS,
         )
       assertTrue(elevenOk.testResult!!.ok)
       assertEquals("xi-secret-99", capturedElevenKey)
       assertTrue(elevenOk.savedConfig!!.supports(AiCapability.AUDIO))
 
-      // Capability-strict image model resolution skips Voyage/Cohere and picks BFL FLUX even if preferredIdOrName is Cohere!
       val resolvedImage =
         service.resolveUsableModel(
           models = elevenOk.updatedModels,
@@ -402,217 +522,128 @@ class AiModelsAndAdaptersTest {
   }
 
   @Test
-  fun connectionValidation_neverMarksConnectedFromHttp200Alone_andValidatesRealInference() = runTest {
-    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    var responseJson = """{"choices":[]}"""
-    var capturedCustomHeader: String? = null
-    var capturedAuth: String? = null
-
-    server.createContext("/v1/models") { exchange ->
-      // Even if GET /models returns HTTP 200, connection test must NOT rely on it!
-      val bytes = """{"id":"gpt-test","object":"model"}""".toByteArray(StandardCharsets.UTF_8)
-      exchange.sendResponseHeaders(200, bytes.size.toLong())
-      exchange.responseBody.use { it.write(bytes) }
-    }
-    server.createContext("/v1/chat/completions") { exchange ->
-      capturedCustomHeader = exchange.requestHeaders.getFirst("X-Workspace-Id")
-      capturedAuth = exchange.requestHeaders.getFirst("Authorization")
-      val bytes = responseJson.toByteArray(StandardCharsets.UTF_8)
-      exchange.sendResponseHeaders(200, bytes.size.toLong())
-      exchange.responseBody.use { it.write(bytes) }
-    }
-    server.createContext("/custom-infer") { exchange ->
-      capturedCustomHeader = exchange.requestHeaders.getFirst("X-Custom-Token")
-      val bytes = responseJson.toByteArray(StandardCharsets.UTF_8)
-      exchange.sendResponseHeaders(200, bytes.size.toLong())
-      exchange.responseBody.use { it.write(bytes) }
-    }
-    server.start()
-
-    try {
-      val port = server.address.port
-      val secretStore = InMemorySecretStore()
-      val service = AiModelService(secretStore, AiAdapterRouter())
-
-      // 1. HTTP 200 with empty choices MUST fail
-      responseJson = """{"choices":[]}"""
-      val emptyChoicesOutcome =
-        service.saveAndTestModel(
-          existingModels = emptyList(),
-          editingModelId = null,
-          mode = AiConnectionMode.CUSTOM,
-          modelName = "local-llm",
-          rawApiKey = "sk-test-secret-9999",
-          rawBaseUrl = "http://127.0.0.1:$port/v1",
-          apiFormat = AiProtocol.OPENAI_COMPATIBLE,
-          customHeaders = mapOf("X-Workspace-Id" to "ws_abc"),
-        )
-      assertNull(emptyChoicesOutcome.validationError)
-      assertNotNull(emptyChoicesOutcome.testResult)
-      assertFalse(emptyChoicesOutcome.testResult!!.ok)
-      assertEquals(AiModelConnectionStatus.FAILED, emptyChoicesOutcome.savedConfig?.status)
-      assertFalse(emptyChoicesOutcome.savedConfig?.isUsableForInference == true)
-
-      // 2. HTTP 200 with embedded JSON error MUST fail and redact secret
-      responseJson = """{"error":{"message":"Rejected key sk-test-secret-9999"}}"""
-      val embeddedErrOutcome =
-        service.saveAndTestModel(
-          existingModels = emptyChoicesOutcome.updatedModels,
-          editingModelId = emptyChoicesOutcome.savedConfig?.id,
-          mode = AiConnectionMode.CUSTOM,
-          modelName = "local-llm",
-          rawApiKey = "sk-test-secret-9999",
-          rawBaseUrl = "http://127.0.0.1:$port/v1",
-          apiFormat = AiProtocol.OPENAI_COMPATIBLE,
-          customHeaders = mapOf("X-Workspace-Id" to "ws_abc"),
-        )
-      assertFalse(embeddedErrOutcome.testResult!!.ok)
-      assertFalse(embeddedErrOutcome.testResult.errorMessage.orEmpty().contains("sk-test-secret-9999"))
-
-      // 3. Real model inference content PASSES and verifies headers + generation
-      responseJson = """{"choices":[{"message":{"content":"OK from local LLM"}}]}"""
-      val successOutcome =
-        service.saveAndTestModel(
-          existingModels = embeddedErrOutcome.updatedModels,
-          editingModelId = embeddedErrOutcome.savedConfig?.id,
-          mode = AiConnectionMode.CUSTOM,
-          modelName = "local-llm",
-          rawApiKey = "sk-test-secret-9999",
-          rawBaseUrl = "http://127.0.0.1:$port/v1",
-          apiFormat = AiProtocol.OPENAI_COMPATIBLE,
-          customHeaders = mapOf("X-Workspace-Id" to "ws_abc"),
-        )
-      assertTrue(successOutcome.testResult!!.ok)
-      assertEquals("ws_abc", capturedCustomHeader)
-      assertEquals("Bearer sk-test-secret-9999", capturedAuth)
-      val saved = successOutcome.savedConfig!!
-      assertEquals(AiModelConnectionStatus.CONNECTED, saved.status)
-      assertTrue(saved.isVerifiedConnected)
-      assertTrue(saved.isDefault)
-      assertTrue((saved.lastResponseTimeMs ?: 0L) >= 1L)
-
-      val genResult =
-        service.generateWithConfiguredModel(
-          models = successOutcome.updatedModels,
-          systemPrompt = "Be concise.",
-          messages = listOf(AiChatTurn(isUser = true, text = "Hello")),
-        )
-      assertTrue(genResult.isSuccess)
-      assertEquals("OK from local LLM", genResult.getOrThrow().text)
-
-      // 4. Custom REST format works with custom endpoint & custom header
-      responseJson = """{"output":"Custom REST verified"}"""
-      val customRestOutcome =
-        service.saveAndTestModel(
-          existingModels = successOutcome.updatedModels,
-          editingModelId = null,
-          mode = AiConnectionMode.CUSTOM,
-          modelName = "custom-rest-v1",
-          rawApiKey = "custom-secret-key",
-          rawBaseUrl = "http://127.0.0.1:$port/custom-infer",
-          apiFormat = AiProtocol.CUSTOM_REST,
-          customHeaders = mapOf("X-Custom-Token" to "hdr-987"),
-        )
-      assertTrue(customRestOutcome.testResult!!.ok)
-      assertEquals("hdr-987", capturedCustomHeader)
-      assertEquals(AiProtocol.CUSTOM_REST, customRestOutcome.savedConfig?.resolvedProtocol)
-
-      // 5. Disconnect purges key from secretStore and marks DISCONNECTED
-      val afterDisconnect = service.disconnectModel(customRestOutcome.updatedModels, saved.id)
-      val disconnectedTarget = afterDisconnect.first { it.id == saved.id }
-      assertEquals(AiModelConnectionStatus.DISCONNECTED, disconnectedTarget.status)
-      assertFalse(disconnectedTarget.hasKey)
-      assertNull(secretStore.readSecret(saved.secretAlias()))
-    } finally {
-      server.stop(0)
-    }
-  }
-
-  @Test
-  fun aiModelsScreen_displaysGoogleGeminiGoogleAiStudioAndCategoryFilters() {
-    val sampleModel =
+  fun aiModelsScreen_rendersDirectConnectionAndFetchedModelsWithNameAndId_withoutProvidersList() {
+    val fetchedModels =
+      listOf(
+        AiCatalogModel(
+          id = "gpt-4o-mini",
+          displayName = "GPT-4o Mini",
+          capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
+        ),
+        AiCatalogModel(
+          id = "o3-mini",
+          displayName = "O3 Mini",
+          capabilities = setOf(AiCapability.CHAT, AiCapability.CODING),
+        ),
+      )
+    val savedModel =
       AiModelConfig(
-        id = "aim_openai_1",
-        mode = AiConnectionMode.DIRECT_API,
-        providerId = "openai",
+        id = "aim_direct_1",
+        mode = AiConnectionMode.CUSTOM,
         modelName = "gpt-4o-mini",
+        displayName = "GPT-4o Mini",
         baseUrl = "https://api.openai.com/v1",
-        resolvedProviderName = "OpenAI",
+        resolvedProviderName = "OpenAI API",
         resolvedProtocol = AiProtocol.OPENAI_COMPATIBLE,
-        capabilities = setOf(AiCapability.CHAT, AiCapability.CODING),
+        capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
         maskedKeyHint = "sk-••••1234",
         hasKey = true,
         isActive = true,
         isDefault = true,
         status = AiModelConnectionStatus.CONNECTED,
-        lastResponseTimeMs = 142L,
+        lastResponseTimeMs = 118L,
         lastTestedEpochMs = 1_700_000_000_000L,
       )
+
+    var submittedKey: String? = null
+    var refreshed = false
+    var selectedCatalogModel: AiCatalogModel? = null
 
     composeRule.setContent {
       LWflowTheme(darkTheme = true) {
         AiModelsScreen(
-          models = listOf(sampleModel),
+          models = listOf(savedModel),
+          directApiState =
+            DirectApiConnectionUiState(
+              apiLabel = "OpenAI API",
+              resolvedBaseUrl = "https://api.openai.com/v1",
+              resolvedProtocol = AiProtocol.OPENAI_COMPATIBLE,
+              resolvedAuthScheme = AiAuthScheme.BEARER,
+              savedKeyHint = "sk-••••1234",
+              availableModels = fetchedModels,
+            ),
           testingModelId = null,
           testingMode = null,
-          onSaveAndTest = { _, _, _, _, _, _, _, _, _ -> },
+          onConnectAndFetchModels = { key, _, _, _, _ -> submittedKey = key },
+          onRefreshModels = { refreshed = true },
+          onSelectAvailableModel = { m -> selectedCatalogModel = m },
+          onClearDirectConnection = {},
+          onSaveAndTest = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
           onTestModel = {},
           onSetDefaultModel = {},
           onSetModelActive = { _, _ -> },
           onDisconnectModel = {},
           onDeleteModel = {},
           onBack = {},
-          discoveredModelsByProvider =
-            mapOf(
-              "google_ai_studio" to
-                listOf(
-                  AiCatalogModel(
-                    id = "gemini-2.5-flash",
-                    capabilities = setOf(AiCapability.CHAT, AiCapability.CODING),
-                    isFromLiveDiscovery = true,
-                  )
-                )
-            ),
         )
       }
     }
 
     composeRule.waitForIdle()
     composeRule.onNodeWithText("AI Models").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_section_connect_header").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_all_providers_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_provider_card_gemini").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_provider_card_google_ai_studio").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_provider_card_openai").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_provider_card_anthropic").assertIsDisplayed()
+    composeRule.onNodeWithText("Direct AI API Connection").assertIsDisplayed()
+    composeRule.onNodeWithTag("ai_models_total_connected").assertIsDisplayed()
 
-    // Filter by Image Generation category -> shows Black Forest Labs FLUX
-    composeRule.onNodeWithTag("ai_category_chip_image_generation").performScrollTo().performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_provider_card_bfl").assertIsDisplayed()
+    // Ensure predefined AI providers list UI does NOT exist
+    composeRule.onNodeWithTag("ai_all_providers_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("ai_section_connect_header").assertDoesNotExist()
+    composeRule.onNodeWithTag("ai_provider_category_row").assertDoesNotExist()
+    composeRule.onNodeWithTag("ai_provider_card_gemini").assertDoesNotExist()
+    composeRule.onNodeWithTag("ai_provider_card_openai").assertDoesNotExist()
+    composeRule.onNodeWithTag("ai_provider_card_anthropic").assertDoesNotExist()
 
-    // Switch back to Popular and tap Google AI Studio -> shows live discovery + verified models sheet
-    composeRule.onNodeWithTag("ai_category_chip_popular").performScrollTo().performClick()
+    // Enter API Key and click Connect & Fetch Models
+    composeRule.onNodeWithTag("ai_direct_key_input").performTextInput("sk-proj-abc123")
+    composeRule.onNodeWithTag("ai_direct_connect_fetch_button").performClick()
+    assertEquals("sk-proj-abc123", submittedKey)
+
+    // Verify Refresh Models works
+    composeRule.onNodeWithTag("ai_direct_refresh_button").performScrollTo().performClick()
+    assertTrue(refreshed)
+
+    // Verify Available Models section displays both Model Name and Model ID
+    composeRule.onNodeWithTag("ai_models_lazy_list").performScrollToNode(hasTestTag("ai_available_model_o3-mini"))
+    composeRule.onNodeWithTag("ai_available_model_name_o3-mini").assertIsDisplayed()
+    composeRule.onNodeWithTag("ai_available_model_id_o3-mini").assertIsDisplayed()
+    composeRule.onNodeWithTag("ai_available_select_o3-mini").performClick()
+    assertEquals("o3-mini", selectedCatalogModel?.id)
+
+    // Verify Saved Model card shows Model Name, Model ID, and Edit sheet works
+    composeRule.onNodeWithTag("ai_models_lazy_list").performScrollToNode(hasTestTag("ai_model_edit_aim_direct_1"))
+    composeRule.onNodeWithTag("ai_model_edit_aim_direct_1").performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_provider_card_google_ai_studio").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_provider_connect_sheet").assertIsDisplayed()
-    composeRule.onNodeWithText("Connect Google AI Studio").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_provider_fetch_models_button").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_provider_model_input").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_provider_key_input").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_provider_save_test_button").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("ai_edit_model_sheet").assertIsDisplayed()
+    composeRule.onNodeWithTag("ai_edit_save_test_button").performScrollTo().assertIsDisplayed()
   }
 
   @Test
-  fun aiModelsScreen_allProvidersSearchAndManualSheetWork() {
+  fun aiModelsScreen_displaysAccurateErrorBanner_andHidesAvailableListWhenEmpty() {
     composeRule.setContent {
       LWflowTheme(darkTheme = true) {
         AiModelsScreen(
           models = emptyList(),
+          directApiState =
+            DirectApiConnectionUiState(
+              availableModels = emptyList(),
+              errorMessage = "Authentication failed (HTTP 401): Invalid API key.",
+            ),
           testingModelId = null,
           testingMode = null,
-          onSaveAndTest = { _, _, _, _, _, _, _, _, _ -> },
+          onConnectAndFetchModels = { _, _, _, _, _ -> },
+          onRefreshModels = {},
+          onSelectAvailableModel = {},
+          onClearDirectConnection = {},
+          onSaveAndTest = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
           onTestModel = {},
           onSetDefaultModel = {},
           onSetModelActive = { _, _ -> },
@@ -624,55 +655,8 @@ class AiModelsAndAdaptersTest {
     }
 
     composeRule.waitForIdle()
-
-    // Open All AI Providers and search for Together
-    composeRule.onNodeWithTag("ai_all_providers_button").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_all_providers_sheet").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_all_providers_search_input").performTextInput("Together")
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_all_provider_item_together").assertIsDisplayed().performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_provider_connect_sheet").assertIsDisplayed()
-    composeRule.onNodeWithText("Connect Together AI").assertIsDisplayed()
-  }
-
-  @Test
-  fun aiModelsScreen_manualSheetSupportsAllThreeFormatsAuthAndCustomHeaders() {
-    composeRule.setContent {
-      LWflowTheme(darkTheme = true) {
-        AiModelsScreen(
-          models = emptyList(),
-          testingModelId = null,
-          testingMode = null,
-          onSaveAndTest = { _, _, _, _, _, _, _, _, _ -> },
-          onTestModel = {},
-          onSetDefaultModel = {},
-          onSetModelActive = { _, _ -> },
-          onDisconnectModel = {},
-          onDeleteModel = {},
-          onBack = {},
-        )
-      }
-    }
-
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_models_lazy_list").performScrollToNode(hasTestTag("ai_add_manually_button"))
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_add_manually_button").performClick()
-    composeRule.waitForIdle()
-
-    composeRule.onNodeWithTag("ai_manual_sheet").assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_manual_provider_name_input").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_manual_format_openai_compatible").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_manual_format_anthropic_messages").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_manual_format_custom_rest").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_manual_model_input").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_manual_url_input").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ai_manual_key_input").performScrollTo().assertIsDisplayed()
-
-    composeRule.onNodeWithTag("ai_manual_add_header_button").performScrollTo().performClick()
-    composeRule.waitForIdle()
-    assertTrue(composeRule.onAllNodesWithTag("ai_manual_header_key_0").fetchSemanticsNodes().isNotEmpty())
+    composeRule.onNodeWithTag("ai_direct_connection_error").assertIsDisplayed()
+    composeRule.onNodeWithText("Authentication failed (HTTP 401): Invalid API key.").assertIsDisplayed()
+    assertTrue(composeRule.onAllNodesWithTag("ai_available_models_count").fetchSemanticsNodes().isEmpty())
   }
 }

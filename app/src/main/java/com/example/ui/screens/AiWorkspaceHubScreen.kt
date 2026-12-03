@@ -271,7 +271,7 @@ fun AiWorkspaceHubScreen(
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
               AiManagementRow(
                 icon = Icons.Default.Key,
-                title = "AI Models & Providers",
+                title = "AI Models",
                 subtitle = "${connectedModels.size}/${aiModels.size} connected • Keystore protected",
                 tag = "ai_mgmt_models",
                 onClick = onOpenModels,
@@ -310,7 +310,7 @@ fun AiWorkspaceHubScreen(
       title = { Text("About AI Workspace") },
       text = {
         Text(
-          "AI Workspace groups your Gemini workflow builder, conversational Q&A, prompt enhancer, execution diagnostics, field assistant, and provider connections into one dedicated hub. Keys are encrypted via Android Keystore, and suggestions require explicit acceptance before modifying any workflow."
+          "AI Workspace groups your Gemini workflow builder, conversational Q&A, prompt enhancer, execution diagnostics, field assistant, and model connections into one dedicated hub. Keys are encrypted via Android Keystore, and suggestions require explicit acceptance before modifying any workflow."
         )
       },
       confirmButton = {

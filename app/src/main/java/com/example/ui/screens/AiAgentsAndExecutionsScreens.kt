@@ -117,7 +117,7 @@ fun AiAgentsScreen(
       aiModels.filter { it.isUsableForInference && it.isChatCapable }
         .ifEmpty { aiModels.filter { it.isUsableForInference } }
     }
-  var modelId by remember(usableModels) { mutableStateOf(usableModels.firstOrNull()?.modelName ?: "gemini-2.5-flash") }
+  var modelId by remember(usableModels) { mutableStateOf(usableModels.firstOrNull { it.isDefault }?.modelName ?: usableModels.firstOrNull()?.modelName.orEmpty()) }
   var systemPrompt by remember { mutableStateOf("You are an enterprise automation assistant. Return concise structured outputs.") }
   var requireApproval by remember { mutableStateOf(true) }
   var temperature by remember { mutableFloatStateOf(0.3f) }

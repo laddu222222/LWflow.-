@@ -111,6 +111,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -205,13 +206,15 @@ fun AiWorkflowCreatorScreen(
     remember(aiModels) {
       aiModels.filter { it.isUsableForInference && it.isChatCapable }
         .ifEmpty { aiModels.filter { it.isUsableForInference } }
+        .distinctBy { it.modelName.lowercase() }
     }
-  val modelChoices =
+  val defaultOrFirst =
     remember(chatCapableModels) {
-      val names = chatCapableModels.map { it.modelName.trim() }.filter { it.isNotBlank() }.distinct()
-      names.ifEmpty { listOf("gemini-2.5-flash") }
+      chatCapableModels.firstOrNull { it.isDefault } ?: chatCapableModels.firstOrNull()
     }
-  var selectedModel by remember(modelChoices) { mutableStateOf(modelChoices.firstOrNull() ?: "gemini-2.5-flash") }
+  var selectedModel by remember(chatCapableModels) {
+    mutableStateOf(defaultOrFirst?.modelName.orEmpty())
+  }
   var isExpanded by remember { mutableStateOf(false) }
   var isVoiceListening by remember { mutableStateOf(false) }
   var voiceStatusNote by remember { mutableStateOf<String?>(null) }
@@ -743,6 +746,11 @@ fun AiWorkflowCreatorScreen(
                   }
 
                   Box {
+                    val matchedSelected =
+                      chatCapableModels.firstOrNull { it.modelName.equals(selectedModel, ignoreCase = true) }
+                    val chipText =
+                      matchedSelected?.effectiveDisplayName?.take(14)
+                        ?: selectedModel.take(14).ifBlank { "No Model" }
                     Surface(
                       shape = RoundedCornerShape(12.dp),
                       color = MaterialTheme.colorScheme.surface,
@@ -750,14 +758,16 @@ fun AiWorkflowCreatorScreen(
                       modifier =
                         Modifier.defaultMinSize(minHeight = 48.dp)
                           .clip(RoundedCornerShape(12.dp))
-                          .clickable { showModelMenu = true },
+                          .clickable {
+                            if (chatCapableModels.isNotEmpty()) showModelMenu = true else onOpenModels()
+                          },
                     ) {
                       Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                       ) {
                         Text(
-                          text = selectedModel.take(12),
+                          text = chipText,
                           style = MaterialTheme.typography.labelSmall,
                           fontWeight = FontWeight.SemiBold,
                           color = MaterialTheme.colorScheme.primary,
@@ -770,19 +780,23 @@ fun AiWorkflowCreatorScreen(
                       expanded = showModelMenu,
                       onDismissRequest = { showModelMenu = false },
                     ) {
-                      modelChoices.forEach { model ->
-                        val matched = chatCapableModels.firstOrNull { it.modelName.equals(model, ignoreCase = true) }
-                        val label = matched?.resolvedProviderName?.takeIf { it.isNotBlank() }?.let { "$model · $it" } ?: model
+                      chatCapableModels.forEach { config ->
+                        val label =
+                          if (config.effectiveDisplayName.equals(config.modelName, ignoreCase = true)) {
+                            config.modelName
+                          } else {
+                            "${config.effectiveDisplayName}\n${config.modelName}"
+                          }
                         DropdownMenuItem(
-                          text = { Text(label) },
+                          text = { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                           onClick = {
-                            selectedModel = model
+                            selectedModel = config.modelName
                             showModelMenu = false
                           },
                         )
                       }
                       DropdownMenuItem(
-                        text = { Text("Configure Models...") },
+                        text = { Text("Configure AI Models...") },
                         onClick = {
                           showModelMenu = false
                           onOpenModels()
