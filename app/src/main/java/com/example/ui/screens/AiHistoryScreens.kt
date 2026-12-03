@@ -58,8 +58,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.engine.AiConversationMessage
 import com.example.domain.model.AiChatConversation
-import com.example.domain.model.AiConversationMessage
 import com.example.domain.model.AiHistoryItem
 import com.example.domain.model.AiHistoryType
 import com.example.domain.model.AiWorkflowConversation
