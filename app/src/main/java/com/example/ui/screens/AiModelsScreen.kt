@@ -101,6 +101,30 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Popular free Hugging Face text-generation models that can be imported with one tap.
+ * All IDs below are non-gated public models verifiable via the Hugging Face Inference API.
+ */
+private data class HfModelPreset(
+  val displayName: String,
+  val modelId: String,
+  val size: String,
+) {
+  val baseUrl: String = "https://router.huggingface.co/v1"
+}
+
+private val popularHfModels =
+  listOf(
+    HfModelPreset("Qwen3 0.6B", "Qwen/Qwen3-0.6B", "0.6B"),
+    HfModelPreset("Qwen3 4B Instruct", "Qwen/Qwen3-4B-Instruct-2507", "4B"),
+    HfModelPreset("Qwen3 8B", "Qwen/Qwen3-8B", "8B"),
+    HfModelPreset("Qwen2.5 7B Instruct", "Qwen/Qwen2.5-7B-Instruct", "7B"),
+    HfModelPreset("DeepSeek V3.2", "deepseek-ai/DeepSeek-V3.2", "671B"),
+    HfModelPreset("GPT-OSS 20B", "openai/gpt-oss-20b", "20B"),
+    HfModelPreset("OPT 125M", "facebook/opt-125m", "125M"),
+    HfModelPreset("GPT-2", "openai-community/gpt2", "1.5B"),
+  )
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiModelsScreen(
@@ -150,7 +174,10 @@ fun AiModelsScreen(
   var selectedAuthOverride by rememberSaveable { mutableStateOf<AiAuthScheme?>(null) }
   val customHeaders = remember { mutableStateListOf<HeaderDraft>() }
   var manualModelIdInput by rememberSaveable { mutableStateOf("") }
+  var selectedHfPresetId by rememberSaveable { mutableStateOf("") }
   var localFormError by remember { mutableStateOf<String?>(null) }
+
+  val selectedHfPreset = remember(selectedHfPresetId) { popularHfModels.firstOrNull { it.modelId == selectedHfPresetId } }
 
   var modelSearchQuery by rememberSaveable { mutableStateOf("") }
   var editingModel by remember { mutableStateOf<AiModelConfig?>(null) }
@@ -261,6 +288,74 @@ fun AiModelsScreen(
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   }
+                }
+              }
+
+              // Popular Hugging Face model presets — one tap fills Model ID + Base URL
+              Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = "Popular free Hugging Face models",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  popularHfModels.forEach { preset ->
+                    val isSelected = selectedHfPresetId == preset.modelId
+                    Surface(
+                      shape = RoundedCornerShape(10.dp),
+                      color = if (isSelected) NeonCyan.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                      border = BorderStroke(
+                        1.dp,
+                        if (isSelected) NeonCyan else MaterialTheme.colorScheme.outlineVariant,
+                      ),
+                      modifier =
+                        Modifier
+                          .defaultMinSize(minHeight = 40.dp)
+                          .clip(RoundedCornerShape(10.dp))
+                          .clickable {
+                            selectedHfPresetId = preset.modelId
+                            manualModelIdInput = preset.modelId
+                            baseUrlInput = preset.baseUrl
+                            localFormError = null
+                          }
+                          .testTag("ai_hf_preset_${preset.modelId}"),
+                    ) {
+                      Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                      ) {
+                        Text(
+                          text = preset.displayName,
+                          style = MaterialTheme.typography.labelSmall,
+                          fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                          color = if (isSelected) NeonCyan else MaterialTheme.colorScheme.onSurface,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                          text = preset.size,
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          maxLines = 1,
+                        )
+                      }
+                    }
+                  }
+                }
+                if (selectedHfPreset != null) {
+                  Text(
+                    text = "Selected: ${selectedHfPreset?.modelId} — paste an hf_ key, then tap Verify & Save Model ID or Connect & Fetch Models.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonCyan,
+                    modifier = Modifier.fillMaxWidth(),
+                  )
                 }
               }
 
@@ -493,6 +588,7 @@ fun AiModelsScreen(
                     value = manualModelIdInput,
                     onValueChange = {
                       manualModelIdInput = it
+                      selectedHfPresetId = ""
                       localFormError = null
                     },
                     label = { Text("Direct Model ID (Optional — for endpoints without model listing)") },
