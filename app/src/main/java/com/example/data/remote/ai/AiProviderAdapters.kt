@@ -1444,7 +1444,8 @@ internal class GoogleGeminiRestAdapter(
     apiKey: String,
   ): Result<String> {
     val secrets = listOf(apiKey)
-    val encodedModel = URLEncoder.encode(modelName, Charsets.UTF_8.name())
+    val cleanModel = modelName.trim().removePrefix("models/")
+    val encodedModel = URLEncoder.encode(cleanModel, Charsets.UTF_8.name())
     val req =
       Request.Builder()
         .url("$endpointBaseUrl/models/$encodedModel")
@@ -1456,14 +1457,31 @@ internal class GoogleGeminiRestAdapter(
     return httpClient.newCall(req).execute().use { resp ->
       val raw = resp.body?.string().orEmpty()
       if (!resp.isSuccessful) {
-        Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+        val msg =
+          if (resp.code == 404) "Model '$cleanModel' not found or deprecated (HTTP 404)."
+          else extractHttpErrorMessage(resp.code, raw, secrets)
+        Result.failure(HttpStatusException(resp.code, msg))
       } else {
         val obj = runCatching { JSONObject(raw) }.getOrNull()
-        val methods = obj?.optJSONArray("supportedGenerationMethods")
-        if (obj != null && obj.optString("name").isNotBlank() && methods != null && methods.length() > 0) {
-          Result.success("google_model_verified")
-        } else {
-          Result.failure(IllegalStateException("Google model endpoint returned HTTP ${resp.code} without valid model descriptor."))
+        val methodsArr = obj?.optJSONArray("supportedGenerationMethods")
+        val methods =
+          buildList {
+            if (methodsArr != null) {
+              for (i in 0 until methodsArr.length()) {
+                methodsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+              }
+            }
+          }
+        if (obj == null || obj.optString("name").isBlank() || methods.isEmpty()) {
+          return@use Result.failure(
+            IllegalStateException("Model '$cleanModel' is unavailable for generation (no supported methods).")
+          )
+        }
+        when {
+          "generateContent" in methods -> Result.success("google_model_verified (generateContent)")
+          "embedContent" in methods -> Result.success("google_model_verified (embedContent)")
+          "predict" in methods -> Result.success("google_model_verified (predict)")
+          else -> Result.success("google_model_verified (${methods.first()})")
         }
       }
     }
