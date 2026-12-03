@@ -341,7 +341,7 @@ fun AiChatScreen(
           }
           if (onOpenHistory != null) {
             IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_chat_history_button")) {
-              Icon(Icons.Default.History, contentDescription = "AI Chat History")
+              Icon(Icons.Filled.History, contentDescription = "AI Chat History")
             }
           }
         },
