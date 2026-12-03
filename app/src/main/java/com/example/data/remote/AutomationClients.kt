@@ -306,7 +306,7 @@ class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
             ok = false,
             toolName = toolName,
             isError = true,
-            errorMessage = extractHttpErrorMessage(code, body, secrets),
+            errorMessage = extractHttpErrorMessage(code, body, knownSecrets),
             durationMs = elapsed,
           )
         }
