@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
@@ -156,6 +157,17 @@ data class AiWorkflowVersionEntity(
   val createdAtEpochMs: Long,
 )
 
+data class AiChatConversationWithCount(
+  @Embedded val conversation: AiChatConversationEntity,
+  val messageCount: Int,
+)
+
+data class AiWorkflowConversationWithCount(
+  @Embedded val conversation: AiWorkflowConversationEntity,
+  val messageCount: Int,
+  val versionCount: Int,
+)
+
 @Dao
 interface LwflowLocalDao {
   @Query("SELECT * FROM cached_workflows WHERE userId = :userId ORDER BY updatedAtEpochMs DESC")
@@ -192,28 +204,31 @@ interface LwflowLocalDao {
   // AI Chat Conversations
   // ============================================================================
   @Query(
-    """SELECT * FROM ai_chat_conversations
-       WHERE userId = :userId AND workspaceId = :workspaceId AND isArchived = 0
-       ORDER BY isPinned DESC, updatedAtEpochMs DESC"""
+    """SELECT c.*, (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversationId = c.conversationId) AS messageCount
+       FROM ai_chat_conversations c
+       WHERE c.userId = :userId AND c.workspaceId = :workspaceId AND c.isArchived = 0
+       ORDER BY c.isPinned DESC, c.updatedAtEpochMs DESC"""
   )
-  fun observeActiveChatConversations(userId: String, workspaceId: String): Flow<List<AiChatConversationEntity>>
+  fun observeActiveChatConversations(userId: String, workspaceId: String): Flow<List<AiChatConversationWithCount>>
 
   @Query(
-    """SELECT * FROM ai_chat_conversations
-       WHERE userId = :userId AND workspaceId = :workspaceId AND isArchived = 1
-       ORDER BY updatedAtEpochMs DESC"""
+    """SELECT c.*, (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversationId = c.conversationId) AS messageCount
+       FROM ai_chat_conversations c
+       WHERE c.userId = :userId AND c.workspaceId = :workspaceId AND c.isArchived = 1
+       ORDER BY c.updatedAtEpochMs DESC"""
   )
-  fun observeArchivedChatConversations(userId: String, workspaceId: String): Flow<List<AiChatConversationEntity>>
+  fun observeArchivedChatConversations(userId: String, workspaceId: String): Flow<List<AiChatConversationWithCount>>
 
   @Query(
-    """SELECT * FROM ai_chat_conversations
-       WHERE userId = :userId AND workspaceId = :workspaceId
-       AND (title LIKE :query OR conversationId IN (
+    """SELECT c.*, (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversationId = c.conversationId) AS messageCount
+       FROM ai_chat_conversations c
+       WHERE c.userId = :userId AND c.workspaceId = :workspaceId
+       AND (c.title LIKE :query OR c.conversationId IN (
          SELECT conversationId FROM ai_chat_messages WHERE text LIKE :query
        ))
-       ORDER BY updatedAtEpochMs DESC"""
+       ORDER BY c.isPinned DESC, c.updatedAtEpochMs DESC"""
   )
-  fun searchChatConversations(userId: String, workspaceId: String, query: String): Flow<List<AiChatConversationEntity>>
+  fun searchChatConversations(userId: String, workspaceId: String, query: String): Flow<List<AiChatConversationWithCount>>
 
   @Query("SELECT * FROM ai_chat_conversations WHERE conversationId = :conversationId")
   suspend fun getChatConversation(conversationId: String): AiChatConversationEntity?
@@ -224,23 +239,26 @@ interface LwflowLocalDao {
   @Update
   suspend fun updateChatConversation(conversation: AiChatConversationEntity)
 
+  @Query("UPDATE ai_chat_conversations SET updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun touchChatConversationUpdatedAt(conversationId: String, updatedAt: Long)
+
   @Query("DELETE FROM ai_chat_conversations WHERE conversationId = :conversationId")
   suspend fun deleteChatConversation(conversationId: String)
 
-  @Query("UPDATE ai_chat_conversations SET isArchived = 1 WHERE conversationId = :conversationId")
-  suspend fun archiveChatConversation(conversationId: String)
+  @Query("UPDATE ai_chat_conversations SET isArchived = 1, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun archiveChatConversation(conversationId: String, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE ai_chat_conversations SET isArchived = 0 WHERE conversationId = :conversationId")
-  suspend fun unarchiveChatConversation(conversationId: String)
+  @Query("UPDATE ai_chat_conversations SET isArchived = 0, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun unarchiveChatConversation(conversationId: String, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE ai_chat_conversations SET isPinned = 1 WHERE conversationId = :conversationId")
-  suspend fun pinChatConversation(conversationId: String)
+  @Query("UPDATE ai_chat_conversations SET isPinned = 1, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun pinChatConversation(conversationId: String, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE ai_chat_conversations SET isPinned = 0 WHERE conversationId = :conversationId")
-  suspend fun unpinChatConversation(conversationId: String)
+  @Query("UPDATE ai_chat_conversations SET isPinned = 0, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun unpinChatConversation(conversationId: String, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE ai_chat_conversations SET title = :title WHERE conversationId = :conversationId")
-  suspend fun renameChatConversation(conversationId: String, title: String)
+  @Query("UPDATE ai_chat_conversations SET title = :title, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun renameChatConversation(conversationId: String, title: String, updatedAt: Long = System.currentTimeMillis())
 
   // ============================================================================
   // AI Chat Messages
@@ -268,28 +286,37 @@ interface LwflowLocalDao {
   // AI Workflow Conversations
   // ============================================================================
   @Query(
-    """SELECT * FROM ai_workflow_conversations
-       WHERE userId = :userId AND workspaceId = :workspaceId AND isArchived = 0
-       ORDER BY isPinned DESC, updatedAtEpochMs DESC"""
+    """SELECT c.*,
+       (SELECT COUNT(*) FROM ai_workflow_messages m WHERE m.conversationId = c.conversationId) AS messageCount,
+       (SELECT COUNT(*) FROM ai_workflow_versions v WHERE v.conversationId = c.conversationId) AS versionCount
+       FROM ai_workflow_conversations c
+       WHERE c.userId = :userId AND c.workspaceId = :workspaceId AND c.isArchived = 0
+       ORDER BY c.isPinned DESC, c.updatedAtEpochMs DESC"""
   )
-  fun observeActiveWorkflowConversations(userId: String, workspaceId: String): Flow<List<AiWorkflowConversationEntity>>
+  fun observeActiveWorkflowConversations(userId: String, workspaceId: String): Flow<List<AiWorkflowConversationWithCount>>
 
   @Query(
-    """SELECT * FROM ai_workflow_conversations
-       WHERE userId = :userId AND workspaceId = :workspaceId AND isArchived = 1
-       ORDER BY updatedAtEpochMs DESC"""
+    """SELECT c.*,
+       (SELECT COUNT(*) FROM ai_workflow_messages m WHERE m.conversationId = c.conversationId) AS messageCount,
+       (SELECT COUNT(*) FROM ai_workflow_versions v WHERE v.conversationId = c.conversationId) AS versionCount
+       FROM ai_workflow_conversations c
+       WHERE c.userId = :userId AND c.workspaceId = :workspaceId AND c.isArchived = 1
+       ORDER BY c.updatedAtEpochMs DESC"""
   )
-  fun observeArchivedWorkflowConversations(userId: String, workspaceId: String): Flow<List<AiWorkflowConversationEntity>>
+  fun observeArchivedWorkflowConversations(userId: String, workspaceId: String): Flow<List<AiWorkflowConversationWithCount>>
 
   @Query(
-    """SELECT * FROM ai_workflow_conversations
-       WHERE userId = :userId AND workspaceId = :workspaceId
-       AND (title LIKE :query OR conversationId IN (
+    """SELECT c.*,
+       (SELECT COUNT(*) FROM ai_workflow_messages m WHERE m.conversationId = c.conversationId) AS messageCount,
+       (SELECT COUNT(*) FROM ai_workflow_versions v WHERE v.conversationId = c.conversationId) AS versionCount
+       FROM ai_workflow_conversations c
+       WHERE c.userId = :userId AND c.workspaceId = :workspaceId
+       AND (c.title LIKE :query OR c.conversationId IN (
          SELECT conversationId FROM ai_workflow_messages WHERE text LIKE :query
        ))
-       ORDER BY updatedAtEpochMs DESC"""
+       ORDER BY c.isPinned DESC, c.updatedAtEpochMs DESC"""
   )
-  fun searchWorkflowConversations(userId: String, workspaceId: String, query: String): Flow<List<AiWorkflowConversationEntity>>
+  fun searchWorkflowConversations(userId: String, workspaceId: String, query: String): Flow<List<AiWorkflowConversationWithCount>>
 
   @Query("SELECT * FROM ai_workflow_conversations WHERE conversationId = :conversationId")
   suspend fun getWorkflowConversation(conversationId: String): AiWorkflowConversationEntity?
@@ -300,23 +327,26 @@ interface LwflowLocalDao {
   @Update
   suspend fun updateWorkflowConversation(conversation: AiWorkflowConversationEntity)
 
+  @Query("UPDATE ai_workflow_conversations SET updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun touchWorkflowConversationUpdatedAt(conversationId: String, updatedAt: Long)
+
   @Query("DELETE FROM ai_workflow_conversations WHERE conversationId = :conversationId")
   suspend fun deleteWorkflowConversation(conversationId: String)
 
-  @Query("UPDATE ai_workflow_conversations SET isArchived = 1 WHERE conversationId = :conversationId")
-  suspend fun archiveWorkflowConversation(conversationId: String)
+  @Query("UPDATE ai_workflow_conversations SET isArchived = 1, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun archiveWorkflowConversation(conversationId: String, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE ai_workflow_conversations SET isArchived = 0 WHERE conversationId = :conversationId")
-  suspend fun unarchiveWorkflowConversation(conversationId: String)
+  @Query("UPDATE ai_workflow_conversations SET isArchived = 0, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun unarchiveWorkflowConversation(conversationId: String, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE ai_workflow_conversations SET isPinned = 1 WHERE conversationId = :conversationId")
-  suspend fun pinWorkflowConversation(conversationId: String)
+  @Query("UPDATE ai_workflow_conversations SET isPinned = 1, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun pinWorkflowConversation(conversationId: String, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE ai_workflow_conversations SET isPinned = 0 WHERE conversationId = :conversationId")
-  suspend fun unpinWorkflowConversation(conversationId: String)
+  @Query("UPDATE ai_workflow_conversations SET isPinned = 0, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun unpinWorkflowConversation(conversationId: String, updatedAt: Long = System.currentTimeMillis())
 
-  @Query("UPDATE ai_workflow_conversations SET title = :title WHERE conversationId = :conversationId")
-  suspend fun renameWorkflowConversation(conversationId: String, title: String)
+  @Query("UPDATE ai_workflow_conversations SET title = :title, updatedAtEpochMs = :updatedAt WHERE conversationId = :conversationId")
+  suspend fun renameWorkflowConversation(conversationId: String, title: String, updatedAt: Long = System.currentTimeMillis())
 
   // ============================================================================
   // AI Workflow Messages

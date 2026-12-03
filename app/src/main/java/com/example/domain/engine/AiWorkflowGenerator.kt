@@ -45,7 +45,156 @@ data class GeneratedWorkflowProposal(
   val isAiGenerated: Boolean = false,
   val sourceNote: String = "",
   val createdAtEpochMs: Long = System.currentTimeMillis(),
-)
+) {
+  fun toJson(): JSONObject =
+    JSONObject().apply {
+      put("proposalId", proposalId)
+      put("title", title)
+      put("description", description)
+      put("requestedPrompt", requestedPrompt)
+      put("modelUsed", modelUsed)
+      put("requiredAppIds", JSONArray(requiredAppIds))
+      put(
+        "nodes",
+        JSONArray().apply {
+          nodes.forEach { n ->
+            put(
+              JSONObject()
+                .put("id", n.id)
+                .put("type", n.type.wireValue)
+                .put("label", n.label)
+                .put("integrationId", n.integrationId)
+                .put("configSummary", n.configSummary)
+                .put("endpointOrExpression", n.endpointOrExpression)
+                .put("payloadTemplate", n.payloadTemplate)
+                .put("posX", n.posX.toDouble())
+                .put("posY", n.posY.toDouble())
+                .put("timeoutMs", n.timeoutMs)
+                .put("retryCount", n.retryCount)
+                .put("continueOnError", n.continueOnError)
+            )
+          }
+        },
+      )
+      put(
+        "connections",
+        JSONArray().apply {
+          connections.forEach { e ->
+            put(
+              JSONObject()
+                .put("id", e.id)
+                .put("sourceId", e.sourceId)
+                .put("targetId", e.targetId)
+                .put("branchLabel", e.branchLabel)
+            )
+          }
+        },
+      )
+      put(
+        "validationIssues",
+        JSONArray().apply {
+          validation.issues.forEach { issue ->
+            put(
+              JSONObject()
+                .put("nodeId", issue.nodeId ?: JSONObject.NULL)
+                .put("message", issue.message)
+                .put("isBlocking", issue.isBlocking)
+            )
+          }
+        },
+      )
+      put("testPlan", JSONArray(testPlan))
+      if (!clarificationQuestion.isNullOrBlank()) put("clarificationQuestion", clarificationQuestion)
+      put("isAiGenerated", isAiGenerated)
+      put("sourceNote", sourceNote)
+      put("createdAtEpochMs", createdAtEpochMs)
+    }
+
+  companion object {
+    fun fromJson(obj: JSONObject): GeneratedWorkflowProposal {
+      val appIdsArr = obj.optJSONArray("requiredAppIds") ?: JSONArray()
+      val requiredAppIds = buildList {
+        for (i in 0 until appIdsArr.length()) {
+          appIdsArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+      }
+      val nodesArr = obj.optJSONArray("nodes") ?: JSONArray()
+      val nodes = buildList {
+        for (i in 0 until nodesArr.length()) {
+          val n = nodesArr.optJSONObject(i) ?: continue
+          add(
+            WorkflowNode(
+              id = n.optString("id").ifBlank { "node_${i + 1}" },
+              type = WorkflowNodeType.fromWire(n.optString("type")),
+              label = n.optString("label").ifBlank { "Step ${i + 1}" },
+              integrationId = n.optString("integrationId"),
+              configSummary = n.optString("configSummary"),
+              endpointOrExpression = n.optString("endpointOrExpression"),
+              payloadTemplate = n.optString("payloadTemplate").ifBlank { "{}" },
+              posX = n.optDouble("posX", 80.0).toFloat(),
+              posY = n.optDouble("posY", 80.0 + i * 140.0).toFloat(),
+              timeoutMs = n.optInt("timeoutMs", 30000),
+              retryCount = n.optInt("retryCount", 0),
+              continueOnError = n.optBoolean("continueOnError", false),
+            )
+          )
+        }
+      }
+      val edgesArr = obj.optJSONArray("connections") ?: JSONArray()
+      val connections = buildList {
+        for (i in 0 until edgesArr.length()) {
+          val e = edgesArr.optJSONObject(i) ?: continue
+          add(
+            WorkflowConnection(
+              id = e.optString("id").ifBlank { "edge_${i + 1}" },
+              sourceId = e.optString("sourceId"),
+              targetId = e.optString("targetId"),
+              branchLabel = e.optString("branchLabel").ifBlank { "main" },
+            )
+          )
+        }
+      }
+      val issuesArr = obj.optJSONArray("validationIssues") ?: JSONArray()
+      val issues = buildList {
+        for (i in 0 until issuesArr.length()) {
+          val iss = issuesArr.optJSONObject(i) ?: continue
+          add(
+            com.example.domain.model.WorkflowValidationIssue(
+              nodeId = iss.optString("nodeId").takeIf { it.isNotBlank() && it != "null" },
+              message = iss.optString("message"),
+              isBlocking = iss.optBoolean("isBlocking", true),
+            )
+          )
+        }
+      }
+      val testPlanArr = obj.optJSONArray("testPlan") ?: JSONArray()
+      val testPlan = buildList {
+        for (i in 0 until testPlanArr.length()) {
+          testPlanArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+      }
+      return GeneratedWorkflowProposal(
+        proposalId = obj.optString("proposalId").ifBlank { UUID.randomUUID().toString() },
+        title = obj.optString("title").ifBlank { "AI Workflow" },
+        description = obj.optString("description"),
+        requestedPrompt = obj.optString("requestedPrompt"),
+        modelUsed = obj.optString("modelUsed"),
+        requiredAppIds = requiredAppIds,
+        nodes = nodes,
+        connections = connections,
+        validation = WorkflowValidationResult(issues = issues),
+        testPlan = testPlan,
+        clarificationQuestion = obj.optString("clarificationQuestion").takeIf { it.isNotBlank() && it != "null" },
+        isAiGenerated = obj.optBoolean("isAiGenerated", false),
+        sourceNote = obj.optString("sourceNote"),
+        createdAtEpochMs = obj.optLong("createdAtEpochMs", System.currentTimeMillis()),
+      )
+    }
+
+    fun fromJsonStringOrNull(raw: String?): GeneratedWorkflowProposal? =
+      raw?.takeIf { it.isNotBlank() }?.let { runCatching { fromJson(JSONObject(it)) }.getOrNull() }
+  }
+}
 
 data class AiConversationMessage(
   val id: String = UUID.randomUUID().toString(),

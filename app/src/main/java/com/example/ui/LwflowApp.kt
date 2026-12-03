@@ -581,6 +581,7 @@ private fun LwflowMainShell(
                     onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
                     isPrimaryTab = true,
                     onBack = null,
+                    onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
                   )
                 }
 
@@ -671,6 +672,7 @@ private fun LwflowMainShell(
                     },
                     onOpenAppIntegrationHub = { navigateTab(LwflowRoutes.INTEGRATIONS) },
                     onOpenHistory = { navController.navigate(LwflowRoutes.AI_WORKFLOW_HISTORY) { launchSingleTop = true } },
+                    onNewConversation = viewModel::clearAiWorkflowConversation,
                   )
                 }
 
@@ -680,7 +682,12 @@ private fun LwflowMainShell(
                     onBack = { navController.popBackStack() },
                     onOpenConversation = { conversationId ->
                       viewModel.selectAiWorkflowConversation(conversationId)
-                      navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true }
+                      val prevRoute = navController.previousBackStackEntry?.destination?.route
+                      if (prevRoute == LwflowRoutes.AI_CREATOR) {
+                        navController.popBackStack()
+                      } else {
+                        navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true }
+                      }
                     },
                   )
                 }
@@ -716,7 +723,12 @@ private fun LwflowMainShell(
                     onBack = { navController.popBackStack() },
                     onOpenConversation = { conversationId ->
                       viewModel.selectAiChatConversation(conversationId)
-                      navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true }
+                      val prevRoute = navController.previousBackStackEntry?.destination?.route
+                      if (prevRoute == LwflowRoutes.AI_HUB || prevRoute == LwflowRoutes.AI_CHAT) {
+                        navController.popBackStack()
+                      } else {
+                        navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true }
+                      }
                     },
                   )
                 }

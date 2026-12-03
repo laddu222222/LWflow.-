@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, Query, Req, UseGuards, Inject } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req, UseGuards, Inject } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { z } from 'zod';
@@ -266,5 +266,130 @@ export class AiController {
       agentId,
       ...body,
     });
+  }
+
+  // --- AI Chat History & Sessions ---
+  @Get('chat/sessions')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'List AI chat sessions with search and archive/pin filters' })
+  listChatSessions(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Query('q') q?: string,
+    @Query('isPinned') isPinned?: string,
+    @Query('isArchived') isArchived?: string,
+  ) {
+    return this.service.listChatSessions(req.workspaceId, user.userId, {
+      q,
+      isPinned: isPinned !== undefined ? isPinned === 'true' : undefined,
+      isArchived: isArchived !== undefined ? isArchived === 'true' : undefined,
+    });
+  }
+
+  @Post('chat/sessions')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Create a new AI chat session' })
+  createChatSession(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Body() body: { title?: string; initialMessage?: string },
+  ) {
+    return this.service.createChatSession(req.workspaceId, user.userId, body);
+  }
+
+  @Get('chat/sessions/:id')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Get AI chat session with messages' })
+  getChatSession(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Param('id') sessionId: string,
+  ) {
+    return this.service.getChatSession(req.workspaceId, user.userId, sessionId);
+  }
+
+  @Patch('chat/sessions/:id')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Update AI chat session title, pin, or archive status' })
+  updateChatSession(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Param('id') sessionId: string,
+    @Body() body: { title?: string; isPinned?: boolean; isArchived?: boolean },
+  ) {
+    return this.service.updateChatSession(req.workspaceId, user.userId, sessionId, body);
+  }
+
+  @Delete('chat/sessions/:id')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Delete AI chat session and its messages' })
+  deleteChatSession(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Param('id') sessionId: string,
+  ) {
+    return this.service.deleteChatSession(req.workspaceId, user.userId, sessionId);
+  }
+
+  @Post('chat/sessions/:id/messages')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Add message to AI chat session' })
+  addChatMessage(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Param('id') sessionId: string,
+    @Body() body: { role: string; content: string; metadataJson?: any },
+  ) {
+    return this.service.addChatMessage(req.workspaceId, user.userId, sessionId, body);
+  }
+
+  // --- AI Workflow History ---
+  @Get('workflow/history')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'List AI workflow history entries with search and archive filter' })
+  listWorkflowHistory(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Query('q') q?: string,
+    @Query('isArchived') isArchived?: string,
+  ) {
+    return this.service.listWorkflowHistory(req.workspaceId, user.userId, {
+      q,
+      isArchived: isArchived !== undefined ? isArchived === 'true' : undefined,
+    });
+  }
+
+  @Post('workflow/history')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Save AI workflow history conversation, prompt, and snapshot' })
+  saveWorkflowHistory(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Body() body: { title: string; prompt: string; workflowSnapshotJson: any; versionNumber?: number },
+  ) {
+    return this.service.saveWorkflowHistory(req.workspaceId, user.userId, body);
+  }
+
+  @Patch('workflow/history/:id')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Update AI workflow history title or archive status' })
+  updateWorkflowHistory(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Param('id') historyId: string,
+    @Body() body: { title?: string; isArchived?: boolean },
+  ) {
+    return this.service.updateWorkflowHistory(req.workspaceId, user.userId, historyId, body);
+  }
+
+  @Delete('workflow/history/:id')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'Delete AI workflow history entry' })
+  deleteWorkflowHistory(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Param('id') historyId: string,
+  ) {
+    return this.service.deleteWorkflowHistory(req.workspaceId, user.userId, historyId);
   }
 }

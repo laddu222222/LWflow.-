@@ -24,11 +24,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,7 +48,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +62,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.engine.AiConversationMessage
 import com.example.domain.model.AiChatConversation
 import com.example.domain.model.AiHistoryItem
@@ -90,8 +95,10 @@ fun AiChatHistoryScreen(
   onOpenConversation: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  if (onBack != null) {
-    BackHandler(onBack = onBack)
+  BackHandler(onBack = onBack)
+
+  LaunchedEffect(Unit) {
+    viewModel.loadAiChatHistory()
   }
 
   var searchQuery by remember { mutableStateOf("") }
@@ -100,21 +107,21 @@ fun AiChatHistoryScreen(
   var renameInput by remember { mutableStateOf("") }
   var deleteTarget by remember { mutableStateOf<AiChatConversation?>(null) }
 
-  val activeConversations = viewModel.aiChatActiveConversations
-  val archivedConversations = viewModel.aiChatArchivedConversations
+  val activeConversations by viewModel.aiChatActiveConversations.collectAsStateWithLifecycle()
+  val archivedConversations by viewModel.aiChatArchivedConversations.collectAsStateWithLifecycle()
 
   val filteredActive = remember(activeConversations, searchQuery) {
     val q = searchQuery.trim().lowercase()
-    if (q.isEmpty()) activeConversations.value
-    else activeConversations.value.filter { c ->
+    if (q.isEmpty()) activeConversations
+    else activeConversations.filter { c ->
       c.title.lowercase().contains(q)
     }
   }
 
   val filteredArchived = remember(archivedConversations, searchQuery) {
     val q = searchQuery.trim().lowercase()
-    if (q.isEmpty()) archivedConversations.value
-    else archivedConversations.value.filter { c ->
+    if (q.isEmpty()) archivedConversations
+    else archivedConversations.filter { c ->
       c.title.lowercase().contains(q)
     }
   }
@@ -129,25 +136,26 @@ fun AiChatHistoryScreen(
         title = {
           Column {
             Text("AI Chat History", fontWeight = FontWeight.Bold)
+            val displayedList = if (showArchived) filteredArchived else filteredActive
             Text(
-              text = "${filteredActive.size} conversation${if (filteredActive.size != 1) "s" else ""}",
+              text = "${displayedList.size} conversation${if (displayedList.size != 1) "s" else ""}",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         },
         navigationIcon = {
-          IconButton(onClick = onBack) {
+          IconButton(onClick = onBack, modifier = Modifier.minimumInteractiveComponentSize()) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
           }
         },
         actions = {
           if (showArchived) {
-            TextButton(onClick = { showArchived = false }, modifier = Modifier.testTag("ai_chat_history_show_active")) {
+            TextButton(onClick = { showArchived = false }, modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_chat_history_show_active")) {
               Text("Show Active")
             }
           } else {
-            TextButton(onClick = { showArchived = true }, modifier = Modifier.testTag("ai_chat_history_show_archived")) {
+            TextButton(onClick = { showArchived = true }, modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_chat_history_show_archived")) {
               Text("Show Archived")
             }
           }
@@ -160,6 +168,7 @@ fun AiChatHistoryScreen(
         Modifier
           .fillMaxSize()
           .padding(innerPadding)
+          .padding(horizontal = 16.dp, vertical = 12.dp)
           .imePadding(),
     ) {
       // Search bar
@@ -168,6 +177,13 @@ fun AiChatHistoryScreen(
         onValueChange = { searchQuery = it },
         label = { Text("Search chat conversations") },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = {
+          if (searchQuery.isNotEmpty()) {
+            IconButton(onClick = { searchQuery = "" }) {
+              Icon(Icons.Default.Close, contentDescription = "Clear search")
+            }
+          }
+        },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("ai_chat_history_search"),
       )
@@ -195,7 +211,8 @@ fun AiChatHistoryScreen(
           modifier = Modifier.padding(bottom = 8.dp),
         )
         LazyColumn(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          contentPadding = PaddingValues(bottom = 24.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           items(conversations, key = { it.conversationId }) { conversation ->
@@ -409,8 +426,10 @@ fun AiWorkflowHistoryScreen(
   onOpenConversation: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  if (onBack != null) {
-    BackHandler(onBack = onBack)
+  BackHandler(onBack = onBack)
+
+  LaunchedEffect(Unit) {
+    viewModel.loadAiWorkflowHistory()
   }
 
   var searchQuery by remember { mutableStateOf("") }
@@ -419,21 +438,21 @@ fun AiWorkflowHistoryScreen(
   var renameInput by remember { mutableStateOf("") }
   var deleteTarget by remember { mutableStateOf<AiWorkflowConversation?>(null) }
 
-  val activeConversations = viewModel.aiWorkflowActiveConversations
-  val archivedConversations = viewModel.aiWorkflowArchivedConversations
+  val activeConversations by viewModel.aiWorkflowActiveConversations.collectAsStateWithLifecycle()
+  val archivedConversations by viewModel.aiWorkflowArchivedConversations.collectAsStateWithLifecycle()
 
   val filteredActive = remember(activeConversations, searchQuery) {
     val q = searchQuery.trim().lowercase()
-    if (q.isEmpty()) activeConversations.value
-    else activeConversations.value.filter { c ->
+    if (q.isEmpty()) activeConversations
+    else activeConversations.filter { c ->
       c.title.lowercase().contains(q)
     }
   }
 
   val filteredArchived = remember(archivedConversations, searchQuery) {
     val q = searchQuery.trim().lowercase()
-    if (q.isEmpty()) archivedConversations.value
-    else archivedConversations.value.filter { c ->
+    if (q.isEmpty()) archivedConversations
+    else archivedConversations.filter { c ->
       c.title.lowercase().contains(q)
     }
   }
@@ -448,29 +467,28 @@ fun AiWorkflowHistoryScreen(
         title = {
           Column {
             Text("AI Workflow History", fontWeight = FontWeight.Bold)
+            val displayedList = if (showArchived) filteredArchived else filteredActive
             Text(
-              text = "${filteredActive.size} conversation${if (filteredActive.size != 1) "s" else ""}",
+              text = "${displayedList.size} conversation${if (displayedList.size != 1) "s" else ""}",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         },
         navigationIcon = {
-          IconButton(onClick = onBack) {
+          IconButton(onClick = onBack, modifier = Modifier.minimumInteractiveComponentSize()) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
           }
         },
         actions = {
-          IconButton(
-            onClick = { showArchived = !showArchived },
-            modifier = Modifier.testTag("ai_workflow_history_toggle_archived"),
-          ) {
-            Icon(
-              if (showArchived) Icons.Default.Unarchive else Icons.Default.Archive,
-              contentDescription = if (showArchived) "Show Active" else "Show Archived",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
+          if (showArchived) {
+            TextButton(onClick = { showArchived = false }, modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_workflow_history_show_active")) {
+              Text("Show Active")
+            }
+          } else {
+            TextButton(onClick = { showArchived = true }, modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_workflow_history_show_archived")) {
+              Text("Show Archived")
+            }
           }
         },
       )
@@ -481,6 +499,7 @@ fun AiWorkflowHistoryScreen(
         Modifier
           .fillMaxSize()
           .padding(innerPadding)
+          .padding(horizontal = 16.dp, vertical = 12.dp)
           .imePadding(),
     ) {
       // Search bar
@@ -489,6 +508,13 @@ fun AiWorkflowHistoryScreen(
         onValueChange = { searchQuery = it },
         label = { Text("Search workflow conversations") },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = {
+          if (searchQuery.isNotEmpty()) {
+            IconButton(onClick = { searchQuery = "" }) {
+              Icon(Icons.Default.Close, contentDescription = "Clear search")
+            }
+          }
+        },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("ai_workflow_history_search"),
       )
@@ -516,7 +542,8 @@ fun AiWorkflowHistoryScreen(
           modifier = Modifier.padding(bottom = 8.dp),
         )
         LazyColumn(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          contentPadding = PaddingValues(bottom = 24.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           items(conversations, key = { it.conversationId }) { conversation ->

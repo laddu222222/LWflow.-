@@ -157,6 +157,52 @@ class LwflowBackendClient {
       }
     }
 
+  suspend fun patchJson(
+    baseUrl: String,
+    apiPath: String,
+    body: JSONObject,
+    bearerToken: String? = null,
+    workspaceId: String? = null,
+  ): BackendApiResponse =
+    withContext(Dispatchers.IO) {
+      val cleanBase = baseUrl.trim().trimEnd('/')
+      if (!isValidBackendUrl(cleanBase)) {
+        return@withContext BackendApiResponse(false, 0, null, "Invalid backend base URL.")
+      }
+      val normalizedPath = if (apiPath.startsWith("/")) apiPath else "/$apiPath"
+      val secrets = listOfNotNull(bearerToken?.takeIf { it.isNotBlank() })
+      val reqBuilder =
+        Request.Builder()
+          .url("$cleanBase/api/v1$normalizedPath")
+          .patch(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+          .header("Accept", "application/json")
+      if (!bearerToken.isNullOrBlank()) reqBuilder.header("Authorization", "Bearer $bearerToken")
+      if (!workspaceId.isNullOrBlank()) reqBuilder.header("x-workspace-id", workspaceId)
+      try {
+        http.newCall(reqBuilder.build()).execute().use { res ->
+          val text = AndroidKeystoreVault.redactSecrets(res.body?.string().orEmpty(), secrets)
+          val parsed = runCatching { JSONObject(text) }.getOrNull()
+          val errMsg =
+            parsed?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+              ?: parsed?.optString("message")?.takeIf { it.isNotBlank() }
+              ?: "HTTP ${res.code}"
+          BackendApiResponse(
+            ok = res.isSuccessful,
+            statusCode = res.code,
+            payload = parsed,
+            errorMessage = if (res.isSuccessful) null else errMsg,
+          )
+        }
+      } catch (e: Exception) {
+        BackendApiResponse(
+          ok = false,
+          statusCode = 0,
+          payload = null,
+          errorMessage = AndroidKeystoreVault.redactSecrets(e.localizedMessage ?: "Network request failed", secrets),
+        )
+      }
+    }
+
   suspend fun getJson(
     baseUrl: String,
     apiPath: String,
@@ -434,4 +480,128 @@ class LwflowBackendClient {
         .put("steps", steps)
     return postJson(baseUrl, "/browser/tasks", body, bearerToken, workspaceId)
   }
+
+  suspend fun listAiChatSessions(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    q: String? = null,
+    isPinned: Boolean? = null,
+    isArchived: Boolean? = null,
+  ): BackendApiResponse {
+    val sb = StringBuilder("/ai/chat/sessions?")
+    if (!q.isNullOrBlank()) sb.append("q=${URLEncoder.encode(q, "UTF-8")}&")
+    if (isPinned != null) sb.append("isPinned=$isPinned&")
+    if (isArchived != null) sb.append("isArchived=$isArchived&")
+    return getJson(baseUrl, sb.toString(), bearerToken, workspaceId)
+  }
+
+  suspend fun createAiChatSession(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    title: String? = null,
+    initialMessage: String? = null,
+  ): BackendApiResponse {
+    val body = JSONObject()
+    if (!title.isNullOrBlank()) body.put("title", title)
+    if (!initialMessage.isNullOrBlank()) body.put("initialMessage", initialMessage)
+    return postJson(baseUrl, "/ai/chat/sessions", body, bearerToken, workspaceId)
+  }
+
+  suspend fun getAiChatSession(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    sessionId: String,
+  ): BackendApiResponse =
+    getJson(baseUrl, "/ai/chat/sessions/$sessionId", bearerToken, workspaceId)
+
+  suspend fun updateAiChatSession(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    sessionId: String,
+    title: String? = null,
+    isPinned: Boolean? = null,
+    isArchived: Boolean? = null,
+  ): BackendApiResponse {
+    val body = JSONObject()
+    if (title != null) body.put("title", title)
+    if (isPinned != null) body.put("isPinned", isPinned)
+    if (isArchived != null) body.put("isArchived", isArchived)
+    return patchJson(baseUrl, "/ai/chat/sessions/$sessionId", body, bearerToken, workspaceId)
+  }
+
+  suspend fun deleteAiChatSession(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    sessionId: String,
+  ): BackendApiResponse =
+    deleteJson(baseUrl, "/ai/chat/sessions/$sessionId", bearerToken, workspaceId)
+
+  suspend fun addAiChatMessage(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    sessionId: String,
+    role: String,
+    content: String,
+  ): BackendApiResponse {
+    val body = JSONObject().put("role", role).put("content", content)
+    return postJson(baseUrl, "/ai/chat/sessions/$sessionId/messages", body, bearerToken, workspaceId)
+  }
+
+  suspend fun listAiWorkflowHistory(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    q: String? = null,
+    isArchived: Boolean? = null,
+  ): BackendApiResponse {
+    val sb = StringBuilder("/ai/workflow/history?")
+    if (!q.isNullOrBlank()) sb.append("q=${URLEncoder.encode(q, "UTF-8")}&")
+    if (isArchived != null) sb.append("isArchived=$isArchived&")
+    return getJson(baseUrl, sb.toString(), bearerToken, workspaceId)
+  }
+
+  suspend fun saveAiWorkflowHistory(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    title: String,
+    prompt: String,
+    workflowSnapshotJson: JSONObject,
+    versionNumber: Int = 1,
+  ): BackendApiResponse {
+    val body = JSONObject()
+      .put("title", title)
+      .put("prompt", prompt)
+      .put("workflowSnapshotJson", workflowSnapshotJson)
+      .put("versionNumber", versionNumber)
+    return postJson(baseUrl, "/ai/workflow/history", body, bearerToken, workspaceId)
+  }
+
+  suspend fun updateAiWorkflowHistory(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    historyId: String,
+    title: String? = null,
+    isArchived: Boolean? = null,
+  ): BackendApiResponse {
+    val body = JSONObject()
+    if (title != null) body.put("title", title)
+    if (isArchived != null) body.put("isArchived", isArchived)
+    return patchJson(baseUrl, "/ai/workflow/history/$historyId", body, bearerToken, workspaceId)
+  }
+
+  suspend fun deleteAiWorkflowHistory(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    historyId: String,
+  ): BackendApiResponse =
+    deleteJson(baseUrl, "/ai/workflow/history/$historyId", bearerToken, workspaceId)
 }

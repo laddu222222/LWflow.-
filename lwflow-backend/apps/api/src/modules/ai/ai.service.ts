@@ -1,4 +1,4 @@
-import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Inject, Optional, NotFoundException, BadRequestException } from '@nestjs/common';
 import { defaultNodeRegistry } from '@lwflow/node-sdk';
 import {
   DEFAULT_AI_MODELS,
@@ -13,6 +13,7 @@ import type { AiProviderKey } from '@lwflow/shared-types';
 import { createId } from '@lwflow/utilities';
 import { telemetry } from '../../common/telemetry';
 import { DataStoreService } from '../../database/store.service';
+import { PrismaPersistenceService } from '../../database/prisma-persistence.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import { WorkflowsService } from '../workflows/workflows.service';
 
@@ -22,6 +23,7 @@ export class AiService {
     @Inject(DataStoreService) private readonly store: DataStoreService,
     @Inject(CredentialsService) private readonly credentials: CredentialsService,
     @Inject(WorkflowsService) private readonly workflows: WorkflowsService,
+    @Optional() @Inject(PrismaPersistenceService) private readonly prisma?: PrismaPersistenceService,
   ) {}
 
   listAvailableModels(workspaceId: string) {
@@ -909,6 +911,175 @@ export class AiService {
       latencyMs,
       createdAt: new Date(),
     });
+  }
+
+  // --- AI Chat History & Sessions ---
+  async listChatSessions(workspaceId: string, userId: string, query?: { q?: string; isPinned?: boolean; isArchived?: boolean }) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      return client.aiChatSession.findMany({
+        where: {
+          workspaceId,
+          userId,
+          ...(query?.isPinned !== undefined ? { isPinned: query.isPinned } : {}),
+          ...(query?.isArchived !== undefined ? { isArchived: query.isArchived } : { isArchived: false }),
+          ...(query?.q ? { title: { contains: query.q, mode: 'insensitive' } } : {}),
+        },
+        include: { messages: { orderBy: { createdAt: 'asc' } } },
+        orderBy: [{ isPinned: 'desc' }, { updatedAt: 'desc' }],
+      });
+    }
+    return [];
+  }
+
+  async createChatSession(workspaceId: string, userId: string, dto: { title?: string; initialMessage?: string }) {
+    const client = this.prisma?.getClient();
+    const title = dto.title?.trim() || dto.initialMessage?.slice(0, 60) || 'New Chat';
+    if (client) {
+      return client.aiChatSession.create({
+        data: {
+          workspaceId,
+          userId,
+          title,
+          messages: dto.initialMessage ? {
+            create: { role: 'user', content: dto.initialMessage }
+          } : undefined
+        },
+        include: { messages: { orderBy: { createdAt: 'asc' } } },
+      });
+    }
+    throw new BadRequestException('PostgreSQL database required for AI Chat history persistence.');
+  }
+
+  async getChatSession(workspaceId: string, userId: string, sessionId: string) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      const session = await client.aiChatSession.findFirst({
+        where: { id: sessionId, workspaceId, userId },
+        include: { messages: { orderBy: { createdAt: 'asc' } } },
+      });
+      if (!session) throw new NotFoundException('Chat session not found');
+      return session;
+    }
+    throw new NotFoundException('Chat session not found');
+  }
+
+  async updateChatSession(workspaceId: string, userId: string, sessionId: string, dto: { title?: string; isPinned?: boolean; isArchived?: boolean }) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      const existing = await client.aiChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
+      if (!existing) throw new NotFoundException('Chat session not found');
+      return client.aiChatSession.update({
+        where: { id: sessionId },
+        data: {
+          ...(dto.title !== undefined ? { title: dto.title.trim() || existing.title } : {}),
+          ...(dto.isPinned !== undefined ? { isPinned: dto.isPinned } : {}),
+          ...(dto.isArchived !== undefined ? { isArchived: dto.isArchived } : {}),
+        },
+        include: { messages: { orderBy: { createdAt: 'asc' } } },
+      });
+    }
+    throw new NotFoundException('Chat session not found');
+  }
+
+  async deleteChatSession(workspaceId: string, userId: string, sessionId: string) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      const existing = await client.aiChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
+      if (!existing) throw new NotFoundException('Chat session not found');
+      await client.aiChatMessage.deleteMany({ where: { sessionId } });
+      await client.aiChatSession.delete({ where: { id: sessionId } });
+      return { success: true };
+    }
+    return { success: true };
+  }
+
+  async addChatMessage(workspaceId: string, userId: string, sessionId: string, dto: { role: string; content: string; metadataJson?: any }) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      const existing = await client.aiChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
+      if (!existing) throw new NotFoundException('Chat session not found');
+      const msg = await client.aiChatMessage.create({
+        data: {
+          sessionId,
+          role: dto.role,
+          content: dto.content,
+          metadataJson: dto.metadataJson ?? {},
+        },
+      });
+      await client.aiChatSession.update({
+        where: { id: sessionId },
+        data: { updatedAt: new Date() },
+      });
+      return msg;
+    }
+    throw new BadRequestException('Database persistence not available');
+  }
+
+  // --- AI Workflow History ---
+  async listWorkflowHistory(workspaceId: string, userId: string, query?: { q?: string; isArchived?: boolean }) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      return client.aiWorkflowHistory.findMany({
+        where: {
+          workspaceId,
+          userId,
+          ...(query?.isArchived !== undefined ? { isArchived: query.isArchived } : { isArchived: false }),
+          ...(query?.q ? {
+            OR: [
+              { title: { contains: query.q, mode: 'insensitive' } },
+              { prompt: { contains: query.q, mode: 'insensitive' } },
+            ]
+          } : {}),
+        },
+        orderBy: { updatedAt: 'desc' },
+      });
+    }
+    return [];
+  }
+
+  async saveWorkflowHistory(workspaceId: string, userId: string, dto: { title: string; prompt: string; workflowSnapshotJson: any; versionNumber?: number }) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      return client.aiWorkflowHistory.create({
+        data: {
+          workspaceId,
+          userId,
+          title: dto.title,
+          prompt: dto.prompt,
+          workflowSnapshotJson: dto.workflowSnapshotJson ?? {},
+          versionNumber: dto.versionNumber ?? 1,
+        },
+      });
+    }
+    throw new BadRequestException('Database persistence required for workflow history');
+  }
+
+  async updateWorkflowHistory(workspaceId: string, userId: string, historyId: string, dto: { title?: string; isArchived?: boolean }) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      const existing = await client.aiWorkflowHistory.findFirst({ where: { id: historyId, workspaceId, userId } });
+      if (!existing) throw new NotFoundException('Workflow history entry not found');
+      return client.aiWorkflowHistory.update({
+        where: { id: historyId },
+        data: {
+          ...(dto.title !== undefined ? { title: dto.title.trim() || existing.title } : {}),
+          ...(dto.isArchived !== undefined ? { isArchived: dto.isArchived } : {}),
+        },
+      });
+    }
+    throw new NotFoundException('Workflow history entry not found');
+  }
+
+  async deleteWorkflowHistory(workspaceId: string, userId: string, historyId: string) {
+    const client = this.prisma?.getClient();
+    if (client) {
+      const existing = await client.aiWorkflowHistory.findFirst({ where: { id: historyId, workspaceId, userId } });
+      if (!existing) throw new NotFoundException('Workflow history entry not found');
+      await client.aiWorkflowHistory.delete({ where: { id: historyId } });
+      return { success: true };
+    }
+    return { success: true };
   }
 }
 

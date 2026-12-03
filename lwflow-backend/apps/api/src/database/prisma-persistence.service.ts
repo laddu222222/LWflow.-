@@ -33,6 +33,9 @@ export type PrismaClientLike = Pick<
   | 'socialPost'
   | 'browserTask'
   | 'workspaceApiKey'
+  | 'aiChatSession'
+  | 'aiChatMessage'
+  | 'aiWorkflowHistory'
 >;
 
 export interface StorageHealthStatus {

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Mic
@@ -336,13 +337,16 @@ fun AiChatScreen(
               }
             }
           }
-          IconButton(onClick = onClearChat, modifier = Modifier.testTag("ai_chat_clear_button")) {
-            Icon(Icons.Default.DeleteSweep, contentDescription = "Clear AI Chat")
-          }
           if (onOpenHistory != null) {
-            TextButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_chat_history_button")) {
-              Text("History")
+            IconButton(
+              onClick = onOpenHistory,
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_history_button"),
+            ) {
+              Icon(Icons.Default.History, contentDescription = "AI Chat History")
             }
+          }
+          IconButton(onClick = onClearChat, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_clear_button")) {
+            Icon(Icons.Default.DeleteSweep, contentDescription = "Clear AI Chat")
           }
         },
       )

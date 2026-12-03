@@ -83,10 +83,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 data class WorkspaceDashboardSnapshot(
@@ -284,6 +288,15 @@ class LwflowViewModel(
   private val _aiChatMessages = MutableStateFlow<List<AiConversationMessage>>(emptyList())
   val aiChatMessages: StateFlow<List<AiConversationMessage>> = _aiChatMessages.asStateFlow()
 
+  private val _aiChatSessionsState = MutableStateFlow<List<JSONObject>>(emptyList())
+  val aiChatSessionsState: StateFlow<List<JSONObject>> = _aiChatSessionsState.asStateFlow()
+
+  private val _aiWorkflowHistoryState = MutableStateFlow<List<JSONObject>>(emptyList())
+  val aiWorkflowHistoryState: StateFlow<List<JSONObject>> = _aiWorkflowHistoryState.asStateFlow()
+
+  private val _activeChatSessionId = MutableStateFlow<String?>(null)
+  val activeChatSessionId: StateFlow<String?> = _activeChatSessionId.asStateFlow()
+
   private val _isSendingAiChat = MutableStateFlow(false)
   val isSendingAiChat: StateFlow<Boolean> = _isSendingAiChat.asStateFlow()
 
@@ -433,27 +446,78 @@ class LwflowViewModel(
   private val _aiWorkflowSelectedConversationId = MutableStateFlow<String?>(null)
   val aiWorkflowSelectedConversationId: StateFlow<String?> = _aiWorkflowSelectedConversationId.asStateFlow()
 
+  private var aiChatActiveJob: Job? = null
+  private var aiChatArchivedJob: Job? = null
+  private var aiWorkflowActiveJob: Job? = null
+  private var aiWorkflowArchivedJob: Job? = null
+
+  private fun defaultWorkflowWelcomeMessages(): List<AiConversationMessage> =
+    listOf(
+      AiConversationMessage(
+        isUser = false,
+        text = "Welcome to LWflow AI Workflow Creator. Describe any task, trigger, or app integration in everyday language, and I will generate a complete, validated visual automation for your workspace.",
+      )
+    )
+
+  private fun activeHistoryWorkspaceId(): String =
+    (dashboardState.value as? UiState.Success)?.data?.activeWorkspace?.workspaceId?.takeIf { it.isNotBlank() }
+      ?: _selectedOfflineWorkspaceId.value.ifBlank { "ws_default" }
+
+  private suspend fun backendCredentialsOrNull(): Triple<String, String, String>? {
+    val url = backendBaseUrl.value.trim().ifBlank { preferences.backendBaseUrl.first().trim() }
+    val token = vault.readSecret("lwflow_backend_access_token")?.trim().orEmpty()
+    val wsId = backendWorkspaceId.value.ifBlank { activeHistoryWorkspaceId() }
+    return if (url.isNotBlank() && token.isNotBlank()) Triple(url, token, wsId) else null
+  }
+
+  private fun parseIsoEpochMs(raw: String?): Long {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return System.currentTimeMillis()
+    val patterns = listOf(
+      "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+      "yyyy-MM-dd'T'HH:mm:ss'Z'",
+    )
+    for (pattern in patterns) {
+      try {
+        val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+          timeZone = TimeZone.getTimeZone("UTC")
+        }
+        sdf.parse(clean)?.time?.let { return it }
+      } catch (_: Exception) {
+      }
+    }
+    return System.currentTimeMillis()
+  }
+
   // ============================================================================
   // AI Chat History Methods
   // ============================================================================
 
   fun loadAiChatHistory() {
-    viewModelScope.launch {
-      val workspaceId = _selectedOfflineWorkspaceId.value
-      repository.observeActiveChatConversations(currentUserId, workspaceId).collect { conversations ->
-        _aiChatActiveConversations.value = conversations
+    val workspaceId = activeHistoryWorkspaceId()
+    aiChatActiveJob?.cancel()
+    aiChatActiveJob =
+      viewModelScope.launch {
+        repository.observeActiveChatConversations(currentUserId, workspaceId).collect { conversations ->
+          _aiChatActiveConversations.value = conversations
+        }
       }
-      repository.observeArchivedChatConversations(currentUserId, workspaceId).collect { conversations ->
-        _aiChatArchivedConversations.value = conversations
+    aiChatArchivedJob?.cancel()
+    aiChatArchivedJob =
+      viewModelScope.launch {
+        repository.observeArchivedChatConversations(currentUserId, workspaceId).collect { conversations ->
+          _aiChatArchivedConversations.value = conversations
+        }
       }
-    }
+    loadAiChatSessions()
   }
 
   fun saveAiChatConversation(title: String, conversationId: String? = null) {
+    val wsId = activeHistoryWorkspaceId()
     viewModelScope.launch {
       repository.saveChatConversation(
         userId = currentUserId,
-        workspaceId = _selectedOfflineWorkspaceId.value,
+        workspaceId = wsId,
         conversationId = conversationId,
         title = title,
       )
@@ -468,7 +532,16 @@ class LwflowViewModel(
     proposalJson: String? = null,
     isError: Boolean = false,
   ) {
+    val wsId = activeHistoryWorkspaceId()
     viewModelScope.launch {
+      if (repository.getChatConversation(conversationId) == null) {
+        repository.saveChatConversation(
+          userId = currentUserId,
+          workspaceId = wsId,
+          conversationId = conversationId,
+          title = text.replace('\n', ' ').trim().take(60).ifBlank { "New Chat" },
+        )
+      }
       repository.saveChatMessage(
         conversationId = conversationId,
         isUser = isUser,
@@ -482,30 +555,92 @@ class LwflowViewModel(
 
   fun selectAiChatConversation(conversationId: String) {
     _aiChatSelectedConversationId.value = conversationId
+    viewModelScope.launch {
+      val localMessages = repository.getChatMessages(conversationId)
+      if (localMessages.isNotEmpty()) {
+        _aiChatMessages.value =
+          localMessages.map { m ->
+            AiConversationMessage(
+              id = m.messageId,
+              isUser = m.isUser,
+              text = m.text,
+              attachments = m.attachments,
+              proposal = GeneratedWorkflowProposal.fromJsonStringOrNull(m.proposalJson),
+              isError = m.isError,
+              timestamp = m.timestamp,
+            )
+          }
+      } else {
+        _aiChatMessages.value = emptyList()
+        selectAiChatSession(conversationId)
+      }
+    }
   }
 
   fun archiveAiChatConversation(conversationId: String) {
-    viewModelScope.launch { repository.archiveChatConversation(conversationId) }
+    viewModelScope.launch {
+      repository.archiveChatConversation(conversationId)
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.updateAiChatSession(creds.first, creds.second, creds.third, conversationId, isArchived = true)
+      }
+    }
   }
 
   fun unarchiveAiChatConversation(conversationId: String) {
-    viewModelScope.launch { repository.unarchiveChatConversation(conversationId) }
+    viewModelScope.launch {
+      repository.unarchiveChatConversation(conversationId)
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.updateAiChatSession(creds.first, creds.second, creds.third, conversationId, isArchived = false)
+      }
+    }
   }
 
   fun pinAiChatConversation(conversationId: String) {
-    viewModelScope.launch { repository.pinChatConversation(conversationId) }
+    viewModelScope.launch {
+      repository.pinChatConversation(conversationId)
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.updateAiChatSession(creds.first, creds.second, creds.third, conversationId, isPinned = true)
+      }
+    }
   }
 
   fun unpinAiChatConversation(conversationId: String) {
-    viewModelScope.launch { repository.unpinChatConversation(conversationId) }
+    viewModelScope.launch {
+      repository.unpinChatConversation(conversationId)
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.updateAiChatSession(creds.first, creds.second, creds.third, conversationId, isPinned = false)
+      }
+    }
   }
 
   fun renameAiChatConversation(conversationId: String, title: String) {
-    viewModelScope.launch { repository.renameChatConversation(conversationId, title) }
+    val clean = title.trim()
+    if (clean.isEmpty()) return
+    viewModelScope.launch {
+      repository.renameChatConversation(conversationId, clean)
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.updateAiChatSession(creds.first, creds.second, creds.third, conversationId, title = clean)
+      }
+    }
   }
 
   fun deleteAiChatConversation(conversationId: String) {
-    viewModelScope.launch { repository.deleteChatConversation(conversationId) }
+    viewModelScope.launch {
+      repository.deleteChatConversation(conversationId)
+      if (_aiChatSelectedConversationId.value == conversationId) {
+        _aiChatSelectedConversationId.value = null
+        _aiChatMessages.value = emptyList()
+      }
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.deleteAiChatSession(creds.first, creds.second, creds.third, conversationId)
+      }
+    }
   }
 
   // ============================================================================
@@ -513,22 +648,30 @@ class LwflowViewModel(
   // ============================================================================
 
   fun loadAiWorkflowHistory() {
-    viewModelScope.launch {
-      val workspaceId = _selectedOfflineWorkspaceId.value
-      repository.observeActiveWorkflowConversations(currentUserId, workspaceId).collect { conversations ->
-        _aiWorkflowActiveConversations.value = conversations
+    val workspaceId = activeHistoryWorkspaceId()
+    aiWorkflowActiveJob?.cancel()
+    aiWorkflowActiveJob =
+      viewModelScope.launch {
+        repository.observeActiveWorkflowConversations(currentUserId, workspaceId).collect { conversations ->
+          _aiWorkflowActiveConversations.value = conversations
+        }
       }
-      repository.observeArchivedWorkflowConversations(currentUserId, workspaceId).collect { conversations ->
-        _aiWorkflowArchivedConversations.value = conversations
+    aiWorkflowArchivedJob?.cancel()
+    aiWorkflowArchivedJob =
+      viewModelScope.launch {
+        repository.observeArchivedWorkflowConversations(currentUserId, workspaceId).collect { conversations ->
+          _aiWorkflowArchivedConversations.value = conversations
+        }
       }
-    }
+    loadAiWorkflowHistories()
   }
 
   fun saveAiWorkflowConversation(title: String, conversationId: String? = null) {
+    val wsId = activeHistoryWorkspaceId()
     viewModelScope.launch {
       repository.saveWorkflowConversation(
         userId = currentUserId,
-        workspaceId = _selectedOfflineWorkspaceId.value,
+        workspaceId = wsId,
         conversationId = conversationId,
         title = title,
       )
@@ -542,7 +685,16 @@ class LwflowViewModel(
     proposalJson: String? = null,
     modelUsed: String? = null,
   ) {
+    val wsId = activeHistoryWorkspaceId()
     viewModelScope.launch {
+      if (repository.getWorkflowConversation(conversationId) == null) {
+        repository.saveWorkflowConversation(
+          userId = currentUserId,
+          workspaceId = wsId,
+          conversationId = conversationId,
+          title = text.replace('\n', ' ').trim().take(60).ifBlank { "New Workflow" },
+        )
+      }
       repository.saveWorkflowMessage(
         conversationId = conversationId,
         isUser = isUser,
@@ -555,14 +707,48 @@ class LwflowViewModel(
 
   fun selectAiWorkflowConversation(conversationId: String) {
     _aiWorkflowSelectedConversationId.value = conversationId
+    viewModelScope.launch {
+      val messages = repository.getWorkflowMessages(conversationId)
+      _aiConversation.value =
+        if (messages.isEmpty()) {
+          defaultWorkflowWelcomeMessages()
+        } else {
+          messages.map { m ->
+            AiConversationMessage(
+              id = m.messageId,
+              isUser = m.isUser,
+              text = m.text,
+              proposal = GeneratedWorkflowProposal.fromJsonStringOrNull(m.proposalJson),
+              timestamp = m.timestamp,
+            )
+          }
+        }
+    }
+  }
+
+  fun clearAiWorkflowConversation() {
+    _aiWorkflowSelectedConversationId.value = null
+    _aiConversation.value = defaultWorkflowWelcomeMessages()
   }
 
   fun archiveAiWorkflowConversation(conversationId: String) {
-    viewModelScope.launch { repository.archiveWorkflowConversation(conversationId) }
+    viewModelScope.launch {
+      repository.archiveWorkflowConversation(conversationId)
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.updateAiWorkflowHistory(creds.first, creds.second, creds.third, conversationId, isArchived = true)
+      }
+    }
   }
 
   fun unarchiveAiWorkflowConversation(conversationId: String) {
-    viewModelScope.launch { repository.unarchiveWorkflowConversation(conversationId) }
+    viewModelScope.launch {
+      repository.unarchiveWorkflowConversation(conversationId)
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.updateAiWorkflowHistory(creds.first, creds.second, creds.third, conversationId, isArchived = false)
+      }
+    }
   }
 
   fun pinAiWorkflowConversation(conversationId: String) {
@@ -574,11 +760,29 @@ class LwflowViewModel(
   }
 
   fun renameAiWorkflowConversation(conversationId: String, title: String) {
-    viewModelScope.launch { repository.renameWorkflowConversation(conversationId, title) }
+    val clean = title.trim()
+    if (clean.isEmpty()) return
+    viewModelScope.launch {
+      repository.renameWorkflowConversation(conversationId, clean)
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.updateAiWorkflowHistory(creds.first, creds.second, creds.third, conversationId, title = clean)
+      }
+    }
   }
 
   fun deleteAiWorkflowConversation(conversationId: String) {
-    viewModelScope.launch { repository.deleteWorkflowConversation(conversationId) }
+    viewModelScope.launch {
+      repository.deleteWorkflowConversation(conversationId)
+      if (_aiWorkflowSelectedConversationId.value == conversationId) {
+        _aiWorkflowSelectedConversationId.value = null
+        _aiConversation.value = defaultWorkflowWelcomeMessages()
+      }
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        backendClient.deleteAiWorkflowHistory(creds.first, creds.second, creds.third, conversationId)
+      }
+    }
   }
 
   fun saveAiWorkflowVersion(
@@ -589,15 +793,41 @@ class LwflowViewModel(
     promptUsed: String,
     modelUsed: String,
   ) {
+    val wsId = activeHistoryWorkspaceId()
     viewModelScope.launch {
+      if (repository.getWorkflowConversation(conversationId) == null) {
+        repository.saveWorkflowConversation(
+          userId = currentUserId,
+          workspaceId = wsId,
+          conversationId = conversationId,
+          title = workflowName.ifBlank { promptUsed.take(60) }.ifBlank { "New Workflow" },
+        )
+      }
+      val nextVersion =
+        repository.getWorkflowVersions(conversationId).maxOfOrNull { it.version }?.plus(1)
+          ?: version.coerceAtLeast(1)
       repository.saveWorkflowVersion(
         conversationId = conversationId,
-        version = version,
+        version = nextVersion,
         workflowName = workflowName,
         workflowJson = workflowJson,
         promptUsed = promptUsed,
         modelUsed = modelUsed,
       )
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        runCatching {
+          backendClient.saveAiWorkflowHistory(
+            baseUrl = creds.first,
+            bearerToken = creds.second,
+            workspaceId = creds.third,
+            title = workflowName.ifBlank { "AI Workflow" },
+            prompt = promptUsed,
+            workflowSnapshotJson = JSONObject(workflowJson),
+            versionNumber = nextVersion,
+          )
+        }
+      }
     }
   }
 
@@ -787,6 +1017,8 @@ class LwflowViewModel(
         repository.ensureOperatorAndDefaultWorkspace(currentUser)
       }
     }
+    loadAiChatHistory()
+    loadAiWorkflowHistory()
   }
 
   fun dismissSnackbar() {
@@ -1922,24 +2154,33 @@ class LwflowViewModel(
     _aiConversation.update { it + userMsg }
     _isGeneratingWorkflow.value = true
 
-    // Ensure a workflow conversation exists for persistence
-    val conversationId = _aiWorkflowSelectedConversationId.value
+    val existingConversationId = _aiWorkflowSelectedConversationId.value
+    val isNewWorkflowThread = existingConversationId == null
+    val conversationId =
+      existingConversationId
         ?: run {
           val newId = "wf_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-          saveAiWorkflowConversation(title = "New Workflow", conversationId = newId)
           _aiWorkflowSelectedConversationId.value = newId
           newId
         }
-
-    // Persist user message to workflow history
-    saveAiWorkflowMessage(
-      conversationId = conversationId,
-      isUser = true,
-      text = clean,
-      modelUsed = model,
-    )
+    val initialTitle = clean.replace('\n', ' ').trim().take(60).ifBlank { "New Workflow" }
 
     viewModelScope.launch {
+      val wsId = activeHistoryWorkspaceId()
+      if (isNewWorkflowThread || repository.getWorkflowConversation(conversationId) == null) {
+        repository.saveWorkflowConversation(
+          userId = currentUserId,
+          workspaceId = wsId,
+          conversationId = conversationId,
+          title = initialTitle,
+        )
+      }
+      repository.saveWorkflowMessage(
+        conversationId = conversationId,
+        isUser = true,
+        text = clean,
+        modelUsed = model,
+      )
       val started = System.currentTimeMillis()
       try {
         val snapshot = (dashboardState.value as? UiState.Success)?.data
@@ -2545,21 +2786,45 @@ class LwflowViewModel(
     val displayLabels = attachments.map { "${it.filename} (${it.mimeType})" }
     val historySnapshot =
       _aiChatMessages.value.filter { !it.isError && !it.isStreaming && (it.text.isNotBlank() || it.attachmentPayloads.isNotEmpty()) }
-    // Ensure a conversation exists for persistence
-    val conversationId = _aiChatSelectedConversationId.value
+    val existingConvId = _aiChatSelectedConversationId.value
+    val isNewChat = existingConvId == null
+    val conversationId =
+      existingConvId
         ?: run {
           val newId = "chat_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-          saveAiChatConversation(title = "New Chat", conversationId = newId)
           _aiChatSelectedConversationId.value = newId
           newId
         }
-    // Persist user message to history
-    saveAiChatMessage(
-      conversationId = conversationId,
-      isUser = true,
-      text = displayText,
-      attachments = displayLabels,
-    )
+    val derivedTitle = displayText.replace('\n', ' ').trim().take(60).ifBlank { "New Chat" }
+    val wsId = activeHistoryWorkspaceId()
+    viewModelScope.launch {
+      if (isNewChat || repository.getChatConversation(conversationId) == null) {
+        repository.saveChatConversation(
+          userId = currentUserId,
+          workspaceId = wsId,
+          conversationId = conversationId,
+          title = derivedTitle,
+        )
+      }
+      repository.saveChatMessage(
+        conversationId = conversationId,
+        isUser = true,
+        text = displayText,
+        attachments = displayLabels,
+      )
+      val creds = backendCredentialsOrNull()
+      if (creds != null) {
+        if (_activeChatSessionId.value == null) {
+          val res = backendClient.createAiChatSession(creds.first, creds.second, creds.third, derivedTitle, displayText)
+          if (res.ok && res.payload != null) {
+            val sessionObj = res.payload.optJSONObject("data") ?: res.payload.optJSONObject("session") ?: res.payload
+            sessionObj.optString("id").takeIf { it.isNotBlank() }?.let { _activeChatSessionId.value = it }
+          }
+        } else {
+          backendClient.addAiChatMessage(creds.first, creds.second, creds.third, _activeChatSessionId.value!!, "user", displayText)
+        }
+      }
+    }
     _aiChatMessages.update {
       it + AiConversationMessage(
         isUser = true,
@@ -2587,16 +2852,16 @@ class LwflowViewModel(
     val withoutError = _aiChatMessages.value.filterNot { it.id == errorMessage.id }
     val historyBeforeRetry =
       if (withoutError.lastOrNull()?.let { it.isUser && it.text == promptToRetry } == true) {
+        _aiChatMessages.value = withoutError
         withoutError.dropLast(1)
       } else {
-        _aiChatMessages.update {
-          it + AiConversationMessage(
+        _aiChatMessages.value =
+          withoutError + AiConversationMessage(
             isUser = true,
             text = promptToRetry,
             attachments = attachToRetry.map { a -> "${a.filename} (${a.mimeType})" },
             attachmentPayloads = attachToRetry,
           )
-        }
         withoutError
       }
     executeAiChatTurn(
@@ -2652,6 +2917,12 @@ class LwflowViewModel(
                   text = reply,
                 )
               }
+              _activeChatSessionId.value?.let { sid ->
+                val creds = backendCredentialsOrNull()
+                if (creds != null) {
+                  backendClient.addAiChatMessage(creds.first, creds.second, creds.third, sid, "assistant", reply)
+                }
+              }
               recordAiUsage(activeModel.ifBlank { "default" }, "AI Chat", true, elapsed)
             },
             onFailure = { err ->
@@ -2687,6 +2958,8 @@ class LwflowViewModel(
     activeAiChatJob?.cancel()
     activeAiChatJob = null
     _isSendingAiChat.value = false
+    _aiChatSelectedConversationId.value = null
+    _activeChatSessionId.value = null
     _aiChatMessages.value = emptyList()
   }
 
@@ -3770,6 +4043,244 @@ class LwflowViewModel(
 
   fun clearAiMediaError() {
     _aiMediaState.update { it.copy(errorMessage = null) }
+  }
+
+  // --- AI Chat Sessions & History (PostgreSQL Backend Sync) ---
+  fun loadAiChatSessions(q: String? = null, isPinned: Boolean? = null, isArchived: Boolean? = null) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.listAiChatSessions(creds.first, creds.second, creds.third, q, isPinned, isArchived)
+      if (res.ok && res.payload != null) {
+        val arr = res.payload.optJSONArray("data") ?: res.payload.optJSONArray("sessions") ?: JSONArray()
+        val list = mutableListOf<JSONObject>()
+        val wsId = activeHistoryWorkspaceId()
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          list.add(obj)
+          val remoteId = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+          val title = obj.optString("title").ifBlank { "New Chat" }
+          val pinned = obj.optBoolean("isPinned", false)
+          val archived = obj.optBoolean("isArchived", false)
+          val createdAt = parseIsoEpochMs(obj.optString("createdAt"))
+          val updatedAt = parseIsoEpochMs(obj.optString("updatedAt"))
+          repository.saveChatConversation(
+            userId = currentUserId,
+            workspaceId = wsId,
+            conversationId = remoteId,
+            title = title,
+            isArchived = archived,
+            isPinned = pinned,
+            createdAtEpochMs = createdAt,
+            updatedAtEpochMs = updatedAt,
+          )
+          val msgArr = obj.optJSONArray("messages")
+          if (msgArr != null) {
+            for (mIdx in 0 until msgArr.length()) {
+              val m = msgArr.optJSONObject(mIdx) ?: continue
+              val msgId = m.optString("id").takeIf { it.isNotBlank() } ?: continue
+              repository.saveChatMessage(
+                conversationId = remoteId,
+                isUser = m.optString("role") == "user",
+                text = m.optString("content"),
+                messageId = msgId,
+                timestampEpochMs = parseIsoEpochMs(m.optString("createdAt")),
+              )
+            }
+          }
+        }
+        _aiChatSessionsState.value = list
+      }
+    }
+  }
+
+  fun createAiChatSession(initialMessage: String? = null) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.createAiChatSession(creds.first, creds.second, creds.third, null, initialMessage)
+      if (res.ok && res.payload != null) {
+        val sessionObj = res.payload.optJSONObject("data") ?: res.payload.optJSONObject("session") ?: res.payload
+        val id = sessionObj.optString("id")
+        if (id.isNotBlank()) {
+          _activeChatSessionId.value = id
+          _aiChatSelectedConversationId.value = id
+          _aiChatMessages.value = emptyList()
+          if (!initialMessage.isNullOrBlank()) {
+            _aiChatMessages.value = listOf(AiConversationMessage(isUser = true, text = initialMessage))
+          }
+          loadAiChatSessions()
+        }
+      }
+    }
+  }
+
+  fun selectAiChatSession(sessionId: String) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.getAiChatSession(creds.first, creds.second, creds.third, sessionId)
+      if (res.ok && res.payload != null) {
+        val sessionObj = res.payload.optJSONObject("data") ?: res.payload.optJSONObject("session") ?: res.payload
+        _activeChatSessionId.value = sessionId
+        _aiChatSelectedConversationId.value = sessionId
+        val msgArr = sessionObj.optJSONArray("messages") ?: JSONArray()
+        val msgs = mutableListOf<AiConversationMessage>()
+        val wsId = activeHistoryWorkspaceId()
+        repository.saveChatConversation(
+          userId = currentUserId,
+          workspaceId = wsId,
+          conversationId = sessionId,
+          title = sessionObj.optString("title").ifBlank { "Chat Session" },
+          isArchived = sessionObj.optBoolean("isArchived", false),
+          isPinned = sessionObj.optBoolean("isPinned", false),
+        )
+        for (i in 0 until msgArr.length()) {
+          val m = msgArr.optJSONObject(i) ?: continue
+          val role = m.optString("role")
+          val content = m.optString("content")
+          val msgId = m.optString("id").ifBlank { UUID.randomUUID().toString() }
+          msgs.add(AiConversationMessage(id = msgId, isUser = role == "user", text = content))
+          repository.saveChatMessage(
+            conversationId = sessionId,
+            isUser = role == "user",
+            text = content,
+            messageId = msgId,
+            timestampEpochMs = parseIsoEpochMs(m.optString("createdAt")),
+          )
+        }
+        _aiChatMessages.value = msgs
+      }
+    }
+  }
+
+  fun renameAiChatSession(sessionId: String, newTitle: String) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.updateAiChatSession(creds.first, creds.second, creds.third, sessionId, title = newTitle)
+      if (res.ok) loadAiChatSessions()
+    }
+  }
+
+  fun togglePinAiChatSession(sessionId: String, isPinned: Boolean) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.updateAiChatSession(creds.first, creds.second, creds.third, sessionId, isPinned = isPinned)
+      if (res.ok) loadAiChatSessions()
+    }
+  }
+
+  fun toggleArchiveAiChatSession(sessionId: String, isArchived: Boolean) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.updateAiChatSession(creds.first, creds.second, creds.third, sessionId, isArchived = isArchived)
+      if (res.ok) {
+        if (_activeChatSessionId.value == sessionId && isArchived) {
+          _activeChatSessionId.value = null
+          _aiChatMessages.value = emptyList()
+        }
+        loadAiChatSessions()
+      }
+    }
+  }
+
+  fun deleteAiChatSession(sessionId: String) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.deleteAiChatSession(creds.first, creds.second, creds.third, sessionId)
+      if (res.ok) {
+        if (_activeChatSessionId.value == sessionId) {
+          _activeChatSessionId.value = null
+          _aiChatMessages.value = emptyList()
+        }
+        loadAiChatSessions()
+      }
+    }
+  }
+
+  // --- AI Workflow History Backend Sync Methods ---
+  fun loadAiWorkflowHistories(q: String? = null, isArchived: Boolean? = null) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.listAiWorkflowHistory(creds.first, creds.second, creds.third, q, isArchived)
+      if (res.ok && res.payload != null) {
+        val arr = res.payload.optJSONArray("data") ?: res.payload.optJSONArray("history") ?: JSONArray()
+        val list = mutableListOf<JSONObject>()
+        val wsId = activeHistoryWorkspaceId()
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          list.add(obj)
+          val remoteId = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+          val title = obj.optString("title").ifBlank { "AI Workflow" }
+          val archived = obj.optBoolean("isArchived", false)
+          val createdAt = parseIsoEpochMs(obj.optString("createdAt"))
+          val updatedAt = parseIsoEpochMs(obj.optString("updatedAt"))
+          if (repository.getWorkflowConversation(remoteId) == null) {
+            repository.saveWorkflowConversation(
+              userId = currentUserId,
+              workspaceId = wsId,
+              conversationId = remoteId,
+              title = title,
+              isArchived = archived,
+              createdAtEpochMs = createdAt,
+              updatedAtEpochMs = updatedAt,
+            )
+            val prompt = obj.optString("prompt")
+            if (prompt.isNotBlank()) {
+              repository.saveWorkflowMessage(
+                conversationId = remoteId,
+                isUser = true,
+                text = prompt,
+                messageId = "wf_msg_${remoteId}_prompt",
+                timestampEpochMs = createdAt,
+              )
+            }
+            val snap = obj.optJSONObject("workflowSnapshotJson")
+            if (snap != null) {
+              repository.saveWorkflowVersion(
+                conversationId = remoteId,
+                version = obj.optInt("versionNumber", 1),
+                workflowName = title,
+                workflowJson = snap.toString(),
+                promptUsed = prompt,
+                modelUsed = snap.optString("modelUsed").ifBlank { "backend" },
+                versionId = "wf_ver_${remoteId}",
+              )
+            }
+          }
+        }
+        _aiWorkflowHistoryState.value = list
+      }
+    }
+  }
+
+  fun saveAiWorkflowHistoryEntry(title: String, prompt: String, workflowSnapshotJson: JSONObject) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.saveAiWorkflowHistory(creds.first, creds.second, creds.third, title, prompt, workflowSnapshotJson)
+      if (res.ok) loadAiWorkflowHistories()
+    }
+  }
+
+  fun renameAiWorkflowHistory(historyId: String, newTitle: String) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.updateAiWorkflowHistory(creds.first, creds.second, creds.third, historyId, title = newTitle)
+      if (res.ok) loadAiWorkflowHistories()
+    }
+  }
+
+  fun toggleArchiveAiWorkflowHistory(historyId: String, isArchived: Boolean) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.updateAiWorkflowHistory(creds.first, creds.second, creds.third, historyId, isArchived = isArchived)
+      if (res.ok) loadAiWorkflowHistories()
+    }
+  }
+
+  fun deleteAiWorkflowHistory(historyId: String) {
+    viewModelScope.launch {
+      val creds = backendCredentialsOrNull() ?: return@launch
+      val res = backendClient.deleteAiWorkflowHistory(creds.first, creds.second, creds.third, historyId)
+      if (res.ok) loadAiWorkflowHistories()
+    }
   }
 }
 

@@ -189,6 +189,7 @@ fun AiWorkflowCreatorScreen(
   onOpenWorkflowInEditor: (WorkflowDocument) -> Unit,
   onOpenAppIntegrationHub: () -> Unit,
   onOpenHistory: (() -> Unit)? = null,
+  onNewConversation: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   if (onBack != null) {
@@ -346,9 +347,20 @@ fun AiWorkflowCreatorScreen(
               Text("Agents")
             }
           }
+          if (onNewConversation != null) {
+            IconButton(
+              onClick = onNewConversation,
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_workflow_new_button"),
+            ) {
+              Icon(Icons.Default.Add, contentDescription = "New AI Workflow Thread")
+            }
+          }
           if (onOpenHistory != null) {
-            TextButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_workflow_history_button")) {
-              Text("History")
+            IconButton(
+              onClick = onOpenHistory,
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_workflow_history_button"),
+            ) {
+              Icon(Icons.Default.History, contentDescription = "AI Workflow History")
             }
           }
         },

@@ -285,6 +285,112 @@ data class WorkflowDocument(
   fun parsedStatus(): WorkflowStatus = WorkflowStatus.fromWire(status)
   fun parsedNodes(): List<WorkflowNode> = nodes.map { WorkflowNode.fromFirestoreMap(it) }
   fun parsedConnections(): List<WorkflowConnection> = connections.map { WorkflowConnection.fromFirestoreMap(it) }
+
+  fun toJson(): org.json.JSONObject =
+    org.json.JSONObject().apply {
+      put("workflowId", workflowId)
+      put("workspaceId", workspaceId)
+      put("name", name)
+      put("description", description.orEmpty())
+      put("status", status)
+      put("version", version)
+      put("triggerType", triggerType)
+      put("nodeCount", nodeCount)
+      put(
+        "nodes",
+        org.json.JSONArray().apply {
+          parsedNodes().forEach { n ->
+            put(
+              org.json.JSONObject()
+                .put("id", n.id)
+                .put("type", n.type.wireValue)
+                .put("label", n.label)
+                .put("integrationId", n.integrationId)
+                .put("configSummary", n.configSummary)
+                .put("endpointOrExpression", n.endpointOrExpression)
+                .put("payloadTemplate", n.payloadTemplate)
+                .put("posX", n.posX.toDouble())
+                .put("posY", n.posY.toDouble())
+                .put("timeoutMs", n.timeoutMs)
+                .put("retryCount", n.retryCount)
+                .put("continueOnError", n.continueOnError)
+            )
+          }
+        },
+      )
+      put(
+        "connections",
+        org.json.JSONArray().apply {
+          parsedConnections().forEach { e ->
+            put(
+              org.json.JSONObject()
+                .put("id", e.id)
+                .put("sourceId", e.sourceId)
+                .put("targetId", e.targetId)
+                .put("branchLabel", e.branchLabel)
+            )
+          }
+        },
+      )
+      lastExecutionStatus?.let { put("lastExecutionStatus", it) }
+      createdAt?.let { put("createdAtEpochMs", it.toDate().time) }
+      updatedAt?.let { put("updatedAtEpochMs", it.toDate().time) }
+    }
+
+  companion object {
+    fun fromJson(obj: org.json.JSONObject): WorkflowDocument {
+      val nodesArr = obj.optJSONArray("nodes") ?: org.json.JSONArray()
+      val parsedNodes = buildList {
+        for (i in 0 until nodesArr.length()) {
+          val n = nodesArr.optJSONObject(i) ?: continue
+          add(
+            WorkflowNode(
+              id = n.optString("id").ifBlank { "node_${i + 1}" },
+              type = WorkflowNodeType.fromWire(n.optString("type")),
+              label = n.optString("label").ifBlank { "Step ${i + 1}" },
+              integrationId = n.optString("integrationId"),
+              configSummary = n.optString("configSummary"),
+              endpointOrExpression = n.optString("endpointOrExpression"),
+              payloadTemplate = n.optString("payloadTemplate").ifBlank { "{}" },
+              posX = n.optDouble("posX", 80.0).toFloat(),
+              posY = n.optDouble("posY", 80.0 + i * 140.0).toFloat(),
+              timeoutMs = n.optInt("timeoutMs", 30000),
+              retryCount = n.optInt("retryCount", 0),
+              continueOnError = n.optBoolean("continueOnError", false),
+            ).toFirestoreMap()
+          )
+        }
+      }
+      val edgesArr = obj.optJSONArray("connections") ?: org.json.JSONArray()
+      val parsedEdges = buildList {
+        for (i in 0 until edgesArr.length()) {
+          val e = edgesArr.optJSONObject(i) ?: continue
+          add(
+            WorkflowConnection(
+              id = e.optString("id").ifBlank { "edge_${i + 1}" },
+              sourceId = e.optString("sourceId"),
+              targetId = e.optString("targetId"),
+              branchLabel = e.optString("branchLabel").ifBlank { "main" },
+            ).toFirestoreMap()
+          )
+        }
+      }
+      return WorkflowDocument(
+        id = obj.optString("workflowId"),
+        workflowId = obj.optString("workflowId"),
+        workspaceId = obj.optString("workspaceId").ifBlank { "ws_default" },
+        name = obj.optString("name"),
+        description = obj.optString("description").takeIf { it.isNotBlank() },
+        status = obj.optString("status").ifBlank { WorkflowStatus.DRAFT.wireValue },
+        version = obj.optInt("version", 1),
+        triggerType = obj.optString("triggerType").ifBlank { WorkflowNodeType.TRIGGER_MANUAL.wireValue },
+        nodeCount = obj.optInt("nodeCount", parsedNodes.size),
+        nodes = parsedNodes,
+        connections = parsedEdges,
+        lastExecutionStatus = obj.optString("lastExecutionStatus").takeIf { it.isNotBlank() && it != "null" },
+      )
+    }
+  }
 }
 
 data class WorkflowValidationIssue(
