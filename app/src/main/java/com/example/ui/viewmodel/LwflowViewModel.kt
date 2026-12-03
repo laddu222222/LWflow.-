@@ -15,6 +15,7 @@ import com.example.data.remote.BackendHealthSnapshot
 import com.example.data.remote.ChromeDiscoverFeedService
 import com.example.data.remote.LwflowBackendClient
 import com.example.data.remote.McpDiscoveryResult
+import com.example.data.remote.McpToolCallResult
 import com.example.data.remote.ai.AiAttachmentPayload
 import com.example.data.remote.ai.AiCatalogModel
 import com.example.data.remote.ai.AiConnectionTestResult
@@ -266,6 +267,10 @@ class LwflowViewModel(
 
   private val _lastMcpDiscovery = MutableStateFlow<McpDiscoveryResult?>(null)
   val lastMcpDiscovery: StateFlow<McpDiscoveryResult?> = _lastMcpDiscovery.asStateFlow()
+
+  /** Tool names currently enabled (permissioned) per MCP server, keyed as "serverId::toolName". */
+  private val _selectedMcpToolIds = MutableStateFlow<Set<String>>(emptySet())
+  val selectedMcpToolIds: StateFlow<Set<String>> = _selectedMcpToolIds.asStateFlow()
 
   private val _aiTestState = MutableStateFlow(AiTestUiState())
   val aiTestState: StateFlow<AiTestUiState> = _aiTestState.asStateFlow()
@@ -1963,6 +1968,43 @@ class LwflowViewModel(
     viewModelScope.launch {
       val res = repository.deleteMcpServer(currentUserId, serverId)
       _snackbarMessage.value = if (res.isSuccess) "MCP server removed" else "Failed to remove MCP server"
+    }
+  }
+
+  /** Toggle whether a discovered MCP tool is enabled (permissioned) for use in chat/agents/workflows. */
+  fun toggleMcpTool(serverId: String, toolName: String) {
+    val key = "$serverId::$toolName"
+    viewModelScope.launch {
+      _selectedMcpToolIds.value = if (_selectedMcpToolIds.value.contains(key)) {
+        _selectedMcpToolIds.value - key
+      } else {
+        _selectedMcpToolIds.value + key
+      }
+    }
+  }
+
+  /** Return the tool names currently enabled for the given MCP server. */
+  fun getEnabledTools(serverId: String): List<String> {
+    val prefix = "$serverId::"
+    return _selectedMcpToolIds.value.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+  }
+
+  /**
+   * Invoke a tool on a connected MCP server via JSON-RPC 2.0 `tools/call`.
+   * Only enabled tools may be invoked; enforces the permission check on the trusted UI/ViewModel side.
+   */
+  fun callMcpTool(serverId: String, toolName: String, arguments: Map<String, Any>?) {
+    if (!_selectedMcpToolIds.value.contains("$serverId::$toolName")) {
+      _snackbarMessage.value = "Tool '$toolName' is not enabled. Enable it in MCP Servers first."
+      return
+    }
+    viewModelScope.launch {
+      val res = repository.callMcpTool(currentUserId, serverId, toolName, arguments)
+      _snackbarMessage.value = if (res.ok) {
+        "Tool '$toolName' returned output in ${res.durationMs}ms"
+      } else {
+        res.errorMessage ?: "MCP tool call failed"
+      }
     }
   }
 

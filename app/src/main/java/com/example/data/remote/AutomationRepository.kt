@@ -837,6 +837,44 @@ class AutomationRepository(
     }
   }
 
+  /**
+   * Invoke a tool on a connected MCP server via JSON-RPC 2.0 `tools/call`.
+   * Reads the stored bearer/API token from Android Keystore (keyed by serverId).
+   */
+  suspend fun callMcpTool(
+    userId: String,
+    serverId: String,
+    toolName: String,
+    arguments: Map<String, Any>?,
+  ): McpToolCallResult {
+    val server = offlineMcpServers.value.firstOrNull { it.serverId == serverId }
+      ?: return McpToolCallResult(
+        ok = false,
+        toolName = toolName,
+        isError = true,
+        errorMessage = "MCP server '$serverId' not found. Add and connect it first.",
+      )
+    val secretValue = vault.readSecret(serverId)
+    return try {
+      httpClient.callMcpTool(
+        endpointUrl = server.endpointUrl,
+        authMode = server.authMode,
+        secretId = serverId,
+        toolName = toolName,
+        arguments = arguments,
+      )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      McpToolCallResult(
+        ok = false,
+        toolName = toolName,
+        isError = true,
+        errorMessage = e.localizedMessage ?: "MCP tool call failed.",
+      )
+    }
+  }
+
   suspend fun testCustomHttpRequest(
     url: String,
     method: String,

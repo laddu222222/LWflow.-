@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.content.Context
 import android.util.Log
+import com.example.data.remote.ai.extractHttpErrorMessage
 import com.example.data.security.AndroidKeystoreVault
 import com.example.domain.model.HttpExecutionPreview
 import com.example.domain.model.McpToolSummary
@@ -32,6 +33,15 @@ data class McpDiscoveryResult(
   val resourcesCount: Int,
   val promptsCount: Int,
   val errorMessage: String? = null,
+)
+
+data class McpToolCallResult(
+  val ok: Boolean,
+  val toolName: String,
+  val output: String? = null,
+  val isError: Boolean = false,
+  val errorMessage: String? = null,
+  val durationMs: Long = 0L,
 )
 
 class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
@@ -246,6 +256,97 @@ class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
           resourcesCount = 0,
           promptsCount = 0,
           errorMessage = e.localizedMessage ?: "Failed connecting to MCP server.",
+        )
+      }
+    }
+
+  /**
+   * Invoke a single tool on a connected MCP server via JSON-RPC 2.0 `tools/call`.
+   * Returns the tool output (or structured error) without logging secrets.
+   */
+  suspend fun callMcpTool(
+    endpointUrl: String,
+    authMode: String,
+    secretId: String?,
+    toolName: String,
+    arguments: Map<String, Any>?,
+  ): McpToolCallResult =
+    withContext(Dispatchers.IO) {
+      val cleanUrl = endpointUrl.trim()
+      val started = System.currentTimeMillis()
+      val secrets = mutableListOf<String>()
+      val secretValue = secretId?.let { vault.readSecret(it)?.also { knownSecrets += it } }
+
+      if (!isAllowedEndpointUrl(cleanUrl)) {
+        return@withContext McpToolCallResult(
+          ok = false,
+          toolName = toolName,
+          errorMessage = "MCP endpoint must use HTTPS.",
+        )
+      }
+
+      try {
+        val params = JSONObject().apply {
+          put("name", toolName)
+          put("arguments", if (arguments.isNullOrEmpty()) JSONObject() else JSONObject(arguments))
+        }
+        val req =
+          JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", System.currentTimeMillis())
+            put("method", "tools/call")
+            put("params", params)
+          }
+
+        val (code, body) = postJsonRpc(cleanUrl, req.toString(), authMode, secretValue)
+        val elapsed = System.currentTimeMillis() - started
+
+        if (code !in 200..299) {
+          return@withContext McpToolCallResult(
+            ok = false,
+            toolName = toolName,
+            isError = true,
+            errorMessage = extractHttpErrorMessage(code, body, secrets),
+            durationMs = elapsed,
+          )
+        }
+
+        val result = parseJsonRpcPayload(body).optJSONObject("result") ?: JSONObject()
+        val error = result.optJSONObject("error")
+        if (error != null) {
+          return@withContext McpToolCallResult(
+            ok = false,
+            toolName = toolName,
+            isError = true,
+            errorMessage = error.optString("message").ifBlank { "Tool call error." },
+            durationMs = elapsed,
+          )
+        }
+
+        val content = result.optJSONObject("content")
+        val output = when {
+          content != null && content.optJSONArray("text") != null ->
+            content.optJSONArray("text").toString()
+          result.optString("output").isNotEmpty() -> result.optString("output")
+          else -> result.toString()
+        }
+
+        McpToolCallResult(
+          ok = true,
+          toolName = toolName,
+          output = output.takeIf { it.isNotEmpty() }.orElse { result.toString() },
+          durationMs = elapsed,
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        val elapsed = System.currentTimeMillis() - started
+        McpToolCallResult(
+          ok = false,
+          toolName = toolName,
+          isError = true,
+          errorMessage = e.localizedMessage ?: "Tool call failed.",
+          durationMs = elapsed,
         )
       }
     }
