@@ -142,16 +142,14 @@ fun AiChatHistoryScreen(
           }
         },
         actions = {
-          IconButton(
-            onClick = { showArchived = !showArchived },
-            modifier = Modifier.testTag("ai_chat_history_toggle_archived"),
-          ) {
-            Icon(
-              if (showArchived) Icons.Default.Unarchive else Icons.Default.Archive,
-              contentDescription = if (showArchived) "Show Active" else "Show Archived",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
+          if (showArchived) {
+            TextButton(onClick = { showArchived = false }, modifier = Modifier.testTag("ai_chat_history_show_active")) {
+              Text("Show Active")
+            }
+          } else {
+            TextButton(onClick = { showArchived = true }, modifier = Modifier.testTag("ai_chat_history_show_archived")) {
+              Text("Show Archived")
+            }
           }
         },
       )
