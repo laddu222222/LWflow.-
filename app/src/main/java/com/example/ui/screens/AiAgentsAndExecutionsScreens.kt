@@ -80,7 +80,7 @@ import com.example.ui.viewmodel.AiTestUiState
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 import kotlin.math.roundToInt
 
-private val geminiModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,8 +112,12 @@ fun AiAgentsScreen(
 
   var name by remember { mutableStateOf("") }
   var provider by remember { mutableStateOf(AiProviderType.GEMINI) }
-  val usableModels = remember(aiModels) { aiModels.filter { it.isUsableForInference } }
-  var modelId by remember(usableModels) { mutableStateOf(usableModels.firstOrNull()?.modelName ?: "gemini-3.8-flash") }
+  val usableModels =
+    remember(aiModels) {
+      aiModels.filter { it.isUsableForInference && it.isChatCapable }
+        .ifEmpty { aiModels.filter { it.isUsableForInference } }
+    }
+  var modelId by remember(usableModels) { mutableStateOf(usableModels.firstOrNull()?.modelName ?: "gemini-2.5-flash") }
   var systemPrompt by remember { mutableStateOf("You are an enterprise automation assistant. Return concise structured outputs.") }
   var requireApproval by remember { mutableStateOf(true) }
   var temperature by remember { mutableFloatStateOf(0.3f) }
@@ -182,7 +186,7 @@ fun AiAgentsScreen(
                          FilterChip(
                            selected = modelId == m.modelName,
                            onClick = { modelId = m.modelName },
-                           label = { Text("${m.modelName} (${m.mode.label})") },
+                           label = { Text("${m.modelName} (${m.resolvedProviderName.ifBlank { m.mode.label }})") },
                          )
                        }
                      }

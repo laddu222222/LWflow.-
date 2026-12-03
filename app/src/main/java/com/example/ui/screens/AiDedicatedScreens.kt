@@ -167,8 +167,15 @@ fun AiChatScreen(
 
   val selectableModels =
     remember(models, defaultModelId) {
-      val configured = models.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() }
-      (listOf(defaultModelId.trim()) + configured).distinct()
+      val chatConfigured =
+        models.filter { it.isUsableForInference && it.isChatCapable }
+          .map { it.modelName.trim() }
+          .filter { it.isNotBlank() }
+      val anyConfigured =
+        if (chatConfigured.isNotEmpty()) chatConfigured
+        else models.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() }
+      val fallback = defaultModelId.trim().takeIf { it.isNotBlank() }
+      (listOfNotNull(fallback) + anyConfigured).distinct()
     }
 
   fun loadAttachmentFromUri(uri: Uri, fallbackMime: String) {
@@ -712,8 +719,10 @@ fun AiChatScreen(
                     onDismissRequest = { showModelMenu = false },
                   ) {
                     selectableModels.forEach { modelId ->
+                      val matched = models.firstOrNull { it.isUsableForInference && it.modelName.equals(modelId, ignoreCase = true) }
+                      val subtitle = matched?.resolvedProviderName?.takeIf { it.isNotBlank() }?.let { "$modelId · $it" } ?: modelId
                       DropdownMenuItem(
-                        text = { Text(modelId, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        text = { Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         trailingIcon = {
                           if (modelId == defaultModelId) {
                             Icon(
@@ -1350,8 +1359,13 @@ fun AiPreferencesScreen(
   var draft by remember(preferences) { mutableStateOf(preferences) }
   val availableModels =
     remember(models) {
-      val names = models.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() }
-      (names + listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")).distinct()
+      val names =
+        models.filter { it.isUsableForInference && it.isChatCapable }
+          .map { it.modelName.trim() }
+          .filter { it.isNotBlank() }
+          .ifEmpty { models.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() } }
+      if (names.isNotEmpty()) names.distinct()
+      else listOf("gemini-2.5-flash", "gemini-2.5-pro")
     }
 
   Scaffold(

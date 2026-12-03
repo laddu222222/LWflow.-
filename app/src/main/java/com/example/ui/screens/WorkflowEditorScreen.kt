@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AutomationRepository
 import com.example.domain.engine.AiWorkflowGenerator
+import com.example.domain.model.AiModelConfig
 import com.example.domain.model.NodeCatalogItem
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
@@ -125,6 +126,7 @@ fun WorkflowEditorScreen(
   onSuggestNodeField: (WorkflowNode, String, String, (AiWorkflowGenerator.AiFieldSuggestion) -> Unit) -> Unit = { _, _, _, _ -> },
   isEditingWithAi: Boolean = false,
   onAiEditWorkflow: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
+  aiModels: List<AiModelConfig> = emptyList(),
   modifier: Modifier = Modifier,
 ) {
   var showAddNodeSheet by remember { mutableStateOf(false) }
@@ -637,6 +639,7 @@ fun WorkflowEditorScreen(
         onRemoveConnection = onRemoveConnection,
         onTestSingleNode = onTestSingleNode,
         onSuggestNodeField = onSuggestNodeField,
+        aiModels = aiModels,
       )
     }
   }

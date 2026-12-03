@@ -1,5 +1,7 @@
 package com.example.data.remote.ai
 
+import com.example.domain.model.AiAuthScheme
+import com.example.domain.model.AiCapability
 import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiProtocol
@@ -89,6 +91,23 @@ class AiAdapterRouter(
   private val geminiAdapter = GoogleGeminiRestAdapter(httpClient)
   private val cohereAdapter = CohereChatAdapter(httpClient)
   private val customRestAdapter = CustomRestAdapter(httpClient)
+  private val specializedAdapter = SpecializedProviderAdapter(httpClient)
+  private val discoveryClient = AiModelDiscoveryClient(httpClient)
+
+  suspend fun fetchAvailableModels(
+    provider: AiCatalogProvider,
+    endpointBaseUrl: String,
+    apiKey: String,
+    authScheme: AiAuthScheme = provider.authScheme,
+    customHeaders: Map<String, String> = provider.defaultHeaders,
+  ): AiModelDiscoveryResult =
+    discoveryClient.fetchAvailableModels(
+      provider = provider,
+      endpointBaseUrl = endpointBaseUrl,
+      apiKey = apiKey,
+      authScheme = authScheme,
+      customHeaders = customHeaders,
+    )
 
   suspend fun testConnection(
     config: AiModelConfig,
@@ -174,7 +193,8 @@ class AiAdapterRouter(
         )
       }
     return when (protocol) {
-      AiProtocol.GOOGLE_GEMINI ->
+      AiProtocol.GOOGLE_GEMINI,
+      AiProtocol.GOOGLE_AI_STUDIO ->
         geminiAdapter.generateImage(
           config = config,
           endpointBaseUrl = endpointBaseUrl,
@@ -188,13 +208,26 @@ class AiAdapterRouter(
           config = config,
           endpointBaseUrl = endpointBaseUrl,
           apiKey = cleanKey,
-          modelName = modelOverride?.trim()?.ifBlank { null } ?: "gpt-image-1",
+          modelName = modelOverride?.trim()?.ifBlank { null }
+            ?: if (config.supports(AiCapability.IMAGE)) config.modelName.trim() else "gpt-image-1",
           prompt = prompt,
           size = size,
         )
+      AiProtocol.BFL_FLUX,
+      AiProtocol.STABILITY_AI,
+      AiProtocol.IDEOGRAM,
+      AiProtocol.FAL_AI ->
+        specializedAdapter.generateImage(
+          config = config,
+          endpointBaseUrl = endpointBaseUrl,
+          apiKey = cleanKey,
+          modelName = modelOverride?.trim()?.ifBlank { null } ?: config.modelName.trim(),
+          prompt = prompt,
+          aspectRatio = aspectRatio,
+        )
       else ->
         Result.failure(
-          IllegalStateException("Provider '${config.resolvedProviderName}' does not expose direct image generation. Select Gemini or OpenAI.")
+          IllegalStateException("Provider '${config.resolvedProviderName}' does not expose direct image generation.")
         )
     }
   }
@@ -208,8 +241,8 @@ class AiAdapterRouter(
     modelOverride: String? = null,
   ): Result<AiVideoJobResult> {
     val cleanKey = apiKey.trim()
-    if (cleanKey.isEmpty()) {
-      return Result.failure(IllegalStateException("Missing Google Gemini API Key for video generation."))
+    if (cleanKey.isEmpty() && config.requiresApiKey) {
+      return Result.failure(IllegalStateException("Missing API Key for video generation."))
     }
     val (endpointBaseUrl, protocol) =
       resolveEndpointAndProtocol(config).getOrElse { err ->
@@ -219,20 +252,36 @@ class AiAdapterRouter(
           )
         )
       }
-    if (protocol != AiProtocol.GOOGLE_GEMINI) {
-      return Result.failure(
-        IllegalStateException("Direct video generation requires a connected Google Gemini / Veo provider.")
-      )
+    return when (protocol) {
+      AiProtocol.GOOGLE_GEMINI,
+      AiProtocol.GOOGLE_AI_STUDIO ->
+        geminiAdapter.startVideoGeneration(
+          config = config,
+          endpointBaseUrl = endpointBaseUrl,
+          apiKey = cleanKey,
+          modelName = modelOverride?.trim()?.ifBlank { null } ?: "veo-2.0-generate-001",
+          prompt = prompt,
+          aspectRatio = aspectRatio,
+          durationSeconds = durationSeconds,
+        )
+      AiProtocol.RUNWAY,
+      AiProtocol.LUMA,
+      AiProtocol.KLING,
+      AiProtocol.REPLICATE ->
+        specializedAdapter.startVideoGeneration(
+          config = config,
+          endpointBaseUrl = endpointBaseUrl,
+          apiKey = cleanKey,
+          modelName = modelOverride?.trim()?.ifBlank { null } ?: config.modelName.trim(),
+          prompt = prompt,
+          aspectRatio = aspectRatio,
+          durationSeconds = durationSeconds,
+        )
+      else ->
+        Result.failure(
+          IllegalStateException("Direct video generation requires a video-capable provider (Gemini Veo, Runway, Luma, Kling, or Replicate).")
+        )
     }
-    return geminiAdapter.startVideoGeneration(
-      config = config,
-      endpointBaseUrl = endpointBaseUrl,
-      apiKey = cleanKey,
-      modelName = modelOverride?.trim()?.ifBlank { null } ?: "veo-2.0-generate-001",
-      prompt = prompt,
-      aspectRatio = aspectRatio,
-      durationSeconds = durationSeconds,
-    )
   }
 
   suspend fun pollVideoGeneration(
@@ -241,10 +290,10 @@ class AiAdapterRouter(
     operationName: String,
   ): Result<AiVideoJobResult> {
     val cleanKey = apiKey.trim()
-    if (cleanKey.isEmpty()) {
-      return Result.failure(IllegalStateException("Missing Google Gemini API Key."))
+    if (cleanKey.isEmpty() && config.requiresApiKey) {
+      return Result.failure(IllegalStateException("Missing API Key."))
     }
-    val (endpointBaseUrl, _) =
+    val (endpointBaseUrl, protocol) =
       resolveEndpointAndProtocol(config).getOrElse { err ->
         return Result.failure(
           IllegalStateException(
@@ -252,28 +301,56 @@ class AiAdapterRouter(
           )
         )
       }
-    return geminiAdapter.pollVideoOperation(
-      config = config,
-      endpointBaseUrl = endpointBaseUrl,
-      apiKey = cleanKey,
-      operationName = operationName,
-    )
+    return when (protocol) {
+      AiProtocol.RUNWAY,
+      AiProtocol.LUMA,
+      AiProtocol.KLING,
+      AiProtocol.REPLICATE ->
+        specializedAdapter.pollVideoOperation(
+          config = config,
+          endpointBaseUrl = endpointBaseUrl,
+          apiKey = cleanKey,
+          operationName = operationName,
+        )
+      else ->
+        geminiAdapter.pollVideoOperation(
+          config = config,
+          endpointBaseUrl = endpointBaseUrl,
+          apiKey = cleanKey,
+          operationName = operationName,
+        )
+    }
   }
 
   private fun adapterFor(protocol: AiProtocol): AiProviderAdapter =
     when (protocol) {
       AiProtocol.OPENAI_COMPATIBLE -> openAiAdapter
       AiProtocol.ANTHROPIC_MESSAGES -> anthropicAdapter
-      AiProtocol.GOOGLE_GEMINI -> geminiAdapter
+      AiProtocol.GOOGLE_GEMINI,
+      AiProtocol.GOOGLE_AI_STUDIO -> geminiAdapter
       AiProtocol.COHERE_CHAT -> cohereAdapter
       AiProtocol.CUSTOM_REST -> customRestAdapter
+      AiProtocol.VOYAGE_AI,
+      AiProtocol.JINA_AI,
+      AiProtocol.BFL_FLUX,
+      AiProtocol.STABILITY_AI,
+      AiProtocol.IDEOGRAM,
+      AiProtocol.FAL_AI,
+      AiProtocol.RUNWAY,
+      AiProtocol.LUMA,
+      AiProtocol.KLING,
+      AiProtocol.REPLICATE,
+      AiProtocol.ELEVENLABS,
+      AiProtocol.DEEPGRAM,
+      AiProtocol.ASSEMBLYAI,
+      AiProtocol.CARTESIA -> specializedAdapter
     }
 
   private fun resolveEndpointAndProtocol(config: AiModelConfig): Result<Pair<String, AiProtocol>> {
     val catalogProvider = AiProviderRegistry.findProviderById(config.providerId)
     if (catalogProvider != null) {
       val chosenUrl = config.baseUrl.trim().ifBlank { catalogProvider.defaultBaseUrl }
-      val allowLocal = catalogProvider.id == "ollama" || catalogProvider.allowCustomBaseUrl
+      val allowLocal = catalogProvider.id == "ollama" || catalogProvider.allowCustomBaseUrl || !catalogProvider.requiresApiKey
       return AiProviderRegistry.validateCustomEndpointUrl(
         rawUrl = chosenUrl,
         allowLocalHttp = allowLocal,
@@ -284,9 +361,10 @@ class AiAdapterRouter(
     return when (config.mode) {
       AiConnectionMode.CUSTOM -> {
         val protocol = config.resolvedProtocol
+        val allowLocal = config.authScheme == AiAuthScheme.NONE
         AiProviderRegistry.validateCustomEndpointUrl(
           rawUrl = config.baseUrl,
-          allowLocalHttp = false,
+          allowLocalHttp = allowLocal,
           stripOpenAiSuffix = protocol == AiProtocol.OPENAI_COMPATIBLE,
         ).map { validUrl -> validUrl to protocol }
       }
@@ -340,7 +418,8 @@ internal class OpenAiCompatibleAdapter(
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
   /**
-   * Validates via an actual model completion response — never marks Connected from GET /models or bare HTTP 200.
+   * Validates via an actual model response matching the model's capability —
+   * never marks Connected from GET /models or bare HTTP 200.
    */
   override suspend fun testConnection(
     config: AiModelConfig,
@@ -353,17 +432,25 @@ internal class OpenAiCompatibleAdapter(
       try {
         withTimeout(25_000L) {
           val pingResult =
-            executeChatCompletion(
-              config = config,
-              endpointBaseUrl = endpointBaseUrl,
-              modelName = config.modelName.trim(),
-              apiKey = apiKey,
-              systemPrompt = "",
-              messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
-              temperature = 0f,
-              maxTokens = 32,
-              expectJson = false,
-            )
+            when {
+              config.capabilities == setOf(AiCapability.EMBEDDING) ||
+                (!config.isChatCapable && config.supports(AiCapability.EMBEDDING)) ->
+                executeEmbeddingPing(config, endpointBaseUrl, config.modelName.trim(), apiKey)
+              !config.isChatCapable && config.supports(AiCapability.IMAGE) ->
+                executeOpenAiImageAccountOrPing(config, endpointBaseUrl, config.modelName.trim(), apiKey)
+              else ->
+                executeChatCompletion(
+                  config = config,
+                  endpointBaseUrl = endpointBaseUrl,
+                  modelName = config.modelName.trim(),
+                  apiKey = apiKey,
+                  systemPrompt = "",
+                  messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
+                  temperature = 0f,
+                  maxTokens = 32,
+                  expectJson = false,
+                )
+            }
           val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
           if (pingResult.isSuccess) {
             AiConnectionTestResult(
@@ -544,16 +631,15 @@ internal class OpenAiCompatibleAdapter(
       payload.put("response_format", JSONObject().put("type", "json_object"))
     }
 
+    val extraHeaders = effectiveHeadersFor(config)
     val builder =
       Request.Builder()
         .url("$endpointBaseUrl/chat/completions")
         .post(payload.toString().toRequestBody(jsonMediaType))
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
-    if (apiKey.isNotBlank()) {
-      builder.header("Authorization", "Bearer $apiKey")
-    }
-    builder.applyExtraHeaders(effectiveHeadersFor(config))
+        .applyAuthScheme(config.authScheme, apiKey, extraHeaders)
+        .applyExtraHeaders(extraHeaders)
 
     return try {
       httpClient.newCall(builder.build()).execute().use { resp ->
@@ -607,6 +693,103 @@ internal class OpenAiCompatibleAdapter(
       }
     }.getOrDefault("")
 
+  private fun executeEmbeddingPing(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    modelName: String,
+    apiKey: String,
+  ): Result<String> {
+    val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
+    val payload =
+      JSONObject()
+        .put("model", modelName)
+        .put("input", "LWflow connection verification")
+    val extraHeaders = effectiveHeadersFor(config)
+    val req =
+      Request.Builder()
+        .url("$endpointBaseUrl/embeddings")
+        .post(payload.toString().toRequestBody(jsonMediaType))
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .applyAuthScheme(config.authScheme, apiKey, extraHeaders)
+        .applyExtraHeaders(extraHeaders)
+        .build()
+    return try {
+      httpClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          return Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+        }
+        extractEmbeddedJsonError(raw, secrets)?.let { return Result.failure(HttpStatusException(resp.code, it)) }
+        val vec = JSONObject(raw).optJSONArray("data")?.optJSONObject(0)?.optJSONArray("embedding")
+        if (vec == null || vec.length() == 0) {
+          Result.failure(IllegalStateException("Embeddings endpoint returned HTTP ${resp.code} without a vector."))
+        } else {
+          Result.success("embedding_ok:${vec.length()}")
+        }
+      }
+    } catch (e: IOException) {
+      Result.failure(e)
+    } catch (e: Exception) {
+      Result.failure(IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Invalid embedding JSON", secrets)))
+    }
+  }
+
+  private fun executeOpenAiImageAccountOrPing(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    modelName: String,
+    apiKey: String,
+  ): Result<String> {
+    val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
+    val extraHeaders = effectiveHeadersFor(config)
+    if (config.providerId.equals("recraft", ignoreCase = true)) {
+      val req =
+        Request.Builder()
+          .url("$endpointBaseUrl/users/me")
+          .get()
+          .header("Accept", "application/json")
+          .applyAuthScheme(config.authScheme, apiKey, extraHeaders)
+          .applyExtraHeaders(extraHeaders)
+          .build()
+      return httpClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+        } else {
+          val obj = runCatching { JSONObject(raw) }.getOrNull()
+          if (obj != null && (obj.has("id") || obj.has("credits") || obj.has("email"))) {
+            Result.success("recraft_verified")
+          } else {
+            Result.failure(IllegalStateException("Recraft returned HTTP ${resp.code} without user metadata."))
+          }
+        }
+      }
+    }
+    val encoded = URLEncoder.encode(modelName, Charsets.UTF_8.name())
+    val req =
+      Request.Builder()
+        .url("$endpointBaseUrl/models/$encoded")
+        .get()
+        .header("Accept", "application/json")
+        .applyAuthScheme(config.authScheme, apiKey, extraHeaders)
+        .applyExtraHeaders(extraHeaders)
+        .build()
+    return httpClient.newCall(req).execute().use { resp ->
+      val raw = resp.body?.string().orEmpty()
+      if (!resp.isSuccessful) {
+        Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+      } else {
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        if (obj != null && obj.optString("id").isNotBlank()) {
+          Result.success("image_model_verified")
+        } else {
+          Result.failure(IllegalStateException("Endpoint returned HTTP ${resp.code} without model verification."))
+        }
+      }
+    }
+  }
+
   suspend fun generateImage(
     config: AiModelConfig,
     endpointBaseUrl: String,
@@ -621,7 +804,11 @@ internal class OpenAiCompatibleAdapter(
       try {
         withTimeout(90_000L) {
           val resolvedModel =
-            if (modelName.contains("image", ignoreCase = true) || modelName.contains("dall-e", ignoreCase = true)) {
+            if (modelName.contains("image", ignoreCase = true) ||
+              modelName.contains("recraft", ignoreCase = true) ||
+              modelName.contains("flux", ignoreCase = true) ||
+              modelName.contains("dall-e", ignoreCase = true)
+            ) {
               modelName
             } else {
               "gpt-image-1"
@@ -981,17 +1168,25 @@ internal class GoogleGeminiRestAdapter(
       try {
         withTimeout(25_000L) {
           val ping =
-            executeGenerateContent(
-              config = config,
-              endpointBaseUrl = endpointBaseUrl,
-              modelName = config.modelName.trim(),
-              apiKey = apiKey,
-              systemPrompt = "",
-              messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
-              temperature = 0f,
-              maxTokens = 32,
-              expectJson = false,
-            )
+            when {
+              config.capabilities == setOf(AiCapability.EMBEDDING) ||
+                (!config.isChatCapable && config.supports(AiCapability.EMBEDDING)) ->
+                executeEmbedContentPing(config, endpointBaseUrl, config.modelName.trim(), apiKey)
+              !config.isChatCapable && (config.supports(AiCapability.VIDEO) || config.supports(AiCapability.IMAGE)) ->
+                executeGoogleModelMetadataVerification(config, endpointBaseUrl, config.modelName.trim(), apiKey)
+              else ->
+                executeGenerateContent(
+                  config = config,
+                  endpointBaseUrl = endpointBaseUrl,
+                  modelName = config.modelName.trim(),
+                  apiKey = apiKey,
+                  systemPrompt = "",
+                  messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
+                  temperature = 0f,
+                  maxTokens = 32,
+                  expectJson = false,
+                )
+            }
           val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
           if (ping.isSuccess) {
             AiConnectionTestResult(
@@ -1203,6 +1398,73 @@ internal class GoogleGeminiRestAdapter(
         }
       }.trim()
     }.getOrDefault("")
+
+  private fun executeEmbedContentPing(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    modelName: String,
+    apiKey: String,
+  ): Result<String> {
+    val secrets = listOf(apiKey)
+    val encodedModel = URLEncoder.encode(modelName, Charsets.UTF_8.name())
+    val payload =
+      JSONObject()
+        .put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "LWflow test"))))
+    val req =
+      Request.Builder()
+        .url("$endpointBaseUrl/models/$encodedModel:embedContent")
+        .post(payload.toString().toRequestBody(jsonMediaType))
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .header("x-goog-api-key", apiKey)
+        .applyExtraHeaders(effectiveHeadersFor(config))
+        .build()
+    return httpClient.newCall(req).execute().use { resp ->
+      val raw = resp.body?.string().orEmpty()
+      if (!resp.isSuccessful) {
+        Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+      } else {
+        val values = JSONObject(raw).optJSONObject("embedding")?.optJSONArray("values")
+        if (values == null || values.length() == 0) {
+          Result.failure(IllegalStateException("Gemini embedding returned empty vector."))
+        } else {
+          Result.success("embed_ok:${values.length()}")
+        }
+      }
+    }
+  }
+
+  private fun executeGoogleModelMetadataVerification(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    modelName: String,
+    apiKey: String,
+  ): Result<String> {
+    val secrets = listOf(apiKey)
+    val encodedModel = URLEncoder.encode(modelName, Charsets.UTF_8.name())
+    val req =
+      Request.Builder()
+        .url("$endpointBaseUrl/models/$encodedModel")
+        .get()
+        .header("Accept", "application/json")
+        .header("x-goog-api-key", apiKey)
+        .applyExtraHeaders(effectiveHeadersFor(config))
+        .build()
+    return httpClient.newCall(req).execute().use { resp ->
+      val raw = resp.body?.string().orEmpty()
+      if (!resp.isSuccessful) {
+        Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+      } else {
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        val methods = obj?.optJSONArray("supportedGenerationMethods")
+        if (obj != null && obj.optString("name").isNotBlank() && methods != null && methods.length() > 0) {
+          Result.success("google_model_verified")
+        } else {
+          Result.failure(IllegalStateException("Google model endpoint returned HTTP ${resp.code} without valid model descriptor."))
+        }
+      }
+    }
+  }
 
   suspend fun generateImage(
     config: AiModelConfig,
@@ -1467,16 +1729,23 @@ internal class CohereChatAdapter(
       try {
         withTimeout(25_000L) {
           val ping =
-            executeCohereChat(
-              config = config,
-              endpointBaseUrl = endpointBaseUrl,
-              modelName = config.modelName.trim(),
-              apiKey = apiKey,
-              systemPrompt = "",
-              messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
-              temperature = 0f,
-              maxTokens = 32,
-            )
+            when {
+              !config.isChatCapable && config.supports(AiCapability.EMBEDDING) ->
+                executeCohereEmbedPing(config, endpointBaseUrl, config.modelName.trim(), apiKey)
+              !config.isChatCapable && config.supports(AiCapability.RERANK) ->
+                executeCohereRerankPing(config, endpointBaseUrl, config.modelName.trim(), apiKey)
+              else ->
+                executeCohereChat(
+                  config = config,
+                  endpointBaseUrl = endpointBaseUrl,
+                  modelName = config.modelName.trim(),
+                  apiKey = apiKey,
+                  systemPrompt = "",
+                  messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
+                  temperature = 0f,
+                  maxTokens = 32,
+                )
+            }
           val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
           if (ping.isSuccess) {
             AiConnectionTestResult(
@@ -1678,6 +1947,73 @@ internal class CohereChatAdapter(
       }
       root.optString("text").trim()
     }.getOrDefault("")
+
+  private fun executeCohereEmbedPing(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    modelName: String,
+    apiKey: String,
+  ): Result<String> {
+    val secrets = listOf(apiKey)
+    val payload =
+      JSONObject()
+        .put("model", modelName)
+        .put("texts", JSONArray().put("LWflow verification"))
+        .put("input_type", "search_document")
+    val req =
+      Request.Builder()
+        .url("$endpointBaseUrl/embed")
+        .post(payload.toString().toRequestBody(jsonMediaType))
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer $apiKey")
+        .applyExtraHeaders(effectiveHeadersFor(config))
+        .build()
+    return httpClient.newCall(req).execute().use { resp ->
+      val raw = resp.body?.string().orEmpty()
+      if (!resp.isSuccessful) {
+        Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+      } else {
+        val root = JSONObject(raw)
+        val hasEmb = root.has("embeddings") && (root.optJSONArray("embeddings")?.length() ?: 0 > 0 || root.optJSONObject("embeddings") != null)
+        if (!hasEmb) Result.failure(IllegalStateException("Cohere /embed returned empty embeddings."))
+        else Result.success("cohere_embed_ok")
+      }
+    }
+  }
+
+  private fun executeCohereRerankPing(
+    config: AiModelConfig,
+    endpointBaseUrl: String,
+    modelName: String,
+    apiKey: String,
+  ): Result<String> {
+    val secrets = listOf(apiKey)
+    val payload =
+      JSONObject()
+        .put("model", modelName)
+        .put("query", "LWflow test")
+        .put("documents", JSONArray().put("LWflow verification document"))
+    val req =
+      Request.Builder()
+        .url("$endpointBaseUrl/rerank")
+        .post(payload.toString().toRequestBody(jsonMediaType))
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer $apiKey")
+        .applyExtraHeaders(effectiveHeadersFor(config))
+        .build()
+    return httpClient.newCall(req).execute().use { resp ->
+      val raw = resp.body?.string().orEmpty()
+      if (!resp.isSuccessful) {
+        Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+      } else {
+        val results = JSONObject(raw).optJSONArray("results")
+        if (results == null || results.length() == 0) Result.failure(IllegalStateException("Cohere /rerank returned empty results."))
+        else Result.success("cohere_rerank_ok")
+      }
+    }
+  }
 }
 
 internal class CustomRestAdapter(
@@ -1863,16 +2199,8 @@ internal class CustomRestAdapter(
         .post(payload.toString().toRequestBody(jsonMediaType))
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
-    val hasExplicitAuthHeader =
-      extraHeaders.keys.any {
-        it.equals("Authorization", ignoreCase = true) ||
-          it.equals("x-api-key", ignoreCase = true) ||
-          it.equals("api-key", ignoreCase = true)
-      }
-    if (apiKey.isNotBlank() && !hasExplicitAuthHeader) {
-      builder.header("Authorization", "Bearer $apiKey")
-    }
-    builder.applyExtraHeaders(extraHeaders)
+        .applyAuthScheme(config.authScheme, apiKey, extraHeaders)
+        .applyExtraHeaders(extraHeaders)
 
     return try {
       httpClient.newCall(builder.build()).execute().use { resp ->

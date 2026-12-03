@@ -334,6 +334,9 @@ private fun LwflowMainShell(
   val isSendingAiChat by viewModel.isSendingAiChat.collectAsStateWithLifecycle()
   val testingAiModelId by viewModel.testingAiModelId.collectAsStateWithLifecycle()
   val testingConnectionMode by viewModel.testingConnectionMode.collectAsStateWithLifecycle()
+  val discoveredModelsByProvider by viewModel.discoveredModelsByProvider.collectAsStateWithLifecycle()
+  val fetchingModelsProviderId by viewModel.fetchingModelsProviderId.collectAsStateWithLifecycle()
+  val discoveryErrorByProvider by viewModel.discoveryErrorByProvider.collectAsStateWithLifecycle()
   val testingSingleNodeId by viewModel.testingSingleNodeId.collectAsStateWithLifecycle()
   val chromeBookmarks by viewModel.chromeBookmarks.collectAsStateWithLifecycle()
   val chromeHistory by viewModel.chromeHistory.collectAsStateWithLifecycle()
@@ -781,13 +784,30 @@ private fun LwflowMainShell(
                     models = aiModels,
                     testingModelId = testingAiModelId,
                     testingMode = testingConnectionMode,
-                    onSaveAndTest = viewModel::saveAndTestAiModel,
+                    onSaveAndTest = { editId, mode, modelName, apiKey, baseUrl, providerId, apiFormat, headers, onCompleted ->
+                      viewModel.saveAndTestAiModel(
+                        editingModelId = editId,
+                        mode = mode,
+                        modelName = modelName,
+                        rawApiKey = apiKey,
+                        rawBaseUrl = baseUrl,
+                        providerId = providerId,
+                        apiFormat = apiFormat,
+                        customHeaders = headers,
+                        onCompleted = onCompleted,
+                      )
+                    },
                     onTestModel = viewModel::testExistingAiModel,
                     onSetDefaultModel = viewModel::setDefaultAiModel,
                     onSetModelActive = viewModel::setAiModelActive,
                     onDisconnectModel = viewModel::disconnectAiModel,
                     onDeleteModel = viewModel::deleteAiModel,
                     onBack = { navController.popBackStack() },
+                    discoveredModelsByProvider = discoveredModelsByProvider,
+                    fetchingModelsProviderId = fetchingModelsProviderId,
+                    discoveryErrorByProvider = discoveryErrorByProvider,
+                    onFetchProviderModels = viewModel::fetchProviderModels,
+                    onSaveAndTestConfigured = viewModel::saveAndTestAiModel,
                   )
                 }
 
@@ -927,6 +947,7 @@ private fun LwflowMainShell(
                     onAiEditWorkflow = { instruction, onDone ->
                       viewModel.editCurrentWorkflowWithAi(instruction = instruction, onDone = onDone)
                     },
+                    aiModels = aiModels,
                   )
                 }
 
@@ -1012,23 +1033,25 @@ private fun LwflowMainShell(
                     mediaState = aiMediaState,
                     configuredModels = aiModels,
                     selectedModelName = aiPreferences.defaultModelId,
-                    onGenerateImage = { prompt, aspectRatio, size ->
+                    onGenerateImage = { prompt, aspectRatio, size, chosenModel ->
                       viewModel.generateAiImage(
                         prompt = prompt,
-                        preferredModelIdOrName = aiPreferences.defaultModelId,
+                        preferredModelIdOrName = chosenModel ?: aiPreferences.defaultModelId,
                         aspectRatio = aspectRatio,
                         size = size,
                       )
                     },
-                    onGenerateVideo = { prompt, aspectRatio, durationSeconds ->
+                    onGenerateVideo = { prompt, aspectRatio, durationSeconds, chosenModel ->
                       viewModel.generateAiVideo(
                         prompt = prompt,
-                        preferredModelIdOrName = aiPreferences.defaultModelId,
+                        preferredModelIdOrName = chosenModel ?: aiPreferences.defaultModelId,
                         aspectRatio = aspectRatio,
                         durationSeconds = durationSeconds,
                       )
                     },
-                    onPollVideoStatus = { viewModel.pollAiVideoStatus(aiPreferences.defaultModelId) },
+                    onPollVideoStatus = { chosenModel ->
+                      viewModel.pollAiVideoStatus(chosenModel ?: aiPreferences.defaultModelId)
+                    },
                     onClearError = viewModel::clearAiMediaError,
                     onOpenAiModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
                     onBack = { navController.popBackStack() },

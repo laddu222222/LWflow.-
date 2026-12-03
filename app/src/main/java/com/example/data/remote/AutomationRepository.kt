@@ -1161,9 +1161,26 @@ class AutomationRepository(
             node.configSummary.ifBlank { node.payloadTemplate }.ifBlank { "Summarize: {{ \$json.input }}" },
             contextValues,
           )
-        val modelId =
-          node.endpointOrExpression.trim().takeIf { it.startsWith("gemini") } ?: "gemini-3.8-flash"
-        val res = aiExecutor.runPrompt(modelId, "You are an LWflow workflow node step.", prompt, 0.3)
+        val configuredModels = loadConfiguredAiModels()
+        val preferred =
+          node.endpointOrExpression.trim().takeIf { ref ->
+            configuredModels.any { m -> m.modelName.equals(ref, ignoreCase = true) || m.id == ref }
+          }
+        val res =
+          if (configuredModels.any { it.isUsableForInference }) {
+            aiModelService.generateWithConfiguredModel(
+              models = configuredModels,
+              preferredIdOrName = preferred,
+              systemPrompt = "You are an LWflow workflow node step.",
+              messages = listOf(AiChatTurn(isUser = true, text = prompt)),
+              temperature = 0.3f,
+              maxTokens = 1200,
+            ).map { it.text }
+          } else {
+            val fallbackModel =
+              node.endpointOrExpression.trim().takeIf { it.startsWith("gemini") } ?: "gemini-2.5-flash"
+            aiExecutor.runPrompt(fallbackModel, "You are an LWflow workflow node step.", prompt, 0.3)
+          }
         val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
         SingleNodeTestResult(
           succeeded = res.isSuccess,

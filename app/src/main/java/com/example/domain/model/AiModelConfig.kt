@@ -27,11 +27,78 @@ enum class AiModelConnectionStatus(val wireValue: String, val label: String) {
   }
 }
 
+enum class AiProviderCategory(val wireValue: String, val displayLabel: String) {
+  GENERAL_CHAT("general_chat", "General AI & Chat"),
+  AI_CODING("ai_coding", "AI Coding"),
+  IMAGE_GENERATION("image_generation", "Image Generation"),
+  VIDEO_GENERATION("video_generation", "Video Generation"),
+  AUDIO_VOICE("audio_voice", "Audio & Voice"),
+  EMBEDDINGS_RERANK("embeddings_rerank", "Embeddings & Reranking"),
+  SPECIALIZED_AI("specialized_ai", "Specialized AI");
+
+  companion object {
+    fun fromWire(raw: String?): AiProviderCategory? =
+      entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) }
+  }
+}
+
+enum class AiCapability(val wireValue: String, val label: String) {
+  CHAT("chat", "Chat"),
+  CODING("coding", "Coding"),
+  VISION("vision", "Vision"),
+  IMAGE("image", "Image"),
+  VIDEO("video", "Video"),
+  AUDIO("audio", "Audio"),
+  EMBEDDING("embedding", "Embedding"),
+  RERANK("rerank", "Rerank");
+
+  companion object {
+    fun fromWire(raw: String?): AiCapability? =
+      entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) }
+  }
+}
+
+enum class AiAuthScheme(val wireValue: String, val displayLabel: String) {
+  BEARER("bearer", "Bearer Token"),
+  X_API_KEY("x_api_key", "x-api-key Header"),
+  X_GOOG_API_KEY("x_goog_api_key", "x-goog-api-key Header"),
+  XI_API_KEY("xi_api_key", "xi-api-key Header"),
+  TOKEN("token", "Token Header"),
+  RAW_AUTHORIZATION("raw_authorization", "Authorization Raw Key"),
+  KEY_PREFIX("key_prefix", "Key Auth Header"),
+  X_KEY("x_key", "x-key Header"),
+  API_KEY_HEADER("api_key_header", "Api-Key Header"),
+  NONE("none", "No Auth (Local)");
+
+  companion object {
+    fun fromWire(raw: String?): AiAuthScheme? =
+      entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) }
+
+    fun manualSchemes(): List<AiAuthScheme> =
+      listOf(BEARER, X_API_KEY, X_GOOG_API_KEY, API_KEY_HEADER, NONE)
+  }
+}
+
 enum class AiProtocol(val wireValue: String, val displayLabel: String) {
   OPENAI_COMPATIBLE("openai_compatible", "OpenAI-Compatible API"),
   ANTHROPIC_MESSAGES("anthropic_messages", "Anthropic-Compatible API"),
   GOOGLE_GEMINI("google_gemini", "Google Gemini API"),
-  COHERE_CHAT("cohere_chat", "Cohere v2 Chat API"),
+  GOOGLE_AI_STUDIO("google_ai_studio", "Google AI Studio API"),
+  COHERE_CHAT("cohere_chat", "Cohere v2 API"),
+  VOYAGE_AI("voyage_ai", "Voyage Embeddings API"),
+  JINA_AI("jina_ai", "Jina AI API"),
+  BFL_FLUX("bfl_flux", "Black Forest Labs API"),
+  STABILITY_AI("stability_ai", "Stability AI v2beta API"),
+  IDEOGRAM("ideogram", "Ideogram Image API"),
+  FAL_AI("fal_ai", "fal.ai API"),
+  RUNWAY("runway", "Runway Video API"),
+  LUMA("luma", "Luma Dream Machine API"),
+  KLING("kling", "Kling Video API"),
+  REPLICATE("replicate", "Replicate Predictions API"),
+  ELEVENLABS("elevenlabs", "ElevenLabs Audio API"),
+  DEEPGRAM("deepgram", "Deepgram Speech API"),
+  ASSEMBLYAI("assemblyai", "AssemblyAI Audio API"),
+  CARTESIA("cartesia", "Cartesia Sonic API"),
   CUSTOM_REST("custom_rest", "Custom REST API");
 
   companion object {
@@ -40,6 +107,19 @@ enum class AiProtocol(val wireValue: String, val displayLabel: String) {
 
     fun manualFormats(): List<AiProtocol> =
       listOf(OPENAI_COMPATIBLE, ANTHROPIC_MESSAGES, CUSTOM_REST)
+
+    fun defaultAuthSchemeFor(protocol: AiProtocol): AiAuthScheme =
+      when (protocol) {
+        ANTHROPIC_MESSAGES, CARTESIA -> AiAuthScheme.X_API_KEY
+        GOOGLE_GEMINI, GOOGLE_AI_STUDIO -> AiAuthScheme.X_GOOG_API_KEY
+        ELEVENLABS -> AiAuthScheme.XI_API_KEY
+        DEEPGRAM -> AiAuthScheme.TOKEN
+        ASSEMBLYAI -> AiAuthScheme.RAW_AUTHORIZATION
+        FAL_AI -> AiAuthScheme.KEY_PREFIX
+        BFL_FLUX -> AiAuthScheme.X_KEY
+        IDEOGRAM -> AiAuthScheme.API_KEY_HEADER
+        else -> AiAuthScheme.BEARER
+      }
   }
 }
 
@@ -51,6 +131,8 @@ data class AiModelConfig(
   val baseUrl: String = "",
   val resolvedProviderName: String = "",
   val resolvedProtocol: AiProtocol = AiProtocol.OPENAI_COMPATIBLE,
+  val authScheme: AiAuthScheme = AiProtocol.defaultAuthSchemeFor(resolvedProtocol),
+  val capabilities: Set<AiCapability> = setOf(AiCapability.CHAT),
   val customHeaders: Map<String, String> = emptyMap(),
   val maskedKeyHint: String = "",
   val hasKey: Boolean = false,
@@ -62,13 +144,18 @@ data class AiModelConfig(
   val lastErrorMessage: String? = null,
 ) {
   val requiresApiKey: Boolean
-    get() = !providerId.equals("ollama", ignoreCase = true)
+    get() = authScheme != AiAuthScheme.NONE && !providerId.equals("ollama", ignoreCase = true)
 
   val isVerifiedConnected: Boolean
     get() = status == AiModelConnectionStatus.CONNECTED && (hasKey || !requiresApiKey)
 
   val isUsableForInference: Boolean
     get() = isVerifiedConnected && isActive
+
+  val isChatCapable: Boolean
+    get() = AiCapability.CHAT in capabilities || AiCapability.CODING in capabilities
+
+  fun supports(capability: AiCapability): Boolean = capability in capabilities
 
   fun secretAlias(): String = "ai_model_$id"
 
@@ -84,6 +171,8 @@ data class AiModelConfig(
     customHeaders.forEach { (k, v) ->
       if (k.isNotBlank()) headersJson.put(k, v)
     }
+    val capsArray = JSONArray()
+    capabilities.forEach { cap -> capsArray.put(cap.wireValue) }
     return JSONObject()
       .put("id", id)
       .put("mode", mode.wireValue)
@@ -92,6 +181,8 @@ data class AiModelConfig(
       .put("baseUrl", baseUrl)
       .put("resolvedProviderName", resolvedProviderName)
       .put("resolvedProtocol", resolvedProtocol.wireValue)
+      .put("authScheme", authScheme.wireValue)
+      .put("capabilities", capsArray)
       .put("customHeaders", headersJson)
       .put("maskedKeyHint", maskedKeyHint)
       .put("hasKey", hasKey)
@@ -110,6 +201,7 @@ data class AiModelConfig(
       val modelName = obj.optString("modelName").trim()
       if (id.isBlank() || modelName.isBlank()) return null
       val providerId = obj.optString("providerId").trim()
+      val protocol = AiProtocol.fromWire(obj.optString("resolvedProtocol"))
       val rawStatus = AiModelConnectionStatus.fromWire(obj.optString("status"))
       val safeStatus =
         if (rawStatus == AiModelConnectionStatus.TESTING) AiModelConnectionStatus.NOT_TESTED else rawStatus
@@ -135,8 +227,21 @@ data class AiModelConfig(
             }
           }
         }
+      val parsedCapabilities =
+        buildSet {
+          val arr = obj.optJSONArray("capabilities")
+          if (arr != null) {
+            for (i in 0 until arr.length()) {
+              AiCapability.fromWire(arr.optString(i))?.let(::add)
+            }
+          }
+        }.ifEmpty { setOf(AiCapability.CHAT) }
+      val authScheme =
+        AiAuthScheme.fromWire(obj.optString("authScheme"))
+          ?: if (providerId.equals("ollama", ignoreCase = true)) AiAuthScheme.NONE
+          else AiProtocol.defaultAuthSchemeFor(protocol)
       val hasKey = obj.optBoolean("hasKey", false)
-      val requiresKey = !providerId.equals("ollama", ignoreCase = true)
+      val requiresKey = authScheme != AiAuthScheme.NONE && !providerId.equals("ollama", ignoreCase = true)
       val verifiedConnected = safeStatus == AiModelConnectionStatus.CONNECTED && (hasKey || !requiresKey)
       return AiModelConfig(
         id = id,
@@ -145,7 +250,9 @@ data class AiModelConfig(
         modelName = modelName,
         baseUrl = obj.optString("baseUrl").trim(),
         resolvedProviderName = obj.optString("resolvedProviderName").trim(),
-        resolvedProtocol = AiProtocol.fromWire(obj.optString("resolvedProtocol")),
+        resolvedProtocol = protocol,
+        authScheme = authScheme,
+        capabilities = parsedCapabilities,
         customHeaders = parsedHeaders,
         maskedKeyHint = obj.optString("maskedKeyHint").trim(),
         hasKey = hasKey,
@@ -174,8 +281,14 @@ data class AiModelConfig(
     fun serializeList(list: List<AiModelConfig>): String =
       JSONArray(list.map { it.toJson() }).toString()
 
-    fun resolveDefaultModel(models: List<AiModelConfig>): AiModelConfig? =
-      models.firstOrNull { it.isDefault && it.isUsableForInference }
-        ?: models.firstOrNull { it.isUsableForInference }
+    fun resolveDefaultModel(
+      models: List<AiModelConfig>,
+      requiredCapability: AiCapability? = null,
+    ): AiModelConfig? {
+      val candidates =
+        if (requiredCapability == null) models.filter { it.isUsableForInference }
+        else models.filter { it.isUsableForInference && it.supports(requiredCapability) }
+      return candidates.firstOrNull { it.isDefault } ?: candidates.firstOrNull()
+    }
   }
 }

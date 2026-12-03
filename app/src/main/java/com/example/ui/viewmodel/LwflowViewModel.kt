@@ -15,6 +15,7 @@ import com.example.data.remote.ChromeDiscoverFeedService
 import com.example.data.remote.LwflowBackendClient
 import com.example.data.remote.McpDiscoveryResult
 import com.example.data.remote.ai.AiAttachmentPayload
+import com.example.data.remote.ai.AiCatalogModel
 import com.example.data.remote.ai.AiConnectionTestResult
 import com.example.data.remote.ai.AiGeneratedImageResult
 import com.example.data.remote.ai.AiModelService
@@ -29,6 +30,8 @@ import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
 import com.example.domain.engine.WorkflowEngine
 import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiAuthScheme
+import com.example.domain.model.AiCapability
 import com.example.domain.model.AiChatConversation
 import com.example.domain.model.AiChatMessage
 import com.example.domain.model.AiConnectionMode
@@ -325,6 +328,15 @@ class LwflowViewModel(
 
   private val _testingConnectionMode = MutableStateFlow<AiConnectionMode?>(null)
   val testingConnectionMode: StateFlow<AiConnectionMode?> = _testingConnectionMode.asStateFlow()
+
+  private val _discoveredModelsByProvider = MutableStateFlow<Map<String, List<AiCatalogModel>>>(emptyMap())
+  val discoveredModelsByProvider: StateFlow<Map<String, List<AiCatalogModel>>> = _discoveredModelsByProvider.asStateFlow()
+
+  private val _fetchingModelsProviderId = MutableStateFlow<String?>(null)
+  val fetchingModelsProviderId: StateFlow<String?> = _fetchingModelsProviderId.asStateFlow()
+
+  private val _discoveryErrorByProvider = MutableStateFlow<Map<String, String>>(emptyMap())
+  val discoveryErrorByProvider: StateFlow<Map<String, String>> = _discoveryErrorByProvider.asStateFlow()
 
   private val _testingSingleNodeId = MutableStateFlow<String?>(null)
   val testingSingleNodeId: StateFlow<String?> = _testingSingleNodeId.asStateFlow()
@@ -2976,6 +2988,40 @@ class LwflowViewModel(
     }
   }
 
+  fun fetchProviderModels(
+    providerId: String,
+    rawBaseUrl: String = "",
+    rawApiKey: String = "",
+    editingModelId: String? = null,
+    authScheme: AiAuthScheme? = null,
+  ) {
+    if (providerId.isBlank() || _fetchingModelsProviderId.value != null) return
+    viewModelScope.launch {
+      _fetchingModelsProviderId.value = providerId
+      _discoveryErrorByProvider.update { it - providerId }
+      try {
+        val result =
+          aiModelService.fetchProviderModels(
+            providerId = providerId,
+            rawBaseUrl = rawBaseUrl,
+            rawApiKey = rawApiKey,
+            editingModelId = editingModelId,
+            existingModels = aiModels.value,
+            authScheme = authScheme,
+          )
+        _discoveredModelsByProvider.update { it + (providerId to result.models) }
+        val err = result.errorMessage
+        if (!err.isNullOrBlank()) {
+          _discoveryErrorByProvider.update { it + (providerId to err) }
+        } else if (result.usedLiveApi) {
+          _snackbarMessage.value = "Loaded ${result.models.size} verified models"
+        }
+      } finally {
+        _fetchingModelsProviderId.value = null
+      }
+    }
+  }
+
   fun saveAndTestAiModel(
     editingModelId: String?,
     mode: AiConnectionMode,
@@ -2985,6 +3031,9 @@ class LwflowViewModel(
     providerId: String = "",
     apiFormat: AiProtocol? = null,
     customHeaders: Map<String, String> = emptyMap(),
+    customProviderName: String = "",
+    authScheme: AiAuthScheme? = null,
+    capabilities: Set<AiCapability>? = null,
     onCompleted: (SaveModelOutcome) -> Unit = {},
   ) {
     if (_testingConnectionMode.value != null || _testingAiModelId.value != null) return
@@ -3003,10 +3052,16 @@ class LwflowViewModel(
             providerId = providerId,
             apiFormat = apiFormat,
             customHeaders = customHeaders,
+            customProviderName = customProviderName,
+            authScheme = authScheme,
+            capabilities = capabilities,
           )
         if (outcome.validationError == null) {
           preferences.saveAiProvidersRaw(AiModelConfig.serializeList(outcome.updatedModels))
-          val defaultName = AiModelConfig.resolveDefaultModel(outcome.updatedModels)?.modelName.orEmpty()
+          val defaultName =
+            (AiModelConfig.resolveDefaultModel(outcome.updatedModels, AiCapability.CHAT)
+              ?: AiModelConfig.resolveDefaultModel(outcome.updatedModels))
+              ?.modelName.orEmpty()
           preferences.setAiDefaultModelId(defaultName)
           val saved = outcome.savedConfig
           val test = outcome.testResult
@@ -3923,7 +3978,7 @@ class LwflowViewModel(
     preferredModelIdOrName: String? = aiPreferences.value.defaultModelId,
     aspectRatio: String = "16:9",
     durationSeconds: Int = 5,
-    modelOverride: String? = "veo-2.0-generate-001",
+    modelOverride: String? = null,
   ) {
     val cleanPrompt = prompt.trim()
     if (cleanPrompt.isEmpty() || _aiMediaState.value.isGeneratingVideo) return
@@ -3943,8 +3998,8 @@ class LwflowViewModel(
         if (localRes.isSuccess) {
           val job = localRes.getOrThrow()
           _aiMediaState.update { it.copy(isGeneratingVideo = false, videoJob = job, backendJobId = null, errorMessage = null) }
-          recordAiUsage(job.modelUsed.ifBlank { "veo" }, "AI Video Gen", true, System.currentTimeMillis() - started)
-          _snackbarMessage.value = "Started Veo video generation job"
+          recordAiUsage(job.modelUsed.ifBlank { "video" }, "AI Video Gen", true, System.currentTimeMillis() - started)
+          _snackbarMessage.value = "Started video generation job (${job.modelUsed.ifBlank { "video" }})"
           return@launch
         }
         val creds = readBackendCredentials()
@@ -3980,13 +4035,13 @@ class LwflowViewModel(
               )
             }
             recordAiUsage(job.modelUsed, "AI Video Gen", true, System.currentTimeMillis() - started)
-            _snackbarMessage.value = "Queued backend Veo video job"
+            _snackbarMessage.value = "Queued backend video job"
             return@launch
           }
         }
-        val msg = localRes.exceptionOrNull()?.localizedMessage ?: "Connect a Google Gemini API key (or LWflow Server) for video generation."
+        val msg = localRes.exceptionOrNull()?.localizedMessage ?: "Connect a video-capable provider in AI Models (Gemini, AI Studio, Runway, Luma, Kling, Replicate)."
         _aiMediaState.update { it.copy(isGeneratingVideo = false, errorMessage = msg) }
-        recordAiUsage("veo", "AI Video Gen", false, System.currentTimeMillis() - started)
+        recordAiUsage("video", "AI Video Gen", false, System.currentTimeMillis() - started)
       } finally {
         _aiMediaState.update { it.copy(isGeneratingVideo = false) }
       }

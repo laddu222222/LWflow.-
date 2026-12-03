@@ -201,12 +201,17 @@ fun AiWorkflowCreatorScreen(
   var editableEnhancedText by remember(enhancedPrompt) {
     mutableStateOf(enhancedPrompt?.structuredPrompt.orEmpty())
   }
-  val modelChoices =
+  val chatCapableModels =
     remember(aiModels) {
-      val names = aiModels.filter { it.isUsableForInference }.map { it.modelName.trim() }.filter { it.isNotBlank() }
-      (names + listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")).distinct()
+      aiModels.filter { it.isUsableForInference && it.isChatCapable }
+        .ifEmpty { aiModels.filter { it.isUsableForInference } }
     }
-  var selectedModel by remember(modelChoices) { mutableStateOf(modelChoices.firstOrNull() ?: "gemini-3.8-flash") }
+  val modelChoices =
+    remember(chatCapableModels) {
+      val names = chatCapableModels.map { it.modelName.trim() }.filter { it.isNotBlank() }.distinct()
+      names.ifEmpty { listOf("gemini-2.5-flash") }
+    }
+  var selectedModel by remember(modelChoices) { mutableStateOf(modelChoices.firstOrNull() ?: "gemini-2.5-flash") }
   var isExpanded by remember { mutableStateOf(false) }
   var isVoiceListening by remember { mutableStateOf(false) }
   var voiceStatusNote by remember { mutableStateOf<String?>(null) }
@@ -766,8 +771,10 @@ fun AiWorkflowCreatorScreen(
                       onDismissRequest = { showModelMenu = false },
                     ) {
                       modelChoices.forEach { model ->
+                        val matched = chatCapableModels.firstOrNull { it.modelName.equals(model, ignoreCase = true) }
+                        val label = matched?.resolvedProviderName?.takeIf { it.isNotBlank() }?.let { "$model · $it" } ?: model
                         DropdownMenuItem(
-                          text = { Text(model) },
+                          text = { Text(label) },
                           onClick = {
                             selectedModel = model
                             showModelMenu = false

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,6 +40,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,25 +66,34 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.remote.ai.AiCatalogModel
 import com.example.data.remote.ai.AiCatalogProvider
 import com.example.data.remote.ai.AiProviderRegistry
 import com.example.data.remote.ai.SaveModelOutcome
+import com.example.domain.model.AiAuthScheme
+import com.example.domain.model.AiCapability
 import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionStatus
 import com.example.domain.model.AiProtocol
+import com.example.domain.model.AiProviderCategory
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
 import com.example.ui.components.isDarkSurfaceTheme
 import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.GlassBorderSubtle
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonViolet
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private sealed interface ConnectFilterMode {
+  data object Popular : ConnectFilterMode
+  data object AllProviders : ConnectFilterMode
+  data class Category(val category: AiProviderCategory) : ConnectFilterMode
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +119,30 @@ fun AiModelsScreen(
   onDeleteModel: (modelId: String) -> Unit,
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
+  discoveredModelsByProvider: Map<String, List<AiCatalogModel>> = emptyMap(),
+  fetchingModelsProviderId: String? = null,
+  discoveryErrorByProvider: Map<String, String> = emptyMap(),
+  onFetchProviderModels: (
+    providerId: String,
+    rawBaseUrl: String,
+    rawApiKey: String,
+    editingModelId: String?,
+    authScheme: AiAuthScheme,
+  ) -> Unit = { _, _, _, _, _ -> },
+  onSaveAndTestConfigured: ((
+    editingModelId: String?,
+    mode: AiConnectionMode,
+    modelName: String,
+    rawApiKey: String,
+    rawBaseUrl: String,
+    providerId: String,
+    apiFormat: AiProtocol?,
+    customHeaders: Map<String, String>,
+    customProviderName: String,
+    authScheme: AiAuthScheme?,
+    capabilities: Set<AiCapability>?,
+    onCompleted: (SaveModelOutcome) -> Unit,
+  ) -> Unit)? = null,
 ) {
   BackHandler(onBack = onBack)
 
@@ -116,10 +152,46 @@ fun AiModelsScreen(
   var showManualSheet by remember { mutableStateOf(false) }
   var editingManualModel by remember { mutableStateOf<AiModelConfig?>(null) }
   var deleteTarget by remember { mutableStateOf<AiModelConfig?>(null) }
+  var selectedFilterWire by rememberSaveable { mutableStateOf("popular") }
 
   val totalConnectedCount = remember(models) { models.count { it.isVerifiedConnected } }
-  val popularProviders = remember { AiProviderRegistry.popularProviders }
-  val providerRows = remember(popularProviders) { popularProviders.chunked(2) }
+  val selectedFilterMode =
+    remember(selectedFilterWire) {
+      when (selectedFilterWire) {
+        "popular" -> ConnectFilterMode.Popular
+        "all" -> ConnectFilterMode.AllProviders
+        else ->
+          AiProviderCategory.entries
+            .firstOrNull { it.wireValue == selectedFilterWire }
+            ?.let { ConnectFilterMode.Category(it) }
+            ?: ConnectFilterMode.Popular
+      }
+    }
+
+  val displayedProviders =
+    remember(selectedFilterMode) {
+      when (selectedFilterMode) {
+        ConnectFilterMode.Popular -> {
+          // Always show both Google Gemini and Google AI Studio at the top under Google,
+          // alongside the popular provider roster.
+          val googleStudio = AiProviderRegistry.findProviderById("google_ai_studio")
+          val popular = AiProviderRegistry.popularProviders
+          if (googleStudio != null && popular.none { it.id == googleStudio.id }) {
+            buildList {
+              popular.firstOrNull { it.id == "gemini" }?.let { add(it) }
+              add(googleStudio)
+              popular.filterNot { it.id == "gemini" }.forEach { add(it) }
+            }
+          } else {
+            popular
+          }
+        }
+        ConnectFilterMode.AllProviders -> AiProviderRegistry.allProviders
+        is ConnectFilterMode.Category -> AiProviderRegistry.providersByCategory(selectedFilterMode.category)
+      }
+    }
+
+  val providerRows = remember(displayedProviders) { displayedProviders.chunked(2) }
   val isBusy = testingModelId != null || testingMode != null
 
   Scaffold(
@@ -132,7 +204,7 @@ fun AiModelsScreen(
           Column {
             Text("AI Models", fontWeight = FontWeight.Bold)
             Text(
-              text = "Manage your AI model connections.",
+              text = "40 verified providers across 7 capabilities",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -181,7 +253,7 @@ fun AiModelsScreen(
                 color = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
               )
               Text(
-                text = "Popular AI providers with auto-configured endpoints",
+                text = "Tap any provider to view verified models & configure API auth",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -199,6 +271,40 @@ fun AiModelsScreen(
           }
         }
 
+        // Category Filter Row (Popular | All 40 | 7 Categories)
+        item {
+          LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().testTag("ai_provider_category_row"),
+          ) {
+            item {
+              FilterChip(
+                selected = selectedFilterWire == "popular",
+                onClick = { selectedFilterWire = "popular" },
+                label = { Text("Popular") },
+                modifier = Modifier.testTag("ai_category_chip_popular"),
+              )
+            }
+            item {
+              FilterChip(
+                selected = selectedFilterWire == "all",
+                onClick = { selectedFilterWire = "all" },
+                label = { Text("All (${AiProviderRegistry.allProviders.size})") },
+                modifier = Modifier.testTag("ai_category_chip_all"),
+              )
+            }
+            items(AiProviderRegistry.categories) { category ->
+              val count = AiProviderRegistry.providersByCategory(category).size
+              FilterChip(
+                selected = selectedFilterWire == category.wireValue,
+                onClick = { selectedFilterWire = category.wireValue },
+                label = { Text("${category.displayLabel} ($count)") },
+                modifier = Modifier.testTag("ai_category_chip_${category.wireValue}"),
+              )
+            }
+          }
+        }
+
         items(providerRows, key = { row -> row.joinToString("_") { it.id } }) { rowProviders ->
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -206,8 +312,12 @@ fun AiModelsScreen(
           ) {
             rowProviders.forEach { provider ->
               val status = statusForProvider(provider.id, models)
+              val liveCount =
+                discoveredModelsByProvider[provider.id]?.size?.takeIf { it > 0 }
+                  ?: provider.verifiedModels.size
               PopularProviderCard(
                 provider = provider,
+                modelCount = liveCount,
                 status = status,
                 onClick = {
                   editingProviderModel = models.firstOrNull { it.providerId.equals(provider.id, ignoreCase = true) }
@@ -272,7 +382,7 @@ fun AiModelsScreen(
                   fontWeight = FontWeight.Bold,
                 )
                 Text(
-                  text = "OpenAI-Compatible, Anthropic-Compatible, or Custom REST API with custom headers",
+                  text = "Custom Provider Name, OpenAI/Anthropic/REST format, auth scheme & capabilities",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -330,7 +440,7 @@ fun AiModelsScreen(
             EmptyStateCard(
               icon = Icons.Default.NetworkCheck,
               title = "No AI models connected yet",
-              message = "Select any provider in Connect or choose Add Manually to validate a live model response.",
+              message = "Select any of the 40 providers in Connect or choose Add Manually to validate a live model response.",
             )
           }
         } else {
@@ -365,24 +475,47 @@ fun AiModelsScreen(
     ProviderConnectSheet(
       provider = provider,
       editingConfig = editingProviderModel,
+      discoveredModels = discoveredModelsByProvider[provider.id].orEmpty(),
+      isFetchingModels = fetchingModelsProviderId == provider.id,
+      discoveryError = discoveryErrorByProvider[provider.id],
       isBusy = isBusy,
       isTesting = testingModelId == "pending_${provider.id}" || (editingProviderModel != null && testingModelId == editingProviderModel?.id),
+      onFetchModels = { rawUrl, rawKey, editId, chosenAuth ->
+        onFetchProviderModels(provider.id, rawUrl, rawKey, editId, chosenAuth)
+      },
       onDismiss = {
         activeProviderSheet = null
         editingProviderModel = null
       },
-      onSaveAndTest = { editId, modelName, rawApiKey, rawBaseUrl, onCompleted ->
-        onSaveAndTest(
-          editId,
-          AiConnectionMode.DIRECT_API,
-          modelName,
-          rawApiKey,
-          rawBaseUrl,
-          provider.id,
-          provider.protocol,
-          emptyMap(),
-          onCompleted,
-        )
+      onSaveAndTest = { editId, modelName, rawApiKey, rawBaseUrl, chosenAuth, chosenCaps, customHeaders, onCompleted ->
+        if (onSaveAndTestConfigured != null) {
+          onSaveAndTestConfigured(
+            editId,
+            AiConnectionMode.DIRECT_API,
+            modelName,
+            rawApiKey,
+            rawBaseUrl,
+            provider.id,
+            provider.protocol,
+            customHeaders,
+            provider.name,
+            chosenAuth,
+            chosenCaps,
+            onCompleted,
+          )
+        } else {
+          onSaveAndTest(
+            editId,
+            AiConnectionMode.DIRECT_API,
+            modelName,
+            rawApiKey,
+            rawBaseUrl,
+            provider.id,
+            provider.protocol,
+            customHeaders,
+            onCompleted,
+          )
+        }
       },
     )
   }
@@ -407,18 +540,35 @@ fun AiModelsScreen(
         showManualSheet = false
         editingManualModel = null
       },
-      onSaveAndTest = { editId, modelName, rawApiKey, rawBaseUrl, apiFormat, customHeaders, onCompleted ->
-        onSaveAndTest(
-          editId,
-          AiConnectionMode.CUSTOM,
-          modelName,
-          rawApiKey,
-          rawBaseUrl,
-          "",
-          apiFormat,
-          customHeaders,
-          onCompleted,
-        )
+      onSaveAndTest = { editId, customProviderName, modelName, rawApiKey, rawBaseUrl, apiFormat, chosenAuth, chosenCaps, customHeaders, onCompleted ->
+        if (onSaveAndTestConfigured != null) {
+          onSaveAndTestConfigured(
+            editId,
+            AiConnectionMode.CUSTOM,
+            modelName,
+            rawApiKey,
+            rawBaseUrl,
+            "",
+            apiFormat,
+            customHeaders,
+            customProviderName,
+            chosenAuth,
+            chosenCaps,
+            onCompleted,
+          )
+        } else {
+          onSaveAndTest(
+            editId,
+            AiConnectionMode.CUSTOM,
+            modelName,
+            rawApiKey,
+            rawBaseUrl,
+            "",
+            apiFormat,
+            customHeaders,
+            onCompleted,
+          )
+        }
       },
     )
   }
@@ -452,9 +602,11 @@ fun AiModelsScreen(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PopularProviderCard(
   provider: AiCatalogProvider,
+  modelCount: Int,
   status: AiModelConnectionStatus,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -462,24 +614,24 @@ private fun PopularProviderCard(
   LwflowGlassCard(
     highlightBorder = status == AiModelConnectionStatus.CONNECTED,
     onClick = onClick,
-    modifier = modifier.defaultMinSize(minHeight = 132.dp).testTag("ai_provider_card_${provider.id}"),
+    modifier = modifier.defaultMinSize(minHeight = 136.dp).testTag("ai_provider_card_${provider.id}"),
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth().padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.fillMaxWidth().padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Top,
       ) {
-        ProviderIconBadge(providerId = provider.id, sizeDp = 38)
+        ProviderIconBadge(providerId = provider.id, sizeDp = 34)
         StatusPill(
           label = status.label,
           tone = statusPillTone(status),
         )
       }
-      Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
           text = provider.name,
           style = MaterialTheme.typography.titleSmall,
@@ -495,6 +647,15 @@ private fun PopularProviderCard(
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
         )
+      }
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        StatusPill(label = "$modelCount models", tone = PillTone.NEUTRAL)
+        provider.capabilities.firstOrNull()?.let { primaryCap ->
+          StatusPill(label = primaryCap.label, tone = capabilityTone(primaryCap))
+        }
       }
     }
   }
@@ -546,6 +707,9 @@ private fun SavedModelItemCard(
             )
             StatusPill(label = item.resolvedProtocol.displayLabel, tone = PillTone.NEUTRAL)
             StatusPill(label = item.status.label, tone = statusTone)
+            item.capabilities.forEach { cap ->
+              StatusPill(label = cap.label, tone = capabilityTone(cap))
+            }
             if (item.isVerifiedConnected) {
               StatusPill(
                 label = if (item.isActive) "Active" else "Inactive",
@@ -563,6 +727,9 @@ private fun SavedModelItemCard(
         buildList {
           if (item.baseUrl.isNotBlank()) add(item.baseUrl)
           if (item.maskedKeyHint.isNotBlank()) add("Key ${item.maskedKeyHint}")
+          if (item.authScheme != AiProtocol.defaultAuthSchemeFor(item.resolvedProtocol)) {
+            add("Auth: ${item.authScheme.displayLabel}")
+          }
           if (item.customHeaders.isNotEmpty()) add("${item.customHeaders.size} custom header(s)")
         }
       if (metaParts.isNotEmpty()) {

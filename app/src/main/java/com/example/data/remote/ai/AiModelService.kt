@@ -1,6 +1,8 @@
 package com.example.data.remote.ai
 
 import com.example.data.security.AndroidKeystoreVault
+import com.example.domain.model.AiAuthScheme
+import com.example.domain.model.AiCapability
 import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionStatus
@@ -35,6 +37,34 @@ class AiModelService(
   private val secretStore: AiSecretStore,
   private val adapterRouter: AiAdapterRouter = AiAdapterRouter(),
 ) {
+  suspend fun fetchProviderModels(
+    providerId: String,
+    rawBaseUrl: String = "",
+    rawApiKey: String = "",
+    editingModelId: String? = null,
+    existingModels: List<AiModelConfig> = emptyList(),
+    authScheme: AiAuthScheme? = null,
+    customHeaders: Map<String, String> = emptyMap(),
+  ): AiModelDiscoveryResult {
+    val provider =
+      AiProviderRegistry.findProviderById(providerId)
+        ?: return AiModelDiscoveryResult(providerId = providerId, models = emptyList(), usedLiveApi = false, errorMessage = "Unknown provider.")
+    val cleanKey =
+      rawApiKey.trim().ifBlank {
+        editingModelId?.let { id ->
+          existingModels.firstOrNull { it.id == id }?.let { secretStore.readSecret(it.secretAlias())?.trim() }
+        }.orEmpty()
+      }
+    val validHeaders = AiProviderRegistry.validateCustomHeaders(customHeaders).getOrElse { emptyMap() }
+    return adapterRouter.fetchAvailableModels(
+      provider = provider,
+      endpointBaseUrl = rawBaseUrl.trim().ifBlank { provider.defaultBaseUrl },
+      apiKey = cleanKey,
+      authScheme = authScheme ?: provider.authScheme,
+      customHeaders = provider.defaultHeaders + validHeaders,
+    )
+  }
+
   suspend fun saveAndTestModel(
     existingModels: List<AiModelConfig>,
     editingModelId: String?,
@@ -45,10 +75,14 @@ class AiModelService(
     providerId: String = "",
     apiFormat: AiProtocol? = null,
     customHeaders: Map<String, String> = emptyMap(),
+    customProviderName: String = "",
+    authScheme: AiAuthScheme? = null,
+    capabilities: Set<AiCapability>? = null,
   ): SaveModelOutcome {
     val cleanModel = modelName.trim()
     val cleanKey = rawApiKey.trim()
     val cleanProviderId = providerId.trim()
+    val cleanProviderLabel = customProviderName.trim()
     if (cleanModel.isEmpty()) {
       return SaveModelOutcome(
         updatedModels = existingModels,
@@ -71,7 +105,14 @@ class AiModelService(
 
     val existingTarget = editingModelId?.let { id -> existingModels.firstOrNull { it.id == id } }
     val catalogProvider = AiProviderRegistry.findProviderById(cleanProviderId)
-    val requiresKey = catalogProvider?.requiresApiKey ?: true
+    val chosenAuthScheme =
+      authScheme ?: catalogProvider?.authScheme ?: AiProtocol.defaultAuthSchemeFor(apiFormat ?: AiProtocol.OPENAI_COMPATIBLE)
+    val requiresKey =
+      when {
+        chosenAuthScheme == AiAuthScheme.NONE -> false
+        catalogProvider != null -> catalogProvider.requiresApiKey
+        else -> true
+      }
 
     if (requiresKey && cleanKey.isEmpty() && (existingTarget == null || !existingTarget.hasKey)) {
       return SaveModelOutcome(
@@ -88,13 +129,11 @@ class AiModelService(
 
     when {
       catalogProvider != null -> {
-        val candidateUrl =
-          if (catalogProvider.allowCustomBaseUrl && rawBaseUrl.isNotBlank()) rawBaseUrl
-          else catalogProvider.defaultBaseUrl
+        val candidateUrl = rawBaseUrl.trim().ifBlank { catalogProvider.defaultBaseUrl }
         val urlCheck =
           AiProviderRegistry.validateCustomEndpointUrl(
             rawUrl = candidateUrl,
-            allowLocalHttp = catalogProvider.id == "ollama" || catalogProvider.allowCustomBaseUrl,
+            allowLocalHttp = catalogProvider.id == "ollama" || catalogProvider.allowCustomBaseUrl || !requiresKey,
             stripOpenAiSuffix = catalogProvider.protocol == AiProtocol.OPENAI_COMPATIBLE,
           )
         if (urlCheck.isFailure) {
@@ -115,7 +154,7 @@ class AiModelService(
         val urlCheck =
           AiProviderRegistry.validateCustomEndpointUrl(
             rawUrl = rawBaseUrl,
-            allowLocalHttp = false,
+            allowLocalHttp = !requiresKey,
             stripOpenAiSuffix = chosenFormat == AiProtocol.OPENAI_COMPATIBLE,
           )
         if (urlCheck.isFailure) {
@@ -128,11 +167,13 @@ class AiModelService(
         }
         normalizedUrl = urlCheck.getOrThrow()
         providerName =
-          when (chosenFormat) {
-            AiProtocol.OPENAI_COMPATIBLE -> "Manual OpenAI-Compatible"
-            AiProtocol.ANTHROPIC_MESSAGES -> "Manual Anthropic-Compatible"
-            AiProtocol.CUSTOM_REST -> "Manual Custom REST"
-            else -> chosenFormat.displayLabel
+          cleanProviderLabel.ifBlank {
+            when (chosenFormat) {
+              AiProtocol.OPENAI_COMPATIBLE -> "Manual OpenAI-Compatible"
+              AiProtocol.ANTHROPIC_MESSAGES -> "Manual Anthropic-Compatible"
+              AiProtocol.CUSTOM_REST -> "Manual Custom REST"
+              else -> chosenFormat.displayLabel
+            }
           }
         protocol = chosenFormat
       }
@@ -154,6 +195,10 @@ class AiModelService(
       }
     }
 
+    val detectedCapabilities =
+      capabilities?.takeIf { it.isNotEmpty() }
+        ?: AiProviderRegistry.detectModelCapabilities(catalogProvider?.id ?: cleanProviderId, cleanModel)
+
     val candidateDraft =
       (existingTarget ?: AiModelConfig(mode = mode, modelName = cleanModel)).copy(
         mode = mode,
@@ -162,6 +207,8 @@ class AiModelService(
         baseUrl = normalizedUrl,
         resolvedProviderName = providerName,
         resolvedProtocol = protocol,
+        authScheme = chosenAuthScheme,
+        capabilities = detectedCapabilities,
         customHeaders = validHeaders,
       )
 
@@ -400,23 +447,38 @@ class AiModelService(
   fun resolveUsableModel(
     models: List<AiModelConfig>,
     preferredIdOrName: String? = null,
+    requiredCapability: AiCapability? = null,
+    strictCapabilityMatch: Boolean = false,
   ): Result<AiModelConfig> {
     val cleanPref = preferredIdOrName?.trim().orEmpty()
     val usable = models.filter { it.isUsableForInference }
     if (usable.isEmpty()) {
       return Result.failure(NoConnectedAiModelException())
     }
+    val hasExplicitCapable = requiredCapability != null && usable.any { it.supports(requiredCapability) }
+    val capabilityFiltered =
+      if (hasExplicitCapable) {
+        usable.filter { it.supports(requiredCapability!!) }
+      } else {
+        usable
+      }
     val matched =
       if (cleanPref.isNotEmpty()) {
-        usable.firstOrNull { it.id == cleanPref }
-          ?: usable.firstOrNull { it.modelName.equals(cleanPref, ignoreCase = true) }
+        capabilityFiltered.firstOrNull { it.id == cleanPref }
+          ?: capabilityFiltered.firstOrNull { it.modelName.equals(cleanPref, ignoreCase = true) }
+          ?: if (!strictCapabilityMatch || !hasExplicitCapable) {
+            usable.firstOrNull { it.id == cleanPref }
+              ?: usable.firstOrNull { it.modelName.equals(cleanPref, ignoreCase = true) }
+          } else {
+            null
+          }
       } else {
         null
       }
     return Result.success(
       matched
-        ?: usable.firstOrNull { it.isDefault }
-        ?: usable.first()
+        ?: capabilityFiltered.firstOrNull { it.isDefault }
+        ?: capabilityFiltered.first()
     )
   }
 
@@ -429,7 +491,8 @@ class AiModelService(
     maxTokens: Int = 2048,
     expectJson: Boolean = false,
   ): Result<AiGenerationResponse> {
-    val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
+    val chatUsable = models.filter { it.isUsableForInference && it.isChatCapable }.ifEmpty { models }
+    val resolved = resolveUsableModel(chatUsable, preferredIdOrName, AiCapability.CHAT).getOrElse { return Result.failure(it) }
     val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
     if (resolved.requiresApiKey && apiKey.isEmpty()) {
       return Result.failure(
@@ -455,7 +518,19 @@ class AiModelService(
     size: String = "1024x1024",
     modelOverride: String? = null,
   ): Result<AiGeneratedImageResult> {
-    val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
+    val imageCandidates =
+      models.filter {
+        it.isUsableForInference &&
+          (it.supports(AiCapability.IMAGE) ||
+            it.resolvedProtocol in setOf(AiProtocol.GOOGLE_GEMINI, AiProtocol.GOOGLE_AI_STUDIO, AiProtocol.OPENAI_COMPATIBLE))
+      }.ifEmpty { models }
+    val resolved =
+      resolveUsableModel(
+        models = imageCandidates,
+        preferredIdOrName = preferredIdOrName,
+        requiredCapability = AiCapability.IMAGE,
+        strictCapabilityMatch = true,
+      ).getOrElse { return Result.failure(it) }
     val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
     if (resolved.requiresApiKey && apiKey.isEmpty()) {
       return Result.failure(
@@ -480,7 +555,19 @@ class AiModelService(
     durationSeconds: Int = 5,
     modelOverride: String? = null,
   ): Result<AiVideoJobResult> {
-    val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
+    val videoCandidates =
+      models.filter {
+        it.isUsableForInference &&
+          (it.supports(AiCapability.VIDEO) ||
+            it.resolvedProtocol in setOf(AiProtocol.GOOGLE_GEMINI, AiProtocol.GOOGLE_AI_STUDIO))
+      }.ifEmpty { models }
+    val resolved =
+      resolveUsableModel(
+        models = videoCandidates,
+        preferredIdOrName = preferredIdOrName,
+        requiredCapability = AiCapability.VIDEO,
+        strictCapabilityMatch = true,
+      ).getOrElse { return Result.failure(it) }
     val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
     if (resolved.requiresApiKey && apiKey.isEmpty()) {
       return Result.failure(
@@ -502,7 +589,13 @@ class AiModelService(
     preferredIdOrName: String? = null,
     operationName: String,
   ): Result<AiVideoJobResult> {
-    val resolved = resolveUsableModel(models, preferredIdOrName).getOrElse { return Result.failure(it) }
+    val resolved =
+      resolveUsableModel(
+        models = models,
+        preferredIdOrName = preferredIdOrName,
+        requiredCapability = AiCapability.VIDEO,
+        strictCapabilityMatch = true,
+      ).getOrElse { return Result.failure(it) }
     val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
     return adapterRouter.pollVideoGeneration(
       config = resolved,

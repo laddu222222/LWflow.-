@@ -66,7 +66,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.AiCapability
 import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiProtocol
 import com.example.ui.components.LwflowGlassCanvas
 import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PrimaryGradientButton
@@ -80,9 +82,9 @@ fun AiMediaStudioScreen(
   mediaState: AiMediaStudioState,
   configuredModels: List<AiModelConfig>,
   selectedModelName: String,
-  onGenerateImage: (prompt: String, aspectRatio: String, size: String) -> Unit,
-  onGenerateVideo: (prompt: String, aspectRatio: String, durationSeconds: Int) -> Unit,
-  onPollVideoStatus: () -> Unit,
+  onGenerateImage: (prompt: String, aspectRatio: String, size: String, modelIdOrName: String?) -> Unit,
+  onGenerateVideo: (prompt: String, aspectRatio: String, durationSeconds: Int, modelIdOrName: String?) -> Unit,
+  onPollVideoStatus: (modelIdOrName: String?) -> Unit,
   onClearError: () -> Unit,
   onOpenAiModels: () -> Unit,
   onBack: () -> Unit,
@@ -96,7 +98,45 @@ fun AiMediaStudioScreen(
   var videoDuration by rememberSaveable { mutableIntStateOf(5) }
   var savedGalleryStatus by remember { mutableStateOf<String?>(null) }
 
+  val imageModels =
+    remember(configuredModels) {
+      configuredModels.filter {
+        it.isUsableForInference &&
+          (it.supports(AiCapability.IMAGE) ||
+            it.resolvedProtocol in setOf(AiProtocol.GOOGLE_GEMINI, AiProtocol.GOOGLE_AI_STUDIO, AiProtocol.OPENAI_COMPATIBLE))
+      }
+    }
+  val videoModels =
+    remember(configuredModels) {
+      configuredModels.filter {
+        it.isUsableForInference &&
+          (it.supports(AiCapability.VIDEO) ||
+            it.resolvedProtocol in setOf(AiProtocol.GOOGLE_GEMINI, AiProtocol.GOOGLE_AI_STUDIO))
+      }
+    }
+
+  var chosenImageModelId by remember(imageModels, selectedModelName) {
+    mutableStateOf(
+      imageModels.firstOrNull { it.supports(AiCapability.IMAGE) }?.id
+        ?: imageModels.firstOrNull { it.modelName == selectedModelName }?.id
+        ?: imageModels.firstOrNull()?.id
+    )
+  }
+  var chosenVideoModelId by remember(videoModels, selectedModelName) {
+    mutableStateOf(
+      videoModels.firstOrNull { it.supports(AiCapability.VIDEO) }?.id
+        ?: videoModels.firstOrNull { it.modelName == selectedModelName }?.id
+        ?: videoModels.firstOrNull()?.id
+    )
+  }
+
   val usableCount = configuredModels.count { it.isUsableForInference }
+  val activeTabModelLabel =
+    if (selectedTab == 0) {
+      imageModels.firstOrNull { it.id == chosenImageModelId }?.let { "${it.resolvedProviderName}: ${it.modelName}" }
+    } else {
+      videoModels.firstOrNull { it.id == chosenVideoModelId }?.let { "${it.resolvedProviderName}: ${it.modelName}" }
+    }
 
   LwflowGlassCanvas {
     Scaffold(
@@ -108,8 +148,10 @@ fun AiMediaStudioScreen(
             Column {
               Text("AI Media Studio", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
               Text(
-                if (usableCount > 0) "Active: ${selectedModelName.ifBlank { configuredModels.firstOrNull { it.isUsableForInference }?.modelName ?: "Connected" }}"
-                else "Configure Gemini or OpenAI key in AI Models",
+                text =
+                  activeTabModelLabel
+                    ?: if (usableCount > 0) "Active: ${selectedModelName.ifBlank { "Connected" }}"
+                    else "Configure Image/Video provider in AI Models",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -185,10 +227,22 @@ fun AiMediaStudioScreen(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
               Text("AI Image Generation", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
               Text(
-                "Generates real images via your connected Google Gemini / Imagen or OpenAI model (or connected LWflow Backend).",
+                "Generates images via connected image providers (Black Forest Labs FLUX, Stability AI, Ideogram, fal.ai, OpenAI, Google Gemini, AI Studio).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+              if (imageModels.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  items(imageModels.size) { idx ->
+                    val m = imageModels[idx]
+                    FilterChip(
+                      selected = chosenImageModelId == m.id,
+                      onClick = { chosenImageModelId = m.id },
+                      label = { Text("${m.modelName} (${m.resolvedProviderName})") },
+                    )
+                  }
+                }
+              }
               OutlinedTextField(
                 value = imagePrompt,
                 onValueChange = { imagePrompt = it },
@@ -216,7 +270,7 @@ fun AiMediaStudioScreen(
                       else -> "1024x1024"
                     }
                   savedGalleryStatus = null
-                  onGenerateImage(imagePrompt, imageAspect, size)
+                  onGenerateImage(imagePrompt, imageAspect, size, chosenImageModelId)
                 },
                 enabled = imagePrompt.isNotBlank() && !mediaState.isGeneratingImage,
                 modifier = Modifier.fillMaxWidth().testTag("media_generate_image_btn"),
@@ -297,12 +351,24 @@ fun AiMediaStudioScreen(
         } else {
           LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-              Text("AI Video Generation (Gemini Veo)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+              Text("AI Video Generation", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
               Text(
-                "Starts an asynchronous Veo video generation job via your Gemini API key or connected LWflow Server.",
+                "Starts an asynchronous video generation job via connected video providers (Gemini Veo, Google AI Studio, Runway, Luma, Kling, Replicate).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+              if (videoModels.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  items(videoModels.size) { idx ->
+                    val m = videoModels[idx]
+                    FilterChip(
+                      selected = chosenVideoModelId == m.id,
+                      onClick = { chosenVideoModelId = m.id },
+                      label = { Text("${m.modelName} (${m.resolvedProviderName})") },
+                    )
+                  }
+                }
+              }
               OutlinedTextField(
                 value = videoPrompt,
                 onValueChange = { videoPrompt = it },
@@ -330,7 +396,7 @@ fun AiMediaStudioScreen(
                 }
               }
               PrimaryGradientButton(
-                onClick = { onGenerateVideo(videoPrompt, videoAspect, videoDuration) },
+                onClick = { onGenerateVideo(videoPrompt, videoAspect, videoDuration, chosenVideoModelId) },
                 enabled = videoPrompt.isNotBlank() && !mediaState.isGeneratingVideo,
                 modifier = Modifier.fillMaxWidth().testTag("media_generate_video_btn"),
               ) {
@@ -360,7 +426,7 @@ fun AiMediaStudioScreen(
                 }
                 if (job.status == "PROCESSING") {
                   OutlinedButton(
-                    onClick = onPollVideoStatus,
+                    onClick = { onPollVideoStatus(chosenVideoModelId) },
                     enabled = !mediaState.isPollingVideo,
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("media_poll_video_btn"),
                   ) {

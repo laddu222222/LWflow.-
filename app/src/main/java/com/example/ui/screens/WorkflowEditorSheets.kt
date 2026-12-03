@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AutomationRepository
 import com.example.domain.engine.AiWorkflowGenerator
+import com.example.domain.model.AiModelConfig
 import com.example.domain.model.HttpMethodType
 import com.example.domain.model.NodeCatalogItem
 import com.example.domain.model.NodeCategoryCatalog
@@ -266,6 +267,7 @@ fun NodeInspectorSheet(
   onRemoveConnection: (String) -> Unit,
   onTestSingleNode: (WorkflowNode, String, (AutomationRepository.SingleNodeTestResult) -> Unit) -> Unit = { _, _, _ -> },
   onSuggestNodeField: (WorkflowNode, String, String, (AiWorkflowGenerator.AiFieldSuggestion) -> Unit) -> Unit = { _, _, _, _ -> },
+  aiModels: List<AiModelConfig> = emptyList(),
 ) {
   var selectedTab by remember(node.id) { mutableIntStateOf(0) }
   var label by remember(node.id) { mutableStateOf(node.label) }
@@ -486,6 +488,26 @@ fun NodeInspectorSheet(
             }
           }
 
+          if (node.type == WorkflowNodeType.AI_MODEL || node.type == WorkflowNodeType.AI_AGENT) {
+            val usableAiModels =
+              remember(aiModels) {
+                aiModels.filter { it.isUsableForInference }
+              }
+            if (usableAiModels.isNotEmpty()) {
+              Text("Connected AI Models", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(usableAiModels, key = { it.id }) { m ->
+                  FilterChip(
+                    selected = endpointOrExpr.equals(m.modelName, ignoreCase = true) || endpointOrExpr == m.id,
+                    onClick = { endpointOrExpr = m.modelName },
+                    label = { Text("${m.modelName} (${m.resolvedProviderName.ifBlank { m.mode.label }})") },
+                    modifier = Modifier.testTag("inspector_ai_model_chip_${m.id}"),
+                  )
+                }
+              }
+            }
+          }
+
           OutlinedTextField(
             value = endpointOrExpr,
             onValueChange = { endpointOrExpr = it },
@@ -496,6 +518,7 @@ fun NodeInspectorSheet(
                   WorkflowNodeType.TRIGGER_SCHEDULE -> "Cron Expression (e.g. 0 * * * *)"
                   WorkflowNodeType.LOGIC_IF, WorkflowNodeType.DATA_FILTER -> "Condition Expression"
                   WorkflowNodeType.TRIGGER_WEBHOOK -> "Webhook Path (e.g. /hooks/orders)"
+                  WorkflowNodeType.AI_MODEL, WorkflowNodeType.AI_AGENT -> "Connected Model Name or ID"
                   else -> "Endpoint / Expression / Tool Name"
                 }
               )
