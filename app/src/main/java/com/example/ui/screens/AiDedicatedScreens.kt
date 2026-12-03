@@ -340,8 +340,8 @@ fun AiChatScreen(
             Icon(Icons.Default.DeleteSweep, contentDescription = "Clear AI Chat")
           }
           if (onOpenHistory != null) {
-            IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_chat_history_button")) {
-              Icon(History, contentDescription = "AI Chat History")
+            TextButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_chat_history_button")) {
+              Text("History")
             }
           }
         },

@@ -347,8 +347,8 @@ fun AiWorkflowCreatorScreen(
             }
           }
           if (onOpenHistory != null) {
-            IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_workflow_history_button")) {
-              Icon(History, contentDescription = "AI Workflow History")
+            TextButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_workflow_history_button")) {
+              Text("History")
             }
           }
         },
