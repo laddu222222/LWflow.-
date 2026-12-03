@@ -70,6 +70,7 @@ import com.example.ui.viewmodel.HttpTestUiState
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
 import com.example.data.remote.McpDiscoveryResult
+import com.example.data.remote.McpToolCallResult
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,6 +91,12 @@ fun McpHubScreen(
     onComplete: (McpDiscoveryResult?) -> Unit,
   ) -> Unit,
   onDeleteMcpServer: (String) -> Unit,
+  /** Invoke a discovered tool on a connected server. */
+  onCallMcpTool: (serverId: String, toolName: String, arguments: Map<String, Any>?) -> Unit = { _, _, _ -> },
+  /** Toggle whether a discovered tool is enabled (permissioned) for use. */
+  onToggleMcpTool: (serverId: String, toolName: String) -> Unit = { _, _ -> },
+  /** Tool names currently enabled per server ("serverId::toolName"). */
+  enabledMcpToolIds: Set<String> = emptySet(),
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
@@ -100,6 +107,17 @@ fun McpHubScreen(
   var selectedAuth by remember { mutableStateOf(McpAuthMode.BEARER) }
   var requiresApproval by remember { mutableStateOf(true) }
   var bearerToken by remember { mutableStateOf("") }
+
+  /** Tool selected for detail view ("serverId::toolName"). */
+  var selectedToolKey by remember { mutableStateOf<String?>(null) }
+  /** Last tool-invocation result. */
+  var mcpTestResult by remember { mutableStateOf<McpToolCallResult?>(null) }
+  /** Tool currently being invoked ("serverId::toolName"). */
+  var testingToolKey by remember { mutableStateOf<String?>(null) }
+
+  /** Helper: is a given tool enabled for a given server? */
+  fun isToolEnabled(serverId: String, toolName: String): Boolean =
+    selectedMcpToolIds.contains("$serverId::$toolName")
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
@@ -273,6 +291,16 @@ fun McpHubScreen(
                     ) {}
                   },
                   onDelete = { onDeleteMcpServer(server.serverId) },
+                  onCallMcpTool = { toolName, arguments ->
+                    onCallMcpTool(server.serverId, toolName, arguments)
+                  },
+                  onToggleMcpTool = { toolName ->
+                    onToggleMcpTool(server.serverId, toolName)
+                  },
+                  enabledToolIds = selectedMcpToolIds.filter { it.startsWith("${server.serverId}::") }
+                    .map { it.removePrefix("${server.serverId}::") },
+                  testingToolKey = testingToolKey,
+                  mcpTestResult = mcpTestResult,
                 )
               }
             }
@@ -283,6 +311,19 @@ fun McpHubScreen(
   }
 }
 
+// Tool detail dialog overlay.
+selectedToolKey?.let { toolKey ->
+  val serverId = toolKey.substringBeforeLast("::")
+  val toolName = toolKey.substringAfterLast("::")
+  val tool = data.mcpServers
+    .firstOrNull { it.serverId == serverId }
+    ?.parsedTools()
+    ?.firstOrNull { it.name == toolName }
+  if (tool != null) {
+    McpToolDetailDialog(tool = tool, onDismiss = { selectedToolKey = null })
+  }
+}
+
 @Composable
 private fun McpServerCard(
   server: McpServerConnection,
@@ -290,6 +331,11 @@ private fun McpServerCard(
   isSyncingThis: Boolean,
   onResync: () -> Unit,
   onDelete: () -> Unit,
+  onCallMcpTool: (toolName: String, arguments: Map<String, Any>?) -> Unit,
+  onToggleMcpTool: (toolName: String) -> Unit,
+  enabledToolIds: List<String>,
+  testingToolKey: String?,
+  mcpTestResult: McpToolCallResult?,
 ) {
   val status = server.parsedStatus()
   val tone =
@@ -299,6 +345,10 @@ private fun McpServerCard(
       McpServerStatus.UNTESTED -> PillTone.WARNING
     }
   val tools = server.parsedTools()
+  val serverId = server.serverId
+
+  /** Is a given tool enabled (permissioned) for this server? */
+  fun isToolEnabled(toolName: String): Boolean = enabledToolIds.contains(toolName)
 
   Card(
     modifier = Modifier.fillMaxWidth(),
@@ -323,9 +373,120 @@ private fun McpServerCard(
       if (!server.lastError.isNullOrBlank()) {
         Text(server.lastError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
       }
-      tools.take(5).forEach { tool ->
-        Text("• ${tool.name}: ${tool.description.ifBlank { "Tool schema ready" }}", style = MaterialTheme.typography.bodySmall)
+
+      // Tool list: each tool row shows name/description, enable toggle, and test button.
+      if (tools.isEmpty()) {
+        Text("No tools discovered yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      } else {
+        items(tools, key = { it.name }) { tool ->
+          val isEnabled = isToolEnabled(tool.name)
+          val isTesting = testingToolKey == "$serverId::${tool.name}"
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            // Tap tool row to view input schema detail.
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { selectedToolKey = "$serverId::${tool.name}" }
+                .padding(vertical = 4.dp),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(
+                  imageVector = if (isEnabled) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                  contentDescription = if (isEnabled) "Enabled" else "Disabled",
+                  tint = if (isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                  Text(tool.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                  Text(tool.description.ifBlank { "No description" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+              }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              // Enable/disable toggle.
+              OutlinedButton(
+                onClick = { onToggleMcpTool(tool.name) },
+                enabled = !isAnySyncing,
+                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+              ) {
+                Text(if (isEnabled) "Enabled" else "Enable", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+              }
+              // Test invocation.
+              OutlinedButton(
+                onClick = {
+                  mcpTestResult = null
+                  testingToolKey = "$serverId::${tool.name}"
+                  val emptyArgs = mutableMapOf<String, Any>()
+                  onCallMcpTool(tool.name, emptyArgs)
+                },
+                enabled = isEnabled && !isAnySyncing && !isTesting,
+                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+              ) {
+                if (isTesting) {
+                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                  Spacer(Modifier.width(6.dp))
+                  Text("Testing...", style = MaterialTheme.typography.labelSmall)
+                } else {
+                  Text("Test", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                }
+              }
+            }
+          }
+        }
       }
+
+      // Tool invocation result.
+      mcpTestResult?.let { result ->
+        Surface(
+          color = if (result.ok) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.3f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        ) {
+          Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              Icon(
+                imageVector = if (result.ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                contentDescription = if (result.ok) "Success" else "Error",
+                tint = if (result.ok) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = result.toolName,
+                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+              )
+            }
+            Text(
+              text = if (result.ok) result.output ?: "No output returned." else result.errorMessage ?: "Tool call failed.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 4,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text("${result.durationMs}ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              if (result.isError) {
+                OutlinedButton(
+                  onClick = { mcpTestResult = null },
+                  modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+                ) {
+                  Text("Dismiss", style = MaterialTheme.typography.labelSmall)
+                }
+              }
+            }
+          }
+        }
+      }
+
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
           onClick = onResync,
@@ -346,6 +507,48 @@ private fun McpServerCard(
       }
     }
   }
+}
+
+/** Detail dialog for a single MCP tool: name, description, and full input schema. */
+@Composable
+private fun McpToolDetailDialog(
+  tool: McpToolSummary,
+  onDismiss: () -> Unit,
+) {
+  val schemaText = try {
+    tool.inputSchemaSummary.takeIf { it.isNotEmpty() && it != "{}" }
+      ?: "No input schema exposed by this tool."
+  } catch (_: Exception) {
+    "Unable to parse input schema."
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(tool.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(tool.description.ifBlank { "No description provided." }, style = MaterialTheme.typography.bodyMedium)
+        Divider()
+        Text("Input Schema (JSON)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+          shape = MaterialTheme.shapes.medium,
+          modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        ) {
+          Text(
+            text = schemaText,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(12.dp),
+            maxLines = 20,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text("Close") }
+    },
+  )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

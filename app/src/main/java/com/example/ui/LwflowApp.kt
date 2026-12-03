@@ -959,6 +959,13 @@ private fun LwflowMainShell(
                       viewModel.saveAndSyncMcpServer(wsId, existingId, name, url, transport, authMode, reqApproval, token, onDone)
                     },
                     onDeleteMcpServer = viewModel::deleteMcpServer,
+                    onCallMcpTool = { serverId, toolName, args ->
+                      viewModel.callMcpTool(serverId, toolName, args)
+                    },
+                    onToggleMcpTool = { serverId, toolName ->
+                      viewModel.toggleMcpTool(serverId, toolName)
+                    },
+                    enabledMcpToolIds = viewModel.selectedMcpToolIds.value,
                   )
                 }
 
