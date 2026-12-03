@@ -116,14 +116,7 @@ object AiProviderRegistry {
   private fun detectEndpointFromApiKey(apiKey: String): ResolvedApiConnection? {
     val trimmed = apiKey.trim()
     return when {
-      trimmed.startsWith("AQ.") ->
-        ResolvedApiConnection(
-          apiLabel = "Google Vertex AI (Express)",
-          baseUrl = "https://aiplatform.googleapis.com/v1beta1/publishers/google",
-          protocol = AiProtocol.GOOGLE_GEMINI,
-          authScheme = AiAuthScheme.X_GOOG_API_KEY,
-        )
-      trimmed.startsWith("AIza") ->
+      trimmed.startsWith("AQ.") || trimmed.startsWith("AIza") ->
         ResolvedApiConnection(
           apiLabel = "Google Gemini API",
           baseUrl = "https://generativelanguage.googleapis.com/v1beta",

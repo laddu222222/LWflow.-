@@ -68,11 +68,11 @@ class AiModelsAndAdaptersTest {
     assertEquals(AiProtocol.GOOGLE_GEMINI, gemini.protocol)
     assertEquals(AiAuthScheme.X_GOOG_API_KEY, gemini.authScheme)
 
-    val vertexExpress = AiProviderRegistry.resolveDirectConnection("AQ.VertexExpressSyntheticTestKey123").getOrThrow()
-    assertEquals("https://aiplatform.googleapis.com/v1beta1/publishers/google", vertexExpress.baseUrl)
-    assertEquals("Google Vertex AI (Express)", vertexExpress.apiLabel)
-    assertEquals(AiProtocol.GOOGLE_GEMINI, vertexExpress.protocol)
-    assertEquals(AiAuthScheme.X_GOOG_API_KEY, vertexExpress.authScheme)
+    val aqKey = AiProviderRegistry.resolveDirectConnection("AQ.SyntheticGoogleAiStudioKey123").getOrThrow()
+    assertEquals("https://generativelanguage.googleapis.com/v1beta", aqKey.baseUrl)
+    assertEquals("Google Gemini API", aqKey.apiLabel)
+    assertEquals(AiProtocol.GOOGLE_GEMINI, aqKey.protocol)
+    assertEquals(AiAuthScheme.X_GOOG_API_KEY, aqKey.authScheme)
 
     val anthropic = AiProviderRegistry.resolveDirectConnection("sk-ant-api03-xyz").getOrThrow()
     assertEquals("https://api.anthropic.com/v1", anthropic.baseUrl)
