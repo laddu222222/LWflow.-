@@ -1653,7 +1653,7 @@ class AutomationRepository(
   }
 
   suspend fun getChatConversation(conversationId: String): AiChatConversation? =
-    localDao.getChatConversation(id = conversationId)?.let { AiChatConversation.fromEntity(it) }
+    localDao.getChatConversation(conversationId = conversationId)?.let { AiChatConversation.fromEntity(it) }
 
   suspend fun observeActiveChatConversations(userId: String, workspaceId: String):
     kotlinx.coroutines.flow.Flow<List<AiChatConversation>> =
