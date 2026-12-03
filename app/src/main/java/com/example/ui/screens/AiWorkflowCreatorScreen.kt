@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -347,7 +348,7 @@ fun AiWorkflowCreatorScreen(
           }
           if (onOpenHistory != null) {
             IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("ai_workflow_history_button")) {
-              Icon(Icons.Filled.History, contentDescription = "AI Workflow History")
+              Icon(History, contentDescription = "AI Workflow History")
             }
           }
         },
