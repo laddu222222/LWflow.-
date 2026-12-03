@@ -274,7 +274,7 @@ class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
     withContext(Dispatchers.IO) {
       val cleanUrl = endpointUrl.trim()
       val started = System.currentTimeMillis()
-      val secrets = mutableListOf<String>()
+      val knownSecrets = mutableListOf<String>()
       val secretValue = secretId?.let { vault.readSecret(it)?.also { knownSecrets += it } }
 
       if (!isAllowedEndpointUrl(cleanUrl)) {
