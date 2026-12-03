@@ -223,11 +223,9 @@ sealed interface AiHistoryItem {
   val itemType: AiHistoryType
 }
 
-enum class AiHistoryType {
+enum class AiHistoryType(val wireValue: String, val label: String) {
   CHAT("chat", "AI Chat"),
   WORKFLOW("workflow", "AI Workflow");
-
-  val label: String
 }
 
 data class AiChatHistoryItem(
