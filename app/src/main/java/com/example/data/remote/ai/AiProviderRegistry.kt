@@ -208,6 +208,41 @@ object AiProviderRegistry {
           protocol = AiProtocol.JINA_AI,
           authScheme = AiAuthScheme.BEARER,
         )
+      trimmed.startsWith("ds_") ->
+        ResolvedApiConnection(
+          apiLabel = "DeepSeek API",
+          baseUrl = "https://api.deepseek.com/v1",
+          protocol = AiProtocol.OPENAI_COMPATIBLE,
+          authScheme = AiAuthScheme.BEARER,
+        )
+      trimmed.startsWith("mst_") ->
+        ResolvedApiConnection(
+          apiLabel = "Mistral AI API",
+          baseUrl = "https://api.mistral.ai/v1",
+          protocol = AiProtocol.OPENAI_COMPATIBLE,
+          authScheme = AiAuthScheme.BEARER,
+        )
+      trimmed.startsWith("together_") || trimmed.startsWith("tg_") ->
+        ResolvedApiConnection(
+          apiLabel = "Together AI API",
+          baseUrl = "https://api.together.xyz/v1",
+          protocol = AiProtocol.OPENAI_COMPATIBLE,
+          authScheme = AiAuthScheme.BEARER,
+        )
+      trimmed.startsWith("inf_") ->
+        ResolvedApiConnection(
+          apiLabel = "DeepInfra API",
+          baseUrl = "https://api.deepinfra.com/v1/openai",
+          protocol = AiProtocol.OPENAI_COMPATIBLE,
+          authScheme = AiAuthScheme.BEARER,
+        )
+      trimmed.startsWith("xi_") || trimmed.startsWith("xi-") ->
+        ResolvedApiConnection(
+          apiLabel = "ElevenLabs API",
+          baseUrl = "https://api.elevenlabs.io/v1",
+          protocol = AiProtocol.ELEVENLABS,
+          authScheme = AiAuthScheme.XI_API_KEY,
+        )
       trimmed.startsWith("sk-") ->
         ResolvedApiConnection(
           apiLabel = "OpenAI API",

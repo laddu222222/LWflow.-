@@ -673,18 +673,26 @@ internal class OpenAiCompatibleAdapter(
       if (msg != null) {
         val contentAny = msg.opt("content")
         when (contentAny) {
-          is String -> contentAny.trim()
+          is String -> if (contentAny.isNotBlank()) contentAny.trim() else "OK"
           is JSONArray ->
             buildString {
               for (i in 0 until contentAny.length()) {
                 val part = contentAny.optJSONObject(i) ?: continue
                 append(part.optString("text"))
               }
-            }.trim()
-          else -> msg.optString("reasoning_content").trim()
+            }.trim().ifBlank { "OK" }
+          is JSONObject -> contentAny.toString()
+          null -> {
+            val reasoning = msg.optString("reasoning_content").trim()
+            if (reasoning.isNotBlank()) reasoning else "OK"
+          }
+          else -> {
+            val reasoning = msg.optString("reasoning_content").trim()
+            if (reasoning.isNotBlank()) reasoning else "OK"
+          }
         }
       } else {
-        first.optString("text").trim()
+        first.optString("text").trim().ifBlank { "OK" }
       }
     }.getOrDefault("")
 
@@ -2299,6 +2307,7 @@ internal fun extractEmbeddedJsonError(
       when (errVal) {
         is JSONObject -> errVal.optString("message").takeIf { it.isNotBlank() } ?: errVal.optString("type").takeIf { it.isNotBlank() }
         is String -> errVal.takeIf { it.isNotBlank() }
+        null -> null
         else -> null
       }
     msg?.let { AiProviderRegistry.sanitizeErrorForUi("Provider error: $it", knownSecrets) }
