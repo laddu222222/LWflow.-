@@ -160,7 +160,6 @@ fun AiChatHistoryScreen(
         Modifier
           .fillMaxSize()
           .padding(innerPadding)
-          .consumeWindowInsets(innerPadding)
           .imePadding(),
     ) {
       // Search bar
@@ -482,7 +481,6 @@ fun AiWorkflowHistoryScreen(
         Modifier
           .fillMaxSize()
           .padding(innerPadding)
-          .consumeWindowInsets(innerPadding)
           .imePadding(),
     ) {
       // Search bar
