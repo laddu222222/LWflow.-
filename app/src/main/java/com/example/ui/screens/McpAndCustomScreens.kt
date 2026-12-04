@@ -71,6 +71,11 @@ import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
 import com.example.data.remote.McpDiscoveryResult
 import com.example.data.remote.McpToolCallResult
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -302,6 +307,11 @@ fun McpHubScreen(
                     .map { it.removePrefix("${server.serverId}::") },
                   testingToolKey = testingToolKey,
                   mcpTestResult = mcpTestResult,
+                  onSelectTool = { selectedToolKey = it },
+                  onStartToolTest = {
+                    mcpTestResult = null
+                    testingToolKey = it
+                  },
                 )
               }
             }
@@ -336,6 +346,8 @@ private fun McpServerCard(
   enabledToolIds: List<String>,
   testingToolKey: String?,
   mcpTestResult: McpToolCallResult?,
+  onSelectTool: (String) -> Unit = {},
+  onStartToolTest: (String) -> Unit = {},
 ) {
   val status = server.parsedStatus()
   val tone =
@@ -378,7 +390,7 @@ private fun McpServerCard(
       if (tools.isEmpty()) {
         Text("No tools discovered yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       } else {
-        items(tools, key = { it.name }) { tool ->
+        tools.forEach { tool ->
           val isEnabled = isToolEnabled(tool.name)
           val isTesting = testingToolKey == "$serverId::${tool.name}"
           Row(
@@ -391,7 +403,7 @@ private fun McpServerCard(
               modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(8.dp))
-                .clickable { selectedToolKey = "$serverId::${tool.name}" }
+                .clickable { onSelectTool("$serverId::${tool.name}") }
                 .padding(vertical = 4.dp),
               verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -409,7 +421,6 @@ private fun McpServerCard(
               }
             }
             Row(
-              modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -424,8 +435,7 @@ private fun McpServerCard(
               // Test invocation.
               OutlinedButton(
                 onClick = {
-                  mcpTestResult = null
-                  testingToolKey = "$serverId::${tool.name}"
+                  onStartToolTest("$serverId::${tool.name}")
                   val emptyArgs = mutableMapOf<String, Any>()
                   onCallMcpTool(tool.name, emptyArgs)
                 },
