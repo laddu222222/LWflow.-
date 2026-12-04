@@ -3279,7 +3279,9 @@ class LwflowViewModel(
             sessionObj.optString("id").takeIf { it.isNotBlank() }?.let { _activeChatSessionId.value = it }
           }
         } else {
-          backendClient.addAiChatMessage(creds.first, creds.second, creds.third, _activeChatSessionId.value!!, "user", displayText)
+          _activeChatSessionId.value?.let { sessionId ->
+            backendClient.addAiChatMessage(creds.first, creds.second, creds.third, sessionId, "user", displayText)
+          }
         }
       }
     }

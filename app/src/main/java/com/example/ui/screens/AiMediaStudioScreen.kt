@@ -342,8 +342,8 @@ fun AiMediaStudioScreen(
                   Spacer(Modifier.width(6.dp))
                   Text("Save to Pictures")
                 }
-                if (!savedGalleryStatus.isNullOrBlank()) {
-                  Text(savedGalleryStatus!!, style = MaterialTheme.typography.labelSmall, color = NeonViolet)
+                savedGalleryStatus?.takeIf { it.isNotBlank() }?.let { statusText ->
+                  Text(statusText, style = MaterialTheme.typography.labelSmall, color = NeonViolet)
                 }
               }
             }

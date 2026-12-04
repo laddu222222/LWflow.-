@@ -1148,8 +1148,8 @@ fun WorkflowEditorScreen(
             minLines = 3,
             modifier = Modifier.fillMaxWidth().testTag("editor_ai_edit_input"),
           )
-          if (!editError.isNullOrBlank()) {
-            Text(editError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+          editError?.takeIf { it.isNotBlank() }?.let { errText ->
+            Text(errText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
           }
         }
       },
