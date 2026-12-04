@@ -93,6 +93,7 @@ fun McpHubScreen(
   onDeleteMcpServer: (String) -> Unit,
   /** Invoke a discovered tool on a connected server. */
   onCallMcpTool: (serverId: String, toolName: String, arguments: Map<String, Any>?) -> Unit = { _, _, _ -> },
+  selectedMcpToolIds: Set<String> = emptySet(),
   /** Toggle whether a discovered tool is enabled (permissioned) for use. */
   onToggleMcpTool: (serverId: String, toolName: String) -> Unit = { _, _ -> },
   /** Tool names currently enabled per server ("serverId::toolName"). */
@@ -305,22 +306,21 @@ fun McpHubScreen(
               }
             }
           }
+          // Tool detail dialog overlay.
+          selectedToolKey?.let { toolKey ->
+            val serverId = toolKey.substringBeforeLast("::")
+            val toolName = toolKey.substringAfterLast("::")
+            val tool = data.mcpServers
+              .firstOrNull { it.serverId == serverId }
+              ?.parsedTools()
+              ?.firstOrNull { it.name == toolName }
+            if (tool != null) {
+              McpToolDetailDialog(tool = tool, onDismiss = { selectedToolKey = null })
+            }
+          }
         }
       }
     }
-  }
-}
-
-// Tool detail dialog overlay.
-selectedToolKey?.let { toolKey ->
-  val serverId = toolKey.substringBeforeLast("::")
-  val toolName = toolKey.substringAfterLast("::")
-  val tool = data.mcpServers
-    .firstOrNull { it.serverId == serverId }
-    ?.parsedTools()
-    ?.firstOrNull { it.name == toolName }
-  if (tool != null) {
-    McpToolDetailDialog(tool = tool, onDismiss = { selectedToolKey = null })
   }
 }
 

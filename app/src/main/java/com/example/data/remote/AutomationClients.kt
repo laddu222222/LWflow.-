@@ -334,7 +334,7 @@ class AutomationHttpClient(private val vault: AndroidKeystoreVault) {
         McpToolCallResult(
           ok = true,
           toolName = toolName,
-          output = output.takeIf { it.isNotEmpty() }.orElse { result.toString() },
+          output = output.takeIf { it.isNotEmpty() } ?: result.toString(),
           durationMs = elapsed,
         )
       } catch (e: CancellationException) {
