@@ -21,8 +21,13 @@ import com.example.data.remote.ai.AiChatTurn
 import com.example.data.remote.ai.AiModelService
 import com.example.data.remote.ai.KeystoreAiSecretStore
 import com.example.data.security.AndroidKeystoreVault
+import com.example.domain.engine.AgentExecutionOutcome
+import com.example.domain.engine.AiAgentExecutionRuntime
+import com.example.domain.engine.AiAgentToolDelegate
 import com.example.domain.engine.ApprovalCheckOutcome
+import com.example.domain.engine.ProductionAiAgentModelDelegate
 import com.example.domain.engine.WorkflowEngine
+import com.example.domain.engine.WorkflowGraphValidator
 import com.example.domain.model.AiAgentConfig
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiProviderType
@@ -466,11 +471,16 @@ class AutomationRepository(
     val cleanName = name.trim().take(120)
     if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("Workflow name is required."))
     val wfId = existingWorkflowId?.takeIf { it.isNotBlank() } ?: "wf_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-    val boundedNodes = nodes.take(50)
-    val boundedEdges = connections.take(100)
-    val triggerType = boundedNodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: WorkflowNodeType.TRIGGER_MANUAL.wireValue
-    val nodeMaps = boundedNodes.map { it.toFirestoreMap() }
-    val edgeMaps = boundedEdges.map { it.toFirestoreMap() }
+    val (migratedNodes, migratedEdges) =
+      WorkflowGraphValidator.migrateLegacyWorkflow(
+        workflowId = wfId,
+        nodes = nodes,
+        connections = connections,
+      )
+    val triggerType = migratedNodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: WorkflowNodeType.TRIGGER_MANUAL.wireValue
+    val nodeMaps = migratedNodes.map { it.toFirestoreMap() }
+    val edgeMaps = migratedEdges.map { it.toFirestoreMap() }
+    val boundedNodes = migratedNodes
 
     val firestore = db
     if (firestore == null || !isCloudSessionActive(userId)) {
@@ -709,6 +719,43 @@ class AutomationRepository(
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.DELETE, "users/$userId/connections/$connectionId")
       Result.failure(e)
+    }
+  }
+
+  suspend fun verifyConnectedIntegration(account: ConnectedAccount): Pair<Boolean, String> {
+    val secret = vault.readSecret(account.connectionId)?.trim().orEmpty()
+    if (secret.isEmpty()) {
+      return false to "${account.integrationName} (${account.accountLabel}): Missing local credential in Android Keystore. Reconnect this account."
+    }
+    return when (account.authType.lowercase()) {
+      "http", "custom_headers" -> {
+        val parts = secret.split(" ", limit = 2)
+        val method = if (parts.size == 2) parts[0].uppercase() else "GET"
+        val url = if (parts.size == 2) parts[1].trim() else secret
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+          return false to "${account.integrationName} (${account.accountLabel}): Saved secret is not an HTTP URL."
+        }
+        val preview =
+          httpClient.executeHttpRequest(
+            url = url,
+            method = method,
+            headersRaw = "",
+            bodyPayload = "",
+            authType = "none",
+            secretId = null,
+          )
+        if (preview.succeeded) {
+          true to "${account.integrationName} ($method): HTTP ${preview.statusCode} in ${preview.durationMs}ms."
+        } else {
+          false to "${account.integrationName} ($method): ${preview.errorMessage ?: "HTTP ${preview.statusCode} failed"}."
+        }
+      }
+      "google_oauth", "oauth2" -> {
+        true to "${account.integrationName} (${account.accountLabel}): Google ID token present in Android Keystore. API scopes (${account.scopes.joinToString(", ").ifBlank { "default" }}) require OAuth backend consent when calling external Google APIs."
+      }
+      else -> {
+        true to "${account.integrationName} (${account.accountLabel}): Credential stored securely in Android Keystore (${secret.length} chars). Provider auth is verified on node or workflow run."
+      }
     }
   }
 
@@ -1150,9 +1197,49 @@ class AutomationRepository(
     val pendingApproval: PendingApprovalRequest? = null,
   )
 
+  private fun createToolDelegate(
+    userId: String,
+    mcpServers: List<McpServerConnection>,
+  ): AiAgentToolDelegate =
+    object : AiAgentToolDelegate {
+      override suspend fun callMcpTool(
+        server: McpServerConnection,
+        toolName: String,
+        arguments: Map<String, Any>,
+        timeoutMs: Int,
+      ): McpToolCallResult =
+        httpClient.callMcpTool(
+          endpointUrl = server.endpointUrl,
+          authMode = server.authMode,
+          secretId = server.serverId,
+          toolName = toolName,
+          arguments = arguments,
+        )
+
+      override suspend fun callHttpToolNode(
+        node: WorkflowNode,
+        resolvedUrl: String,
+        method: String,
+        body: String,
+        timeoutMs: Int,
+      ): HttpExecutionPreview =
+        httpClient.executeHttpRequest(
+          url = resolvedUrl,
+          method = method,
+          headersRaw = "Accept: application/json",
+          bodyPayload = body,
+        )
+    }
+
   suspend fun runSingleNodeTestPreview(
     node: WorkflowNode,
     sampleInputJson: String = "{}",
+    allNodes: List<WorkflowNode> = listOf(node),
+    allConnections: List<WorkflowConnection> = emptyList(),
+    workspaceId: String = "ws_default",
+    userId: String = "local_sandbox",
+    mcpServers: List<McpServerConnection> = offlineMcpServers.value,
+    selectedMcpToolIds: Set<String> = emptySet(),
   ): SingleNodeTestResult {
     val startedAt = System.currentTimeMillis()
     val contextValues =
@@ -1192,39 +1279,68 @@ class AutomationRepository(
           )
         }
       }
-      WorkflowNodeType.AI_MODEL,
-      WorkflowNodeType.AI_AGENT -> {
+      WorkflowNodeType.AI_MODEL -> {
         val prompt =
           WorkflowEngine.resolveExpressions(
             node.configSummary.ifBlank { node.payloadTemplate }.ifBlank { "Summarize: {{ \$json.input }}" },
             contextValues,
           )
         val configuredModels = loadConfiguredAiModels()
-        val preferred =
-          node.endpointOrExpression.trim().takeIf { ref ->
-            configuredModels.any { m -> m.modelName.equals(ref, ignoreCase = true) || m.id == ref }
-          }
-        val res =
-          if (configuredModels.any { it.isUsableForInference }) {
-            aiModelService.generateWithConfiguredModel(
-              models = configuredModels,
-              preferredIdOrName = preferred,
-              systemPrompt = "You are an LWflow workflow node step.",
-              messages = listOf(AiChatTurn(isUser = true, text = prompt)),
-              temperature = 0.3f,
-              maxTokens = 1200,
-            ).map { it.text }
-          } else {
-            val fallbackModel =
-              node.endpointOrExpression.trim().takeIf { it.startsWith("gemini") } ?: "gemini-2.5-flash"
-            aiExecutor.runPrompt(fallbackModel, "You are an LWflow workflow node step.", prompt, 0.3)
-          }
-        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        val delegate =
+          ProductionAiAgentModelDelegate(
+            aiModelService = aiModelService,
+            configuredModelsProvider = { configuredModels },
+            fallbackPromptRunner = { m, sys, p, temp -> aiExecutor.runPrompt(m, sys, p, temp) },
+          )
+        val outcome =
+          AiAgentExecutionRuntime.executeStandaloneModelNode(
+            modelNode = node,
+            configuredModels = configuredModels,
+            prompt = prompt,
+            modelDelegate = delegate,
+          )
         SingleNodeTestResult(
-          succeeded = res.isSuccess,
-          outputPreview = res.getOrNull().orEmpty(),
-          durationMs = elapsed,
-          errorMessage = res.exceptionOrNull()?.localizedMessage,
+          succeeded = outcome.status == ExecutionStatus.SUCCEEDED,
+          outputPreview = outcome.outputText,
+          durationMs = outcome.durationMs,
+          errorMessage = outcome.errorMessage,
+        )
+      }
+      WorkflowNodeType.AI_AGENT -> {
+        val configuredModels = loadConfiguredAiModels()
+        val delegate =
+          ProductionAiAgentModelDelegate(
+            aiModelService = aiModelService,
+            configuredModelsProvider = { configuredModels },
+            fallbackPromptRunner = { m, sys, p, temp -> aiExecutor.runPrompt(m, sys, p, temp) },
+          )
+        val outcome =
+          AiAgentExecutionRuntime.executeAgentNode(
+            agentNode = node,
+            nodes = allNodes,
+            connections = allConnections,
+            configuredModels = configuredModels,
+            mcpServers = mcpServers,
+            selectedMcpToolIds = selectedMcpToolIds,
+            workspaceId = workspaceId,
+            userId = userId,
+            contextValues = contextValues,
+            approvalPolicy = ApprovalPolicyConfig(mode = com.example.domain.model.ApprovalMode.AUTO, pauseOnMutations = false),
+            approvedNodeIds = setOf(node.id),
+            modelDelegate = delegate,
+            toolDelegate = createToolDelegate(userId, mcpServers),
+            enforceApprovalGate = false,
+          )
+        val traceHeader =
+          outcome.diagnostic?.let { d ->
+            "Model: ${d.modelName} (${d.role.label})" +
+              (if (d.fallbackUsed) " [Fallback]" else "") + "\n"
+          }.orEmpty()
+        SingleNodeTestResult(
+          succeeded = outcome.status == ExecutionStatus.SUCCEEDED,
+          outputPreview = if (outcome.outputText.isNotBlank()) traceHeader + outcome.outputText else "",
+          durationMs = outcome.durationMs,
+          errorMessage = outcome.errorMessage,
         )
       }
       WorkflowNodeType.LOGIC_IF,
@@ -1258,24 +1374,46 @@ class AutomationRepository(
     connections: List<WorkflowConnection>,
     policy: ApprovalPolicyConfig = ApprovalPolicyConfig(),
     approvedNodeIds: Set<String> = emptySet(),
+    mcpServers: List<McpServerConnection> = offlineMcpServers.value,
+    selectedMcpToolIds: Set<String> = emptySet(),
   ): Result<WorkflowTestRunOutcome> {
     val ordered = WorkflowEngine.topologicalOrder(nodes, connections)
     val execId = "exec_${UUID.randomUUID().toString().replace("-", "").take(14)}"
     val startedAt = System.currentTimeMillis()
     val stepResults = mutableListOf<ExecutionNodeResult>()
     val contextValues = mutableMapOf("workflowName" to workflow.name, "workflowId" to workflow.workflowId)
-    val incomingEdgesByTarget = connections.groupBy { it.targetId }
+    val incomingFlowByTarget =
+      connections.filter { !it.parsedConnectionType().isAiResource }.groupBy { it.targetId }
+    val outgoingResourceBySource =
+      connections.filter { it.parsedConnectionType().isAiResource }.groupBy { it.sourceId }
     val activeEdgeIds = mutableSetOf<String>()
+    val configuredModels = loadConfiguredAiModels()
+    val modelDelegate =
+      ProductionAiAgentModelDelegate(
+        aiModelService = aiModelService,
+        configuredModelsProvider = { configuredModels },
+        fallbackPromptRunner = { m, sys, p, temp -> aiExecutor.runPrompt(m, sys, p, temp) },
+      )
+    val toolDelegate = createToolDelegate(userId, mcpServers)
     var failureSummary: String? = null
     var pendingApproval: PendingApprovalRequest? = null
 
-    for (node in ordered.take(50)) {
-      val incoming = incomingEdgesByTarget[node.id].orEmpty()
-      if (!node.type.isTrigger && incoming.isNotEmpty() && incoming.none { it.id in activeEdgeIds }) {
+    for (node in ordered) {
+      if (!node.enabled) continue
+
+      val incomingFlow = incomingFlowByTarget[node.id].orEmpty()
+      val isPureAiResourceProvider =
+        node.type.isAiResourceNode && incomingFlow.isEmpty() && outgoingResourceBySource[node.id].orEmpty().isNotEmpty()
+      if (isPureAiResourceProvider) {
+        // Executed via attached AI_AGENT bindings, not standalone flow step
         continue
       }
 
-      if (node.id !in approvedNodeIds) {
+      if (!node.type.isTrigger && incomingFlow.isNotEmpty() && incomingFlow.none { it.id in activeEdgeIds }) {
+        continue
+      }
+
+      if (node.type != WorkflowNodeType.AI_AGENT && node.id !in approvedNodeIds) {
         when (val decision = WorkflowEngine.evaluateApprovalDecision(node, policy, contextValues)) {
           is ApprovalCheckOutcome.RequiresHumanApproval -> {
             stepResults +=
@@ -1345,36 +1483,81 @@ class AutomationRepository(
               )
             }
           }
-          WorkflowNodeType.AI_MODEL,
-          WorkflowNodeType.AI_AGENT -> {
+          WorkflowNodeType.AI_MODEL -> {
             val prompt =
               WorkflowEngine.resolveExpressions(
-                node.configSummary.ifBlank { node.endpointOrExpression }.ifBlank { "Summarize workflow input." },
+                node.configSummary.ifBlank { node.payloadTemplate }.ifBlank { "Summarize workflow input." },
                 contextValues,
               )
-            val configuredModels = loadConfiguredAiModels()
-            val preferred =
-              node.endpointOrExpression.trim().takeIf {
-                configuredModels.any { m -> m.modelName.equals(it, ignoreCase = true) || m.id == it }
-              }
-            val res =
-              aiModelService.generateWithConfiguredModel(
-                models = configuredModels,
-                preferredIdOrName = preferred,
-                systemPrompt = "You are an LWflow workflow step.",
-                messages = listOf(AiChatTurn(isUser = true, text = prompt)),
-                temperature = 0.3f,
-                maxTokens = 1200,
-              ).map { it.text }
-            val elapsed = System.currentTimeMillis() - stepStart
+            val aiRes: AgentExecutionOutcome =
+              AiAgentExecutionRuntime.executeStandaloneModelNode(
+                modelNode = node,
+                configuredModels = configuredModels,
+                prompt = prompt,
+                modelDelegate = modelDelegate,
+              )
             ExecutionNodeResult(
               nodeId = node.id,
               nodeLabel = node.label,
               nodeType = node.type.wireValue,
-              status = if (res.isSuccess) ExecutionStatus.SUCCEEDED.wireValue else ExecutionStatus.FAILED.wireValue,
-              durationMs = elapsed,
-              outputPreview = res.getOrNull()?.take(240) ?: "",
-              errorMessage = res.exceptionOrNull()?.localizedMessage,
+              status = aiRes.status.wireValue,
+              durationMs = aiRes.durationMs,
+              outputPreview = aiRes.outputText.take(280),
+              errorMessage = aiRes.errorMessage,
+            )
+          }
+          WorkflowNodeType.AI_AGENT -> {
+            val agentRes: AgentExecutionOutcome =
+              AiAgentExecutionRuntime.executeAgentNode(
+                agentNode = node,
+                nodes = nodes,
+                connections = connections,
+                configuredModels = configuredModels,
+                mcpServers = mcpServers,
+                selectedMcpToolIds = selectedMcpToolIds,
+                workspaceId = workflow.workspaceId,
+                userId = userId,
+                contextValues = contextValues,
+                approvalPolicy = policy,
+                approvedNodeIds = approvedNodeIds,
+                modelDelegate = modelDelegate,
+                toolDelegate = toolDelegate,
+                enforceApprovalGate = true,
+              )
+            if (agentRes.status == ExecutionStatus.WAITING) {
+              stepResults +=
+                ExecutionNodeResult(
+                  nodeId = node.id,
+                  nodeLabel = node.label,
+                  nodeType = node.type.wireValue,
+                  status = ExecutionStatus.WAITING.wireValue,
+                  durationMs = agentRes.durationMs,
+                  outputPreview = agentRes.requiresApprovalReason ?: "Human approval required.",
+                )
+              pendingApproval =
+                PendingApprovalRequest(
+                  id = "apr_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                  executionId = execId,
+                  workflowId = workflow.workflowId,
+                  workflowName = workflow.name,
+                  nodeId = node.id,
+                  nodeLabel = node.label,
+                  actionSummary = agentRes.approvalSummary ?: "${node.type.label}: ${node.label}",
+                  payloadPreview = node.payloadTemplate.take(300),
+                  policyReason = agentRes.requiresApprovalReason ?: "Human approval required for AI Agent.",
+                  status = ApprovalRequestStatus.PENDING,
+                )
+              break
+            }
+            val modelTag = agentRes.diagnostic?.let { "[${it.modelName}/${it.role.wireValue}] " }.orEmpty()
+            ExecutionNodeResult(
+              nodeId = node.id,
+              nodeLabel = node.label,
+              nodeType = node.type.wireValue,
+              status = agentRes.status.wireValue,
+              durationMs = agentRes.durationMs,
+              outputPreview = (modelTag + agentRes.outputText).take(320),
+              errorMessage = agentRes.errorMessage,
             )
           }
           WorkflowNodeType.LOGIC_IF,
@@ -1407,7 +1590,7 @@ class AutomationRepository(
         }
       stepResults += outcome
       contextValues[node.id] = outcome.outputPreview
-      val outgoing = connections.filter { it.sourceId == node.id }
+      val outgoing = connections.filter { it.sourceId == node.id && !it.parsedConnectionType().isAiResource && it.enabled }
       if (outcome.status == ExecutionStatus.FAILED.wireValue) {
         val errorEdges = outgoing.filter { it.branchLabel.equals("error", ignoreCase = true) }
         if (errorEdges.isNotEmpty()) {

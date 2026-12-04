@@ -87,6 +87,16 @@ class AiModelsAndAdaptersTest {
     assertEquals("https://api.openai.com/v1", openai.baseUrl)
     assertEquals(AiProtocol.OPENAI_COMPATIBLE, openai.protocol)
 
+    val huggingFace = AiProviderRegistry.resolveDirectConnection("hf_syntheticToken123").getOrThrow()
+    assertEquals("https://router.huggingface.co/v1", huggingFace.baseUrl)
+    assertEquals("Hugging Face API", huggingFace.apiLabel)
+    assertEquals(AiProtocol.OPENAI_COMPATIBLE, huggingFace.protocol)
+    assertEquals(AiAuthScheme.BEARER, huggingFace.authScheme)
+    assertEquals(
+      "Hugging Face API",
+      AiProviderRegistry.deriveEndpointLabel("https://router.huggingface.co/v1", AiProtocol.OPENAI_COMPATIBLE),
+    )
+
     // Unknown prefix without Base URL asks for Endpoint URL clearly without leaking key
     val unknown = AiProviderRegistry.resolveDirectConnection("custom-opaque-secret-token")
     assertTrue(unknown.isFailure)
@@ -131,7 +141,8 @@ class AiModelsAndAdaptersTest {
             {"id": "gpt-4o", "name": "GPT-4o"},
             {"id": "gpt-image-1"},
             {"id": "text-embedding-3-large"},
-            {"id": "whisper-1"}
+            {"id": "whisper-1"},
+            {"id": "Qwen/Qwen2.5-VL-7B-Instruct", "architecture": {"input_modalities": ["text", "image"]}}
           ]
         }
         """.trimIndent().toByteArray(StandardCharsets.UTF_8)
@@ -221,11 +232,14 @@ class AiModelsAndAdaptersTest {
         )
       assertTrue(openaiRes.usedLiveApi)
       assertNull(openaiRes.errorMessage)
-      assertEquals(4, openaiRes.models.size)
+      assertEquals(5, openaiRes.models.size)
       assertEquals("GPT-4o", openaiRes.models.first { it.id == "gpt-4o" }.displayName)
       assertTrue(openaiRes.models.first { it.id == "gpt-image-1" }.capabilities.contains(AiCapability.IMAGE))
       assertTrue(openaiRes.models.first { it.id == "text-embedding-3-large" }.capabilities.contains(AiCapability.EMBEDDING))
       assertTrue(openaiRes.models.first { it.id == "whisper-1" }.capabilities.contains(AiCapability.AUDIO))
+      val hfModel = openaiRes.models.first { it.id == "Qwen/Qwen2.5-VL-7B-Instruct" }
+      assertEquals("Qwen", hfModel.ownedBy)
+      assertTrue(hfModel.capabilities.contains(AiCapability.VISION))
       assertEquals("sk-test-openai-live", secretStore.readSecret(AiModelService.DIRECT_CONNECTION_SECRET_ALIAS))
 
       val anthropicRes =

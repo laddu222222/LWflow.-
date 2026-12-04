@@ -1,5 +1,10 @@
 import { validateSafeOutboundUrl, redactSecrets } from '@lwflow/security';
-import type { AiProviderKey, SocialPlatform } from '@lwflow/shared-types';
+import type {
+  AiModelCapabilities,
+  AiModelParameters,
+  AiProviderKey,
+  SocialPlatform,
+} from '@lwflow/shared-types';
 
 // ============================================================================
 // 1. AI MODEL GATEWAY ADAPTERS
@@ -19,7 +24,16 @@ export interface AiCompletionRequest {
   prompt: string;
   attachments?: AiAttachmentInput[];
   temperature?: number;
+  maxTokens?: number;
+  topP?: number;
+  topK?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  stopSequences?: string[];
+  seed?: number;
+  streaming?: boolean;
   jsonMode?: boolean;
+  providerOptions?: Record<string, unknown>;
   apiKey?: string;
   baseUrl?: string;
   timeoutMs?: number;
@@ -33,6 +47,7 @@ export interface AiCompletionResponse {
   completionTokens: number;
   totalTokens: number;
   estimatedCostUsd: number | null;
+  appliedParameters?: AiModelParameters;
 }
 
 export interface AiImageGenerationRequest {
@@ -85,17 +100,218 @@ export interface AiModelCatalogEntry {
   inputCostPer1M: number | null;
   outputCostPer1M: number | null;
   requiresApiKey: boolean;
+  capabilities: AiModelCapabilities;
+}
+
+export function getModelCapabilities(
+  providerKey: AiProviderKey,
+  modelKey: string,
+): AiModelCapabilities {
+  const lower = modelKey.toLowerCase();
+  const isEmbedding = lower.includes('embedding') || lower.includes('embed');
+  const isReasoningOnly =
+    providerKey === 'openai' && (/^o[134](-|$)/.test(lower) || lower.startsWith('o1-'));
+
+  if (isEmbedding) {
+    return {
+      supportsChat: false,
+      supportsTools: false,
+      supportsJson: false,
+      supportsVision: false,
+      supportsStreaming: false,
+      supportsReasoning: false,
+      supportsEmbeddings: true,
+      supportedParameters: [],
+    };
+  }
+
+  switch (providerKey) {
+    case 'gemini':
+      return {
+        supportsChat: true,
+        supportsTools: true,
+        supportsJson: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        supportsReasoning: lower.includes('2.5') || lower.includes('thinking'),
+        supportsEmbeddings: false,
+        supportedParameters: [
+          'temperature',
+          'maxTokens',
+          'topP',
+          'topK',
+          'stopSequences',
+          'seed',
+          'streaming',
+          'jsonMode',
+        ],
+      };
+    case 'anthropic':
+      return {
+        supportsChat: true,
+        supportsTools: true,
+        supportsJson: false,
+        supportsVision: lower.includes('claude-3') || lower.includes('claude-sonnet-4') || lower.includes('claude-opus-4'),
+        supportsStreaming: true,
+        supportsReasoning: lower.includes('sonnet-4') || lower.includes('3-7') || lower.includes('opus-4'),
+        supportsEmbeddings: false,
+        supportedParameters: [
+          'temperature',
+          'maxTokens',
+          'topP',
+          'topK',
+          'stopSequences',
+          'streaming',
+        ],
+      };
+    case 'openai':
+      return {
+        supportsChat: true,
+        supportsTools: !lower.startsWith('o1-mini'),
+        supportsJson: true,
+        supportsVision: lower.includes('4o') || lower.includes('4.1') || lower.includes('vision'),
+        supportsStreaming: true,
+        supportsReasoning: isReasoningOnly || lower.includes('4.1'),
+        supportsEmbeddings: false,
+        supportedParameters: isReasoningOnly
+          ? ['maxTokens', 'stopSequences', 'seed', 'streaming', 'jsonMode']
+          : [
+              'temperature',
+              'maxTokens',
+              'topP',
+              'frequencyPenalty',
+              'presencePenalty',
+              'stopSequences',
+              'seed',
+              'streaming',
+              'jsonMode',
+            ],
+      };
+    case 'groq':
+    case 'deepseek':
+    case 'custom_openai':
+      return {
+        supportsChat: true,
+        supportsTools: true,
+        supportsJson: true,
+        supportsVision: lower.includes('vision') || lower.includes('vl'),
+        supportsStreaming: true,
+        supportsReasoning: lower.includes('reasoner') || lower.includes('r1'),
+        supportsEmbeddings: false,
+        supportedParameters: [
+          'temperature',
+          'maxTokens',
+          'topP',
+          'frequencyPenalty',
+          'presencePenalty',
+          'stopSequences',
+          'seed',
+          'streaming',
+          'jsonMode',
+        ],
+      };
+    case 'ollama':
+      return {
+        supportsChat: true,
+        supportsTools: true,
+        supportsJson: true,
+        supportsVision: lower.includes('llava') || lower.includes('vision') || lower.includes('3.2-vision'),
+        supportsStreaming: true,
+        supportsReasoning: lower.includes('r1') || lower.includes('qwq'),
+        supportsEmbeddings: false,
+        supportedParameters: ['temperature', 'maxTokens', 'topP', 'topK', 'stopSequences', 'seed', 'streaming', 'jsonMode'],
+      };
+  }
+}
+
+export function filterSupportedParameters(
+  providerKey: AiProviderKey,
+  modelKey: string,
+  params: AiModelParameters,
+): AiModelParameters {
+  const caps = getModelCapabilities(providerKey, modelKey);
+  const allowed = new Set(caps.supportedParameters);
+  const filtered: AiModelParameters = {};
+  if (params.temperature !== undefined && allowed.has('temperature')) filtered.temperature = params.temperature;
+  if (params.maxTokens !== undefined && allowed.has('maxTokens')) filtered.maxTokens = params.maxTokens;
+  if (params.topP !== undefined && allowed.has('topP')) filtered.topP = params.topP;
+  if (params.topK !== undefined && allowed.has('topK')) filtered.topK = params.topK;
+  if (params.frequencyPenalty !== undefined && allowed.has('frequencyPenalty')) {
+    filtered.frequencyPenalty = params.frequencyPenalty;
+  }
+  if (params.presencePenalty !== undefined && allowed.has('presencePenalty')) {
+    filtered.presencePenalty = params.presencePenalty;
+  }
+  if (params.stopSequences?.length && allowed.has('stopSequences')) {
+    filtered.stopSequences = [...params.stopSequences];
+  }
+  if (params.seed !== undefined && allowed.has('seed')) filtered.seed = params.seed;
+  if (params.streaming !== undefined && allowed.has('streaming')) filtered.streaming = params.streaming;
+  if (params.jsonMode !== undefined && allowed.has('jsonMode')) filtered.jsonMode = params.jsonMode;
+  if (params.providerOptions) filtered.providerOptions = { ...params.providerOptions };
+  return filtered;
+}
+
+export interface ProviderErrorClassification {
+  retryable: boolean;
+  category: string;
+  redactedMessage: string;
+}
+
+export function classifyProviderError(
+  err: unknown,
+  secrets: string[] = [],
+): ProviderErrorClassification {
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const redactedMessage = redactSecrets(rawMsg, secrets);
+  const lower = redactedMessage.toLowerCase();
+
+  if (
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('invalid api key') ||
+    lower.includes('unauthorized') ||
+    lower.includes('not configured')
+  ) {
+    return { retryable: false, category: 'authentication', redactedMessage };
+  }
+  if (
+    lower.includes('400') ||
+    lower.includes('422') ||
+    lower.includes('capability mismatch') ||
+    lower.includes('unsupported') ||
+    lower.includes('invalid')
+  ) {
+    return { retryable: false, category: 'invalid_data', redactedMessage };
+  }
+  if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota')) {
+    return { retryable: true, category: 'rate_limit', redactedMessage };
+  }
+  if (lower.includes('abort') || lower.includes('timeout') || lower.includes('timed out')) {
+    return { retryable: true, category: 'timeout', redactedMessage };
+  }
+  if (
+    lower.includes('500') ||
+    lower.includes('502') ||
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('network') ||
+    lower.includes('econnreset')
+  ) {
+    return { retryable: true, category: 'api_failure', redactedMessage };
+  }
+  return { retryable: false, category: 'ai', redactedMessage };
 }
 
 export const DEFAULT_AI_MODELS: AiModelCatalogEntry[] = [
-  { providerKey: 'gemini', modelKey: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', contextWindow: 1000000, inputCostPer1M: 0.15, outputCostPer1M: 0.6, requiresApiKey: true },
-  { providerKey: 'gemini', modelKey: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', contextWindow: 1000000, inputCostPer1M: 1.25, outputCostPer1M: 5.0, requiresApiKey: true },
-  { providerKey: 'openai', modelKey: 'gpt-4.1-mini', displayName: 'GPT-4.1 Mini', contextWindow: 128000, inputCostPer1M: 0.4, outputCostPer1M: 1.6, requiresApiKey: true },
-  { providerKey: 'openai', modelKey: 'gpt-4.1', displayName: 'GPT-4.1', contextWindow: 128000, inputCostPer1M: 2.0, outputCostPer1M: 8.0, requiresApiKey: true },
-  { providerKey: 'anthropic', modelKey: 'claude-sonnet-4-20250514', displayName: 'Claude Sonnet 4', contextWindow: 200000, inputCostPer1M: 3.0, outputCostPer1M: 15.0, requiresApiKey: true },
-  { providerKey: 'groq', modelKey: 'llama-3.3-70b-versatile', displayName: 'Llama 3.3 70B (Groq)', contextWindow: 128000, inputCostPer1M: 0.59, outputCostPer1M: 0.79, requiresApiKey: true },
-  { providerKey: 'deepseek', modelKey: 'deepseek-chat', displayName: 'DeepSeek Chat', contextWindow: 64000, inputCostPer1M: 0.27, outputCostPer1M: 1.1, requiresApiKey: true },
-  { providerKey: 'ollama', modelKey: 'llama3.2', displayName: 'Ollama Llama 3.2 (Local)', contextWindow: 128000, inputCostPer1M: 0, outputCostPer1M: 0, requiresApiKey: false },
+  { providerKey: 'gemini', modelKey: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', contextWindow: 1000000, inputCostPer1M: 0.15, outputCostPer1M: 0.6, requiresApiKey: true, capabilities: getModelCapabilities('gemini', 'gemini-2.5-flash') },
+  { providerKey: 'gemini', modelKey: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', contextWindow: 1000000, inputCostPer1M: 1.25, outputCostPer1M: 5.0, requiresApiKey: true, capabilities: getModelCapabilities('gemini', 'gemini-2.5-pro') },
+  { providerKey: 'openai', modelKey: 'gpt-4.1-mini', displayName: 'GPT-4.1 Mini', contextWindow: 128000, inputCostPer1M: 0.4, outputCostPer1M: 1.6, requiresApiKey: true, capabilities: getModelCapabilities('openai', 'gpt-4.1-mini') },
+  { providerKey: 'openai', modelKey: 'gpt-4.1', displayName: 'GPT-4.1', contextWindow: 128000, inputCostPer1M: 2.0, outputCostPer1M: 8.0, requiresApiKey: true, capabilities: getModelCapabilities('openai', 'gpt-4.1') },
+  { providerKey: 'anthropic', modelKey: 'claude-sonnet-4-20250514', displayName: 'Claude Sonnet 4', contextWindow: 200000, inputCostPer1M: 3.0, outputCostPer1M: 15.0, requiresApiKey: true, capabilities: getModelCapabilities('anthropic', 'claude-sonnet-4-20250514') },
+  { providerKey: 'groq', modelKey: 'llama-3.3-70b-versatile', displayName: 'Llama 3.3 70B (Groq)', contextWindow: 128000, inputCostPer1M: 0.59, outputCostPer1M: 0.79, requiresApiKey: true, capabilities: getModelCapabilities('groq', 'llama-3.3-70b-versatile') },
+  { providerKey: 'deepseek', modelKey: 'deepseek-chat', displayName: 'DeepSeek Chat', contextWindow: 64000, inputCostPer1M: 0.27, outputCostPer1M: 1.1, requiresApiKey: true, capabilities: getModelCapabilities('deepseek', 'deepseek-chat') },
+  { providerKey: 'ollama', modelKey: 'llama3.2', displayName: 'Ollama Llama 3.2 (Local)', contextWindow: 128000, inputCostPer1M: 0, outputCostPer1M: 0, requiresApiKey: false, capabilities: getModelCapabilities('ollama', 'llama3.2') },
 ];
 
 export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiCompletionResponse> {
@@ -106,6 +322,19 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
   const apiKey = req.apiKey?.trim();
   const secrets = apiKey ? [apiKey] : [];
   const attachments = req.attachments ?? [];
+  const filteredParams = filterSupportedParameters(req.providerKey, req.modelKey, {
+    temperature: req.temperature,
+    maxTokens: req.maxTokens,
+    topP: req.topP,
+    topK: req.topK,
+    frequencyPenalty: req.frequencyPenalty,
+    presencePenalty: req.presencePenalty,
+    stopSequences: req.stopSequences,
+    seed: req.seed,
+    streaming: req.streaming,
+    jsonMode: req.jsonMode,
+    providerOptions: req.providerOptions,
+  });
 
   try {
     if (req.providerKey !== 'ollama' && !apiKey) {
@@ -129,6 +358,15 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
           parts.push({ text: `\n[Attachment ${att.filename} (${att.mimeType})]:\n${att.textContent.slice(0, 24000)}` });
         }
       }
+      const generationConfig: Record<string, unknown> = {
+        temperature: filteredParams.temperature ?? 0.3,
+        ...(filteredParams.maxTokens ? { maxOutputTokens: filteredParams.maxTokens } : {}),
+        ...(filteredParams.topP !== undefined ? { topP: filteredParams.topP } : {}),
+        ...(filteredParams.topK !== undefined ? { topK: filteredParams.topK } : {}),
+        ...(filteredParams.stopSequences?.length ? { stopSequences: filteredParams.stopSequences } : {}),
+        ...(filteredParams.seed !== undefined ? { seed: filteredParams.seed } : {}),
+        ...(filteredParams.jsonMode ? { responseMimeType: 'application/json' } : {}),
+      };
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -138,10 +376,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
         body: JSON.stringify({
           ...(req.systemPrompt ? { systemInstruction: { parts: [{ text: req.systemPrompt }] } } : {}),
           contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature: req.temperature ?? 0.3,
-            ...(req.jsonMode ? { responseMimeType: 'application/json' } : {}),
-          },
+          generationConfig,
         }),
         signal: controller.signal,
       });
@@ -164,6 +399,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
         completionTokens,
         totalTokens: data.usageMetadata?.totalTokenCount ?? promptTokens + completionTokens,
         estimatedCostUsd: estimateCost(req.providerKey, req.modelKey, promptTokens, completionTokens),
+        appliedParameters: filteredParams,
       };
     }
 
@@ -196,8 +432,11 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
         },
         body: JSON.stringify({
           model: req.modelKey,
-          max_tokens: 2048,
-          temperature: req.temperature ?? 0.3,
+          max_tokens: filteredParams.maxTokens ?? 2048,
+          temperature: filteredParams.temperature ?? 0.3,
+          ...(filteredParams.topP !== undefined ? { top_p: filteredParams.topP } : {}),
+          ...(filteredParams.topK !== undefined ? { top_k: filteredParams.topK } : {}),
+          ...(filteredParams.stopSequences?.length ? { stop_sequences: filteredParams.stopSequences } : {}),
           ...(req.systemPrompt ? { system: req.systemPrompt } : {}),
           messages: [{ role: 'user', content: contentBlocks }],
         }),
@@ -220,6 +459,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
         completionTokens,
         totalTokens: promptTokens + completionTokens,
         estimatedCostUsd: estimateCost('anthropic', req.modelKey, promptTokens, completionTokens),
+        appliedParameters: filteredParams,
       };
     }
 
@@ -236,6 +476,15 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
         body: JSON.stringify({
           model: req.modelKey,
           stream: false,
+          options: {
+            ...(filteredParams.temperature !== undefined ? { temperature: filteredParams.temperature } : {}),
+            ...(filteredParams.topP !== undefined ? { top_p: filteredParams.topP } : {}),
+            ...(filteredParams.topK !== undefined ? { top_k: filteredParams.topK } : {}),
+            ...(filteredParams.maxTokens !== undefined ? { num_predict: filteredParams.maxTokens } : {}),
+            ...(filteredParams.seed !== undefined ? { seed: filteredParams.seed } : {}),
+            ...(filteredParams.stopSequences?.length ? { stop: filteredParams.stopSequences } : {}),
+          },
+          ...(filteredParams.jsonMode ? { format: 'json' } : {}),
           messages: [
             ...(req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : []),
             { role: 'user', content: fullPrompt, ...(imageB64.length ? { images: imageB64 } : {}) },
@@ -253,6 +502,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
         completionTokens: 0,
         totalTokens: 0,
         estimatedCostUsd: 0,
+        appliedParameters: filteredParams,
       };
     }
 
@@ -289,8 +539,14 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
       },
       body: JSON.stringify({
         model: req.modelKey,
-        temperature: req.temperature ?? 0.3,
-        ...(req.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(filteredParams.temperature !== undefined ? { temperature: filteredParams.temperature } : {}),
+        ...(filteredParams.maxTokens !== undefined ? { max_tokens: filteredParams.maxTokens } : {}),
+        ...(filteredParams.topP !== undefined ? { top_p: filteredParams.topP } : {}),
+        ...(filteredParams.frequencyPenalty !== undefined ? { frequency_penalty: filteredParams.frequencyPenalty } : {}),
+        ...(filteredParams.presencePenalty !== undefined ? { presence_penalty: filteredParams.presencePenalty } : {}),
+        ...(filteredParams.stopSequences?.length ? { stop: filteredParams.stopSequences } : {}),
+        ...(filteredParams.seed !== undefined ? { seed: filteredParams.seed } : {}),
+        ...(filteredParams.jsonMode ? { response_format: { type: 'json_object' } } : {}),
         messages: [
           ...(req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : []),
           { role: 'user', content: userContent },
@@ -315,6 +571,7 @@ export async function invokeAiProvider(req: AiCompletionRequest): Promise<AiComp
       completionTokens: cTok,
       totalTokens: data.usage?.total_tokens ?? pTok + cTok,
       estimatedCostUsd: estimateCost(req.providerKey, req.modelKey, pTok, cTok),
+      appliedParameters: filteredParams,
     };
   } finally {
     clearTimeout(timer);

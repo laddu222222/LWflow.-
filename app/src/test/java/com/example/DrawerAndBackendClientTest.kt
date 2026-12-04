@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 class DrawerAndBackendClientTest {
 
   @Test
-  fun `exact 24 drawer entries match spec and exclude the 5 bottom tabs`() {
+  fun `exact 24 drawer entries match spec and exclude the 6 bottom tabs`() {
     val tree = getExactDrawerMenuTree()
     assertEquals(24, tree.size)
 
@@ -50,9 +50,15 @@ class DrawerAndBackendClientTest {
       )
     assertEquals(expectedTitles, tree.map { it.title })
 
-    // Ensure none of the 5 bottom navigation destinations are duplicated at top-level drawer root
-    val forbiddenTopTitles = setOf("Home", "Workflows", "AI", "Chrome", "App Integration Hub")
+    // Ensure none of the 6 primary bottom navigation destinations are duplicated at top-level drawer root
+    val forbiddenTopTitles = setOf("Home", "Workflows", "AI", "Apps", "App Integration Hub", "Chrome", "Terminal")
     assertTrue(tree.none { it.title in forbiddenTopTitles })
+
+    fun collectAllRoutes(items: List<com.example.ui.components.DrawerMenuItem>): List<String> =
+      items.flatMap { listOfNotNull(it.route) + collectAllRoutes(it.children) }
+
+    val drawerRoutes = collectAllRoutes(tree)
+    assertFalse("Terminal primary tab must not be duplicated in the drawer", LwflowRoutes.TERMINAL in drawerRoutes)
   }
 
   @Test

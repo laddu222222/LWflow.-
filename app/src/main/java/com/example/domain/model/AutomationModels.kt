@@ -40,14 +40,23 @@ enum class WorkflowNodeType(val wireValue: String, val label: String, val isTrig
   DATA_TRANSFORM("data_transform", "Transform / Map"),
   AI_MODEL("ai_model", "AI Model"),
   AI_AGENT("ai_agent", "AI Agent"),
+  MEMORY("ai_memory", "AI Memory"),
   MCP_TOOL("mcp_tool", "MCP Tool"),
   CUSTOM_CODE("custom_code", "Sandboxed Code"),
   SUB_WORKFLOW("sub_workflow", "Sub-Workflow"),
   ERROR_HANDLER("error_handler", "Error Handler");
 
+  val isAiResourceNode: Boolean
+    get() = this == AI_MODEL || this == MEMORY || this == MCP_TOOL
+
   companion object {
-    fun fromWire(raw: String?): WorkflowNodeType =
-      entries.firstOrNull { it.wireValue == raw?.lowercase() } ?: ACTION_HTTP
+    fun fromWire(raw: String?): WorkflowNodeType {
+      val norm = raw?.trim()?.lowercase().orEmpty()
+      return when (norm) {
+        "memory", "ai_memory" -> MEMORY
+        else -> entries.firstOrNull { it.wireValue == norm } ?: ACTION_HTTP
+      }
+    }
   }
 }
 
@@ -202,26 +211,85 @@ data class WorkflowNode(
   val continueOnError: Boolean = false,
   val lastTestOutput: String = "",
   val lastTestError: String = "",
+  val enabled: Boolean = true,
+  val configJson: String = "{}",
+  val inputPorts: List<String> = emptyList(),
+  val outputPorts: List<String> = emptyList(),
+  val extraFields: Map<String, Any?> = emptyMap(),
 ) {
+  fun parsedConfigObject(): org.json.JSONObject =
+    runCatching {
+      val clean = configJson.trim()
+      if (clean.isBlank() || clean == "{}") org.json.JSONObject() else org.json.JSONObject(clean)
+    }.getOrDefault(org.json.JSONObject())
+
+  fun parsedModelParameters(): AiModelParameters =
+    AiModelParameters.fromJson(parsedConfigObject().optJSONObject("parameters") ?: parsedConfigObject())
+
+  fun parsedAgentRoutingPolicy(): AiAgentRoutingPolicy =
+    AiAgentRoutingPolicy.fromJson(parsedConfigObject().optJSONObject("routingPolicy") ?: parsedConfigObject())
+
   fun toFirestoreMap(): Map<String, Any> =
-    mapOf(
-      "id" to id,
-      "type" to type.wireValue,
-      "label" to label.take(80),
-      "integrationId" to integrationId.take(64),
-      "configSummary" to configSummary.take(200),
-      "endpointOrExpression" to endpointOrExpression.take(300),
-      "payloadTemplate" to payloadTemplate.take(1000),
-      "posX" to posX.toDouble(),
-      "posY" to posY.toDouble(),
-      "timeoutMs" to timeoutMs,
-      "retryCount" to retryCount,
-      "continueOnError" to continueOnError,
-    )
+    buildMap {
+      SecretSanitizer.stripSecretsFromAnyMap(extraFields).forEach { (k, v) -> put(k, v) }
+      put("id", id)
+      put("type", type.wireValue)
+      put("label", label.take(80))
+      put("integrationId", integrationId.take(64))
+      put("configSummary", configSummary.take(600))
+      put("endpointOrExpression", endpointOrExpression.take(300))
+      put("payloadTemplate", payloadTemplate.take(2000))
+      put("posX", posX.toDouble())
+      put("posY", posY.toDouble())
+      put("timeoutMs", timeoutMs)
+      put("retryCount", retryCount)
+      put("continueOnError", continueOnError)
+      put("enabled", enabled)
+      val cleanConfig = SecretSanitizer.stripSecretsFromJsonObject(parsedConfigObject()).toString()
+      if (cleanConfig != "{}") put("configJson", cleanConfig.take(4000))
+      if (inputPorts.isNotEmpty()) put("inputPorts", inputPorts.take(16))
+      if (outputPorts.isNotEmpty()) put("outputPorts", outputPorts.take(16))
+    }
 
   companion object {
-    fun fromFirestoreMap(raw: Map<*, *>): WorkflowNode =
-      WorkflowNode(
+    private val knownKeys =
+      setOf(
+        "id",
+        "type",
+        "label",
+        "integrationId",
+        "configSummary",
+        "endpointOrExpression",
+        "payloadTemplate",
+        "posX",
+        "posY",
+        "timeoutMs",
+        "retryCount",
+        "continueOnError",
+        "enabled",
+        "configJson",
+        "inputPorts",
+        "outputPorts",
+      )
+
+    fun fromFirestoreMap(raw: Map<*, *>): WorkflowNode {
+      val extras =
+        raw.entries
+          .mapNotNull { (k, v) ->
+            val key = k?.toString()?.trim().orEmpty()
+            if (key.isEmpty() || key in knownKeys || SecretSanitizer.isSensitiveKey(key) || v == null) null
+            else key to v
+          }
+          .toMap()
+      val inPorts = (raw["inputPorts"] as? Collection<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
+      val outPorts = (raw["outputPorts"] as? Collection<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
+      val rawConfig =
+        when (val cfg = raw["configJson"] ?: raw["config"]) {
+          is String -> cfg.trim().ifBlank { "{}" }
+          is Map<*, *> -> org.json.JSONObject(SecretSanitizer.stripSecretsFromAnyMap(cfg.entries.associate { (k, v) -> k.toString() to v })).toString()
+          else -> "{}"
+        }
+      return WorkflowNode(
         id = (raw["id"] as? String).orEmpty().ifBlank { "node_${System.nanoTime()}" },
         type = WorkflowNodeType.fromWire(raw["type"] as? String),
         label = (raw["label"] as? String).orEmpty().ifBlank { "Untitled Node" },
@@ -234,7 +302,13 @@ data class WorkflowNode(
         timeoutMs = (raw["timeoutMs"] as? Number)?.toInt() ?: 30000,
         retryCount = (raw["retryCount"] as? Number)?.toInt() ?: 0,
         continueOnError = (raw["continueOnError"] as? Boolean) ?: false,
+        enabled = (raw["enabled"] as? Boolean) ?: true,
+        configJson = rawConfig,
+        inputPorts = inPorts,
+        outputPorts = outPorts,
+        extraFields = extras,
       )
+    }
   }
 }
 
@@ -243,23 +317,179 @@ data class WorkflowConnection(
   val sourceId: String,
   val targetId: String,
   val branchLabel: String = "main",
+  val workflowId: String = "",
+  val sourcePortId: String = "",
+  val targetPortId: String = "main",
+  val connectionType: String = "",
+  val displayOrder: Int = 0,
+  val enabled: Boolean = true,
+  val settings: AiModelConnectionSettings = AiModelConnectionSettings(),
+  val createdAtEpochMs: Long = 0L,
+  val updatedAtEpochMs: Long = 0L,
+  val extraFields: Map<String, Any?> = emptyMap(),
 ) {
+  val effectiveSourcePort: String
+    get() = sourcePortId.trim().ifBlank { branchLabel.trim().ifBlank { "main" } }
+
+  val effectiveTargetPort: String
+    get() = targetPortId.trim().ifBlank { "main" }
+
+  fun parsedConnectionType(): WorkflowConnectionType =
+    if (connectionType.isNotBlank()) {
+      WorkflowConnectionType.fromWire(connectionType)
+    } else {
+      when (effectiveSourcePort.lowercase()) {
+        "ai_model", "ai_language_model" -> WorkflowConnectionType.AI_MODEL
+        "ai_agent" -> WorkflowConnectionType.AI_AGENT
+        "ai_tool" -> WorkflowConnectionType.AI_TOOL
+        "mcp_tool" -> WorkflowConnectionType.MCP_TOOL
+        "ai_memory", "memory" -> WorkflowConnectionType.MEMORY
+        "ai_knowledge" -> WorkflowConnectionType.AI_KNOWLEDGE
+        "error" -> WorkflowConnectionType.ERROR
+        "loop" -> WorkflowConnectionType.LOOP
+        "true", "false" -> WorkflowConnectionType.BRANCH
+        else ->
+          when (effectiveTargetPort.lowercase()) {
+            "ai_model" -> WorkflowConnectionType.AI_MODEL
+            "ai_tool" -> WorkflowConnectionType.AI_TOOL
+            "mcp_tool" -> WorkflowConnectionType.MCP_TOOL
+            "ai_memory" -> WorkflowConnectionType.MEMORY
+            "ai_knowledge" -> WorkflowConnectionType.AI_KNOWLEDGE
+            else -> WorkflowConnectionType.SEQUENTIAL
+          }
+      }
+    }
+
   fun toFirestoreMap(): Map<String, Any> =
-    mapOf(
-      "id" to id,
-      "sourceId" to sourceId,
-      "targetId" to targetId,
-      "branchLabel" to branchLabel.take(32),
-    )
+    buildMap {
+      SecretSanitizer.stripSecretsFromAnyMap(extraFields).forEach { (k, v) -> put(k, v) }
+      put("id", id)
+      if (workflowId.isNotBlank()) put("workflowId", workflowId)
+      put("sourceId", sourceId)
+      put("sourceNodeId", sourceId)
+      put("targetId", targetId)
+      put("targetNodeId", targetId)
+      put("branchLabel", branchLabel.ifBlank { effectiveSourcePort }.take(32))
+      put("sourcePortId", effectiveSourcePort.take(40))
+      put("targetPortId", effectiveTargetPort.take(40))
+      put("connectionType", parsedConnectionType().wireValue)
+      put("displayOrder", displayOrder)
+      put("enabled", enabled)
+      put("settings", settings.toFirestoreMap())
+      if (createdAtEpochMs > 0L) put("createdAtEpochMs", createdAtEpochMs)
+      if (updatedAtEpochMs > 0L) put("updatedAtEpochMs", updatedAtEpochMs)
+    }
+
+  fun toJson(): org.json.JSONObject =
+    org.json.JSONObject().apply {
+      SecretSanitizer.stripSecretsFromAnyMap(extraFields).forEach { (k, v) -> put(k, v) }
+      put("id", id)
+      if (workflowId.isNotBlank()) put("workflowId", workflowId)
+      put("sourceId", sourceId)
+      put("sourceNodeId", sourceId)
+      put("targetId", targetId)
+      put("targetNodeId", targetId)
+      put("branchLabel", branchLabel.ifBlank { effectiveSourcePort })
+      put("sourcePortId", effectiveSourcePort)
+      put("targetPortId", effectiveTargetPort)
+      put("connectionType", parsedConnectionType().wireValue)
+      put("displayOrder", displayOrder)
+      put("enabled", enabled)
+      put("settings", settings.toJson())
+      if (createdAtEpochMs > 0L) put("createdAtEpochMs", createdAtEpochMs)
+      if (updatedAtEpochMs > 0L) put("updatedAtEpochMs", updatedAtEpochMs)
+    }
 
   companion object {
-    fun fromFirestoreMap(raw: Map<*, *>): WorkflowConnection =
-      WorkflowConnection(
-        id = (raw["id"] as? String).orEmpty().ifBlank { "edge_${System.nanoTime()}" },
-        sourceId = (raw["sourceId"] as? String).orEmpty(),
-        targetId = (raw["targetId"] as? String).orEmpty(),
-        branchLabel = (raw["branchLabel"] as? String).orEmpty().ifBlank { "main" },
+    private val knownKeys =
+      setOf(
+        "id",
+        "workflowId",
+        "sourceId",
+        "sourceNodeId",
+        "targetId",
+        "targetNodeId",
+        "branchLabel",
+        "sourcePortId",
+        "targetPortId",
+        "connectionType",
+        "displayOrder",
+        "enabled",
+        "settings",
+        "createdAtEpochMs",
+        "updatedAtEpochMs",
       )
+
+    fun fromFirestoreMap(raw: Map<*, *>): WorkflowConnection {
+      val src = (raw["sourceId"] as? String).orEmpty().ifBlank { (raw["sourceNodeId"] as? String).orEmpty() }
+      val dst = (raw["targetId"] as? String).orEmpty().ifBlank { (raw["targetNodeId"] as? String).orEmpty() }
+      val branch = (raw["branchLabel"] as? String).orEmpty()
+      val srcPort = (raw["sourcePortId"] as? String).orEmpty().ifBlank { branch.ifBlank { "main" } }
+      val dstPort = (raw["targetPortId"] as? String).orEmpty().ifBlank { "main" }
+      val connType = (raw["connectionType"] as? String).orEmpty()
+      val settingsMap = raw["settings"] as? Map<*, *>
+      val extras =
+        raw.entries
+          .mapNotNull { (k, v) ->
+            val key = k?.toString()?.trim().orEmpty()
+            if (key.isEmpty() || key in knownKeys || SecretSanitizer.isSensitiveKey(key) || v == null) null
+            else key to v
+          }
+          .toMap()
+      return WorkflowConnection(
+        id = (raw["id"] as? String).orEmpty().ifBlank { "edge_${System.nanoTime()}" },
+        sourceId = src,
+        targetId = dst,
+        branchLabel = branch.ifBlank { srcPort },
+        workflowId = (raw["workflowId"] as? String).orEmpty(),
+        sourcePortId = srcPort,
+        targetPortId = dstPort,
+        connectionType = connType,
+        displayOrder = (raw["displayOrder"] as? Number)?.toInt() ?: 0,
+        enabled = (raw["enabled"] as? Boolean) ?: true,
+        settings = AiModelConnectionSettings.fromMap(settingsMap),
+        createdAtEpochMs = (raw["createdAtEpochMs"] as? Number)?.toLong() ?: 0L,
+        updatedAtEpochMs = (raw["updatedAtEpochMs"] as? Number)?.toLong() ?: 0L,
+        extraFields = extras,
+      )
+    }
+
+    fun fromJson(obj: org.json.JSONObject, fallbackIndex: Int = 0): WorkflowConnection {
+      val src = obj.optString("sourceId").ifBlank { obj.optString("sourceNodeId") }
+      val dst = obj.optString("targetId").ifBlank { obj.optString("targetNodeId") }
+      val branch = obj.optString("branchLabel")
+      val srcPort = obj.optString("sourcePortId").ifBlank { branch.ifBlank { "main" } }
+      val dstPort = obj.optString("targetPortId").ifBlank { "main" }
+      val connType = obj.optString("connectionType")
+      val settingsObj = obj.optJSONObject("settings")
+      val extras =
+        buildMap<String, Any?> {
+          val keys = obj.keys()
+          while (keys.hasNext()) {
+            val k = keys.next()
+            if (k !in knownKeys && !SecretSanitizer.isSensitiveKey(k)) {
+              val v = obj.opt(k)
+              if (v != null && v != org.json.JSONObject.NULL) put(k, v)
+            }
+          }
+        }
+      return WorkflowConnection(
+        id = obj.optString("id").ifBlank { "edge_${fallbackIndex + 1}" },
+        sourceId = src,
+        targetId = dst,
+        branchLabel = branch.ifBlank { srcPort },
+        workflowId = obj.optString("workflowId"),
+        sourcePortId = srcPort,
+        targetPortId = dstPort,
+        connectionType = connType,
+        displayOrder = obj.optInt("displayOrder", fallbackIndex),
+        enabled = obj.optBoolean("enabled", true),
+        settings = AiModelConnectionSettings.fromJson(settingsObj),
+        createdAtEpochMs = obj.optLong("createdAtEpochMs", 0L),
+        updatedAtEpochMs = obj.optLong("updatedAtEpochMs", 0L),
+        extraFields = extras,
+      )
+    }
   }
 }
 
@@ -301,19 +531,26 @@ data class WorkflowDocument(
         org.json.JSONArray().apply {
           parsedNodes().forEach { n ->
             put(
-              org.json.JSONObject()
-                .put("id", n.id)
-                .put("type", n.type.wireValue)
-                .put("label", n.label)
-                .put("integrationId", n.integrationId)
-                .put("configSummary", n.configSummary)
-                .put("endpointOrExpression", n.endpointOrExpression)
-                .put("payloadTemplate", n.payloadTemplate)
-                .put("posX", n.posX.toDouble())
-                .put("posY", n.posY.toDouble())
-                .put("timeoutMs", n.timeoutMs)
-                .put("retryCount", n.retryCount)
-                .put("continueOnError", n.continueOnError)
+              org.json.JSONObject().apply {
+                SecretSanitizer.stripSecretsFromAnyMap(n.extraFields).forEach { (k, v) -> put(k, v) }
+                put("id", n.id)
+                put("type", n.type.wireValue)
+                put("label", n.label)
+                put("integrationId", n.integrationId)
+                put("configSummary", n.configSummary)
+                put("endpointOrExpression", n.endpointOrExpression)
+                put("payloadTemplate", n.payloadTemplate)
+                put("posX", n.posX.toDouble())
+                put("posY", n.posY.toDouble())
+                put("timeoutMs", n.timeoutMs)
+                put("retryCount", n.retryCount)
+                put("continueOnError", n.continueOnError)
+                put("enabled", n.enabled)
+                val cleanConfig = SecretSanitizer.stripSecretsFromJsonObject(n.parsedConfigObject())
+                if (cleanConfig.length() > 0) put("configJson", cleanConfig.toString())
+                if (n.inputPorts.isNotEmpty()) put("inputPorts", org.json.JSONArray(n.inputPorts))
+                if (n.outputPorts.isNotEmpty()) put("outputPorts", org.json.JSONArray(n.outputPorts))
+              }
             )
           }
         },
@@ -322,13 +559,7 @@ data class WorkflowDocument(
         "connections",
         org.json.JSONArray().apply {
           parsedConnections().forEach { e ->
-            put(
-              org.json.JSONObject()
-                .put("id", e.id)
-                .put("sourceId", e.sourceId)
-                .put("targetId", e.targetId)
-                .put("branchLabel", e.branchLabel)
-            )
+            put(e.toJson())
           }
         },
       )
@@ -343,6 +574,42 @@ data class WorkflowDocument(
       val parsedNodes = buildList {
         for (i in 0 until nodesArr.length()) {
           val n = nodesArr.optJSONObject(i) ?: continue
+          val knownNodeKeys =
+            setOf(
+              "id", "type", "label", "integrationId", "configSummary",
+              "endpointOrExpression", "payloadTemplate", "posX", "posY",
+              "timeoutMs", "retryCount", "continueOnError", "enabled",
+              "configJson", "config", "inputPorts", "outputPorts",
+            )
+          val extraNodeFields =
+            buildMap<String, Any?> {
+              val keys = n.keys()
+              while (keys.hasNext()) {
+                val k = keys.next()
+                if (k !in knownNodeKeys && !SecretSanitizer.isSensitiveKey(k)) {
+                  val v = n.opt(k)
+                  if (v != null && v != org.json.JSONObject.NULL) put(k, v)
+                }
+              }
+            }
+          val cfgObj = n.optJSONObject("configJson") ?: n.optJSONObject("config")
+          val rawCfg =
+            cfgObj?.let { SecretSanitizer.stripSecretsFromJsonObject(it).toString() }
+              ?: n.optString("configJson").trim().let {
+                if (it.startsWith("{")) {
+                  runCatching { SecretSanitizer.stripSecretsFromJsonObject(org.json.JSONObject(it)).toString() }.getOrDefault("{}")
+                } else {
+                  "{}"
+                }
+              }
+          val inPortsArr = n.optJSONArray("inputPorts")
+          val outPortsArr = n.optJSONArray("outputPorts")
+          val inPorts = buildList {
+            if (inPortsArr != null) for (j in 0 until inPortsArr.length()) add(inPortsArr.optString(j))
+          }.filter { it.isNotBlank() }
+          val outPorts = buildList {
+            if (outPortsArr != null) for (j in 0 until outPortsArr.length()) add(outPortsArr.optString(j))
+          }.filter { it.isNotBlank() }
           add(
             WorkflowNode(
               id = n.optString("id").ifBlank { "node_${i + 1}" },
@@ -357,6 +624,11 @@ data class WorkflowDocument(
               timeoutMs = n.optInt("timeoutMs", 30000),
               retryCount = n.optInt("retryCount", 0),
               continueOnError = n.optBoolean("continueOnError", false),
+              enabled = n.optBoolean("enabled", true),
+              configJson = rawCfg.ifBlank { "{}" },
+              inputPorts = inPorts,
+              outputPorts = outPorts,
+              extraFields = extraNodeFields,
             ).toFirestoreMap()
           )
         }
@@ -365,14 +637,7 @@ data class WorkflowDocument(
       val parsedEdges = buildList {
         for (i in 0 until edgesArr.length()) {
           val e = edgesArr.optJSONObject(i) ?: continue
-          add(
-            WorkflowConnection(
-              id = e.optString("id").ifBlank { "edge_${i + 1}" },
-              sourceId = e.optString("sourceId"),
-              targetId = e.optString("targetId"),
-              branchLabel = e.optString("branchLabel").ifBlank { "main" },
-            ).toFirestoreMap()
-          )
+          add(WorkflowConnection.fromJson(e, fallbackIndex = i).toFirestoreMap())
         }
       }
       return WorkflowDocument(

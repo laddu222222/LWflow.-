@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
@@ -144,6 +145,15 @@ fun AiChatScreen(
   onOpenWorkflowCreator: (() -> Unit)? = null,
   onOpenPromptEnhancer: (() -> Unit)? = null,
   onOpenAiAgents: (() -> Unit)? = null,
+  onOpenExecutionAssistant: (() -> Unit)? = null,
+  onOpenFieldAssistant: (() -> Unit)? = null,
+  onOpenUsageAnalytics: (() -> Unit)? = null,
+  onOpenAiPreferences: (() -> Unit)? = null,
+  onOpenWorkspaceHub: (() -> Unit)? = null,
+  isEnhancingPrompt: Boolean = false,
+  enhancedPrompt: EnhancedPromptResult? = null,
+  onEnhancePrompt: ((String, String) -> Unit)? = null,
+  onClearEnhancedPrompt: (() -> Unit)? = null,
   models: List<AiModelConfig> = emptyList(),
   onSelectModel: ((String) -> Unit)? = null,
   onRetryMessage: ((AiConversationMessage) -> Unit)? = null,
@@ -159,12 +169,24 @@ fun AiChatScreen(
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
   var input by remember { mutableStateOf("") }
+  var awaitingEnhanceApply by remember { mutableStateOf(false) }
   var showAttachMenu by remember { mutableStateOf(false) }
   var showModelMenu by remember { mutableStateOf(false) }
   var showToolsMenu by remember { mutableStateOf(false) }
   var attachedPayloads by remember { mutableStateOf<List<AiAttachmentPayload>>(emptyList()) }
   var composerNotice by remember { mutableStateOf<String?>(null) }
   val listState = rememberLazyListState()
+
+  LaunchedEffect(isEnhancingPrompt, enhancedPrompt) {
+    if (awaitingEnhanceApply && !isEnhancingPrompt && enhancedPrompt != null) {
+      input = enhancedPrompt.structuredPrompt
+      awaitingEnhanceApply = false
+      composerNotice = null
+      onClearEnhancedPrompt?.invoke()
+    } else if (awaitingEnhanceApply && !isEnhancingPrompt) {
+      awaitingEnhanceApply = false
+    }
+  }
 
   val usableChatModels =
     remember(models) {
@@ -307,47 +329,80 @@ fun AiChatScreen(
           }
         },
         actions = {
-          if (onOpenMediaStudio != null || onOpenWorkflowCreator != null || onOpenPromptEnhancer != null || onOpenAiAgents != null) {
-            Box {
-              IconButton(
-                onClick = { showToolsMenu = true },
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_tools_menu_button"),
-              ) {
-                Icon(Icons.Default.MoreVert, contentDescription = "AI Tools")
-              }
-              DropdownMenu(expanded = showToolsMenu, onDismissRequest = { showToolsMenu = false }) {
-                onOpenWorkflowCreator?.let { openCreator ->
-                  DropdownMenuItem(
-                    text = { Text("AI Workflow Creator") },
-                    leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null) },
-                    onClick = { showToolsMenu = false; openCreator() },
-                  )
-                }
-                onOpenMediaStudio?.let { openMedia ->
-                  DropdownMenuItem(
-                    text = { Text("AI Media Studio (Image & Video)") },
-                    leadingIcon = { Icon(Icons.Default.Movie, contentDescription = null) },
-                    onClick = { showToolsMenu = false; openMedia() },
-                  )
-                }
-                onOpenPromptEnhancer?.let { openEnhancer ->
-                  DropdownMenuItem(
-                    text = { Text("Prompt Enhancer") },
-                    leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
-                    onClick = { showToolsMenu = false; openEnhancer() },
-                  )
-                }
-                onOpenAiAgents?.let { openAgents ->
-                  DropdownMenuItem(
-                    text = { Text("AI Agents") },
-                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                    onClick = { showToolsMenu = false; openAgents() },
-                  )
-                }
+          Box {
+            IconButton(
+              onClick = { showToolsMenu = true },
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_tools_menu_button"),
+            ) {
+              Icon(Icons.Default.MoreVert, contentDescription = "AI Tools")
+            }
+            DropdownMenu(expanded = showToolsMenu, onDismissRequest = { showToolsMenu = false }) {
+              onOpenWorkspaceHub?.let { openHub ->
                 DropdownMenuItem(
-                  text = { Text("AI Models") },
-                  leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
-                  onClick = { showToolsMenu = false; onOpenModels() },
+                  text = { Text("AI Workspace Hub") },
+                  leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openHub() },
+                )
+              }
+              onOpenWorkflowCreator?.let { openCreator ->
+                DropdownMenuItem(
+                  text = { Text("AI Workflow Creator") },
+                  leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openCreator() },
+                )
+              }
+              onOpenMediaStudio?.let { openMedia ->
+                DropdownMenuItem(
+                  text = { Text("AI Media Studio (Image & Video)") },
+                  leadingIcon = { Icon(Icons.Default.Movie, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openMedia() },
+                )
+              }
+              onOpenPromptEnhancer?.let { openEnhancer ->
+                DropdownMenuItem(
+                  text = { Text("Prompt Enhancer") },
+                  leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openEnhancer() },
+                )
+              }
+              onOpenAiAgents?.let { openAgents ->
+                DropdownMenuItem(
+                  text = { Text("AI Agents") },
+                  leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openAgents() },
+                )
+              }
+              onOpenExecutionAssistant?.let { openExec ->
+                DropdownMenuItem(
+                  text = { Text("AI Execution Assistant") },
+                  leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openExec() },
+                )
+              }
+              onOpenFieldAssistant?.let { openField ->
+                DropdownMenuItem(
+                  text = { Text("AI Field Assistant") },
+                  leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openField() },
+                )
+              }
+              DropdownMenuItem(
+                text = { Text("AI Models") },
+                leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
+                onClick = { showToolsMenu = false; onOpenModels() },
+              )
+              onOpenUsageAnalytics?.let { openUsage ->
+                DropdownMenuItem(
+                  text = { Text("Model Usage & Analytics") },
+                  leadingIcon = { Icon(Icons.Default.Analytics, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openUsage() },
+                )
+              }
+              onOpenAiPreferences?.let { openPrefs ->
+                DropdownMenuItem(
+                  text = { Text("AI Preferences") },
+                  leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                  onClick = { showToolsMenu = false; openPrefs() },
                 )
               }
             }
@@ -678,18 +733,28 @@ fun AiChatScreen(
                   val raw = input.trim()
                   if (raw.isEmpty()) {
                     composerNotice = "Enter a task description first to enhance it."
-                  } else {
-                    input = "Automate: $raw\n• Trigger: specify schedule or event\n• Actions & destination: confirm target app/channel\n• Approval: require confirmation before external writes"
+                  } else if (onEnhancePrompt != null) {
                     composerNotice = null
+                    awaitingEnhanceApply = true
+                    onEnhancePrompt(raw, effectiveModelId)
+                  } else if (onOpenPromptEnhancer != null) {
+                    onOpenPromptEnhancer()
+                  } else {
+                    composerNotice = "Connect a verified AI model in AI Models to enhance prompts."
                   }
                 },
+                enabled = !isEnhancingPrompt,
                 modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_enhance_button"),
               ) {
-                Icon(
-                  Icons.Default.AutoAwesome,
-                  contentDescription = "Enhance prompt",
-                  tint = MaterialTheme.colorScheme.primary,
-                )
+                if (isEnhancingPrompt) {
+                  CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                  Icon(
+                    Icons.Default.AutoAwesome,
+                    contentDescription = "Enhance prompt",
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                }
               }
               IconButton(
                 onClick = {

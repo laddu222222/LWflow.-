@@ -283,3 +283,82 @@ export const AI_PROVIDER_KEYS = [
   'custom_openai',
 ] as const;
 export type AiProviderKey = (typeof AI_PROVIDER_KEYS)[number];
+
+export const WORKFLOW_PORT_TYPES = [
+  'AI_MODEL',
+  'AI_AGENT',
+  'AI_TOOL',
+  'MCP_TOOL',
+  'MEMORY',
+  'INPUT',
+  'OUTPUT',
+  'MAIN',
+  'TRIGGER',
+] as const;
+export type WorkflowPortType = (typeof WORKFLOW_PORT_TYPES)[number];
+
+export const WORKFLOW_CONNECTION_TYPES = [
+  'sequential',
+  'branch',
+  'error',
+  'loop',
+  'ai_model',
+  'ai_agent',
+  'ai_tool',
+  'mcp_tool',
+  'ai_memory',
+  'memory',
+  'ai_knowledge',
+] as const;
+export type WorkflowConnectionType = (typeof WORKFLOW_CONNECTION_TYPES)[number];
+
+export const AI_MODEL_ROLES = [
+  'primary',
+  'fallback',
+  'reasoning',
+  'fast',
+  'vision',
+  'embedding',
+  'structured_output',
+] as const;
+export type AiModelRole = (typeof AI_MODEL_ROLES)[number];
+
+export interface AiModelParameters {
+  temperature?: number;
+  maxTokens?: number;
+  topP?: number;
+  topK?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  stopSequences?: string[];
+  seed?: number;
+  streaming?: boolean;
+  jsonMode?: boolean;
+  providerOptions?: Record<string, unknown>;
+}
+
+export interface AiModelCapabilities {
+  supportsChat: boolean;
+  supportsTools: boolean;
+  supportsJson: boolean;
+  supportsVision: boolean;
+  supportsStreaming: boolean;
+  supportsReasoning: boolean;
+  supportsEmbeddings: boolean;
+  supportedParameters: Array<keyof AiModelParameters>;
+}
+
+export interface WorkflowConnectionSettings {
+  role?: AiModelRole;
+  priority?: number;
+  timeoutMs?: number;
+  requiresApproval?: boolean;
+  permissionScope?: string;
+  parameterOverrides?: AiModelParameters;
+  memoryMode?: 'read_only' | 'read_write';
+  memoryNamespace?: string;
+  retrievalLimit?: number;
+  retentionDays?: number;
+  custom?: Record<string, unknown>;
+}
+

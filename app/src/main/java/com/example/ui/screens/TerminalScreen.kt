@@ -6,7 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -82,7 +86,7 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonViolet
 import com.example.ui.viewmodel.TerminalSandboxState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TerminalScreen(
   state: TerminalSandboxState,
@@ -95,7 +99,8 @@ fun TerminalScreen(
   onRunGit: (String, String?, String?) -> Unit,
   onRequestAiAssist: (String) -> Unit,
   onOpenServerSettings: () -> Unit,
-  onBack: () -> Unit,
+  onBack: (() -> Unit)? = null,
+  isPrimaryTab: Boolean = false,
 ) {
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
   var commandInput by rememberSaveable { mutableStateOf("") }
@@ -111,59 +116,70 @@ fun TerminalScreen(
   }
 
   LwflowGlassCanvas {
-    Scaffold(
-      containerColor = Color.Transparent,
-      contentWindowInsets = WindowInsets(0, 0, 0, 0),
-      topBar = {
-        TopAppBar(
-          title = {
-            Column {
-              Text(
-                "Linux Terminal Sandbox",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text =
-                  if (state.isConnected) "cwd: /${state.cwd.ifBlank { "" }} • git: ${state.gitBranch.ifBlank { "none" }}"
-                  else "Connect LWflow Server to run isolated sandbox commands",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          },
-          navigationIcon = {
-            IconButton(
-              onClick = onBack,
-              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_back_button"),
-            ) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-          },
-          actions = {
-            IconButton(
-              onClick = onLoadInfo,
-              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_refresh_button"),
-            ) {
-              Icon(Icons.Default.Refresh, contentDescription = "Refresh sandbox status")
-            }
-            IconButton(
-              onClick = onOpenServerSettings,
-              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_server_settings_button"),
-            ) {
-              Icon(Icons.Default.Settings, contentDescription = "Server connection settings")
-            }
-          },
-          colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-        )
-      },
-    ) { innerPadding ->
-      Column(
-        modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(),
-      ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+      val useRail = maxWidth >= 840.dp
+      val imeVisible = WindowInsets.isImeVisible
+      val showBottomBarClearance = isPrimaryTab && !useRail && !imeVisible
+
+      Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = if (isPrimaryTab) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
+        topBar = {
+          TopAppBar(
+            title = {
+              Column {
+                Text(
+                  "Linux Terminal Sandbox",
+                  style = MaterialTheme.typography.titleMedium,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text =
+                    if (state.isConnected) "cwd: /${state.cwd.ifBlank { "" }} • git: ${state.gitBranch.ifBlank { "none" }}"
+                    else "Connect LWflow Server to run isolated sandbox commands",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            },
+            navigationIcon = {
+              if (!isPrimaryTab && onBack != null) {
+                IconButton(
+                  onClick = onBack,
+                  modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_back_button"),
+                ) {
+                  Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+              }
+            },
+            actions = {
+              IconButton(
+                onClick = onLoadInfo,
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_refresh_button"),
+              ) {
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh sandbox status")
+              }
+              IconButton(
+                onClick = onOpenServerSettings,
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_server_settings_button"),
+              ) {
+                Icon(Icons.Default.Settings, contentDescription = "Server connection settings")
+              }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+          )
+        },
+      ) { innerPadding ->
+        Column(
+          modifier =
+            Modifier.fillMaxSize()
+              .padding(innerPadding)
+              .padding(bottom = if (showBottomBarClearance) 84.dp else 0.dp)
+              .imePadding(),
+        ) {
         if (!state.isConnected) {
           LwflowGlassCard(
             highlightBorder = true,
@@ -625,5 +641,6 @@ fun TerminalScreen(
         }
       }
     }
+  }
   }
 }

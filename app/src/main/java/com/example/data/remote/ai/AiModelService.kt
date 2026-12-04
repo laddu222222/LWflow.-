@@ -147,6 +147,7 @@ class AiModelService(
         customProviderName = apiLabel,
         authScheme = authScheme,
         capabilities = selectedModel.capabilities,
+        supportedMethods = selectedModel.supportedMethods,
       )
     if (outcome.savedConfig != null && outcome.testResult?.ok == true) {
       val savedId = outcome.savedConfig.id
@@ -174,6 +175,7 @@ class AiModelService(
     authScheme: AiAuthScheme? = null,
     capabilities: Set<AiCapability>? = null,
     displayName: String = "",
+    supportedMethods: List<String>? = null,
   ): SaveModelOutcome {
     val cleanModel = modelName.trim()
     val cleanDisplayName = displayName.trim().ifBlank { AiProviderRegistry.formatModelDisplayName(cleanModel) }
@@ -264,6 +266,14 @@ class AiModelService(
       capabilities?.takeIf { it.isNotEmpty() }
         ?: AiProviderRegistry.detectModelCapabilities(cleanProviderId, cleanModel)
 
+    val effectiveSupportedMethods =
+      supportedMethods
+        ?: if (existingTarget != null && existingTarget.modelName.equals(cleanModel, ignoreCase = true)) {
+          existingTarget.supportedMethods
+        } else {
+          emptyList()
+        }
+
     val candidateDraft =
       (existingTarget ?: AiModelConfig(mode = mode, modelName = cleanModel)).copy(
         mode = mode,
@@ -275,6 +285,7 @@ class AiModelService(
         resolvedProtocol = protocol,
         authScheme = chosenAuthScheme,
         capabilities = detectedCapabilities,
+        supportedMethods = effectiveSupportedMethods,
         customHeaders = validHeaders,
       )
 
@@ -515,6 +526,7 @@ class AiModelService(
     preferredIdOrName: String? = null,
     requiredCapability: AiCapability? = null,
     strictCapabilityMatch: Boolean = false,
+    strictPreferenceMatch: Boolean = false,
   ): Result<AiModelConfig> {
     val cleanPref = preferredIdOrName?.trim().orEmpty()
     val usable = models.filter { it.isUsableForInference }
@@ -541,11 +553,28 @@ class AiModelService(
       } else {
         null
       }
+    if (strictPreferenceMatch && cleanPref.isNotEmpty() && matched == null) {
+      return Result.failure(
+        NoConnectedAiModelException(
+          "Selected model '$cleanPref' is not connected or verified for this task. Open AI Models to select a verified model."
+        )
+      )
+    }
     return Result.success(
       matched
         ?: capabilityFiltered.firstOrNull { it.isDefault }
         ?: capabilityFiltered.first()
     )
+  }
+
+  fun hasStoredSecret(config: AiModelConfig): Boolean {
+    if (!config.requiresApiKey) return true
+    return !secretStore.readSecret(config.secretAlias())?.trim().isNullOrEmpty()
+  }
+
+  fun readMaskedSecretHint(config: AiModelConfig): String {
+    val raw = secretStore.readSecret(config.secretAlias())?.trim().orEmpty()
+    return if (raw.isEmpty()) config.maskedKeyHint else AndroidKeystoreVault.maskSecret(raw)
   }
 
   suspend fun generateWithConfiguredModel(
@@ -556,9 +585,31 @@ class AiModelService(
     temperature: Float = 0.7f,
     maxTokens: Int = 2048,
     expectJson: Boolean = false,
+    responseJsonSchema: org.json.JSONObject? = null,
+    strictModelMatch: Boolean = false,
+    options: AiGenerationOptions = AiGenerationOptions(),
+    requiredCapability: AiCapability = AiCapability.CHAT,
   ): Result<AiGenerationResponse> {
-    val chatUsable = models.filter { it.isUsableForInference && it.isChatCapable }.ifEmpty { models }
-    val resolved = resolveUsableModel(chatUsable, preferredIdOrName, AiCapability.CHAT).getOrElse { return Result.failure(it) }
+    val capable =
+      models.filter {
+        it.isUsableForInference &&
+          (if (requiredCapability == AiCapability.CHAT) it.isChatCapable else it.supports(requiredCapability))
+      }.ifEmpty { models }
+    val resolved =
+      resolveUsableModel(
+        models = capable,
+        preferredIdOrName = preferredIdOrName,
+        requiredCapability = requiredCapability,
+        strictCapabilityMatch = true,
+        strictPreferenceMatch = strictModelMatch,
+      ).getOrElse { return Result.failure(it) }
+    if (!resolved.supports(requiredCapability) && !(requiredCapability == AiCapability.CHAT && resolved.isChatCapable)) {
+      return Result.failure(
+        NoConnectedAiModelException(
+          "Selected model '${resolved.modelName}' does not support ${requiredCapability.label}."
+        )
+      )
+    }
     val apiKey = secretStore.readSecret(resolved.secretAlias())?.trim().orEmpty()
     if (resolved.requiresApiKey && apiKey.isEmpty()) {
       return Result.failure(
@@ -573,6 +624,8 @@ class AiModelService(
       temperature = temperature,
       maxTokens = maxTokens,
       expectJson = expectJson,
+      responseJsonSchema = responseJsonSchema,
+      options = options,
     )
   }
 

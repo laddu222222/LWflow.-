@@ -28,6 +28,12 @@ data class AiCatalogModel(
   val capabilities: Set<AiCapability>,
   val ownedBy: String = "",
   val isFromLiveDiscovery: Boolean = true,
+  val supportedMethods: List<String> = emptyList(),
+  val canonicalName: String = "",
+  val description: String = "",
+  val inputTokenLimit: Int? = null,
+  val outputTokenLimit: Int? = null,
+  val hasExplicitMethodsField: Boolean = false,
 )
 
 class UnsupportedDirectApiModelException(message: String) : IllegalArgumentException(message)
@@ -316,6 +322,7 @@ object AiProviderRegistry {
       host.contains("api.deepseek.com", ignoreCase = true) -> "DeepSeek API"
       host.contains("mistral.ai", ignoreCase = true) -> "Mistral API"
       host.contains("api.x.ai", ignoreCase = true) -> "xAI API"
+      host.contains("huggingface.co", ignoreCase = true) -> "Hugging Face API"
       host.contains("cohere.com", ignoreCase = true) -> "Cohere API"
       host.isNotBlank() -> "$host (${protocol.displayLabel})"
       else -> protocol.displayLabel
@@ -350,12 +357,19 @@ object AiProviderRegistry {
     apiSupportedMethods: Collection<String> = emptyList(),
   ): Set<AiCapability> {
     val cleanModel = modelId.trim()
-    val methodsLower = apiSupportedMethods.map { it.lowercase() }
+    val methodsLower = apiSupportedMethods.map { it.lowercase() }.toSet()
     val detected = linkedSetOf<AiCapability>()
     val lower = cleanModel.lowercase()
 
+    val supportsGenerateContent =
+      "generatecontent" in methodsLower || "streamgeneratecontent" in methodsLower
+    val supportsEmbed =
+      "embedcontent" in methodsLower || "batchembedcontents" in methodsLower || "embedtext" in methodsLower
+    val supportsBidiOnly =
+      "bidigeneratecontent" in methodsLower && !supportsGenerateContent
+
     when {
-      "embedcontent" in methodsLower || "batchembedcontents" in methodsLower ||
+      supportsEmbed ||
         lower.contains("embed") || lower.startsWith("voyage-") || lower.contains("bge-") || lower.startsWith("nomic-embed") -> {
         detected += AiCapability.EMBEDDING
         if (lower.contains("code")) detected += AiCapability.CODING
@@ -370,22 +384,28 @@ object AiProviderRegistry {
         lower.contains("video") -> {
         detected += AiCapability.VIDEO
       }
-      lower.contains("imagen") || lower.contains("gpt-image") || lower.contains("image-generation") ||
-        lower.contains("flux") || lower.contains("recraft") || lower.contains("sd3") ||
-        lower.contains("stable-image") || lower.startsWith("v_") || lower.contains("photon-") ||
-        lower.contains("grok-2-image") || lower.contains("dall-e") -> {
+      "predict" in methodsLower ||
+        (!supportsGenerateContent && (lower.contains("imagen") || lower.contains("image-generation"))) ||
+        lower.contains("gpt-image") || lower.contains("flux") || lower.contains("recraft") ||
+        lower.contains("sd3") || lower.contains("stable-image") || lower.startsWith("v_") ||
+        lower.contains("photon-") || lower.contains("grok-2-image") || lower.contains("dall-e") -> {
         detected += AiCapability.IMAGE
       }
-      lower.contains("tts") || lower.contains("whisper") || lower.contains("transcribe") ||
+      supportsBidiOnly ||
+        lower.contains("tts") || lower.contains("whisper") || lower.contains("transcribe") ||
         lower.startsWith("eleven_") || lower.startsWith("scribe_") || lower.startsWith("nova-") ||
         lower.startsWith("aura-") || lower.startsWith("sonic-") || lower in setOf("universal", "slam-1", "nano") -> {
         detected += AiCapability.AUDIO
+      }
+      "generateanswer" in methodsLower -> {
+        detected += AiCapability.CHAT
       }
       else -> {
         if (lower.contains("coder") || lower.contains("codestral") || lower.contains("codegeex") ||
           lower.contains("deepseek") || lower.contains("claude-") || lower.contains("gpt-4") ||
           lower.startsWith("o3") || lower.startsWith("o4") || lower.contains("gemini-2.5") ||
-          lower.contains("qwen") || lower.contains("kimi") || lower.contains("glm-4-plus")
+          lower.contains("gemini-3") || lower.contains("qwen") || lower.contains("kimi") ||
+          lower.contains("glm-4-plus")
         ) {
           detected += AiCapability.CODING
         }
@@ -394,6 +414,12 @@ object AiProviderRegistry {
           lower.contains("claude-") || lower.contains("scout") || lower.contains("maverick")
         ) {
           detected += AiCapability.VISION
+        }
+        if (lower.contains("-image") || lower.contains("image-generation")) {
+          detected += AiCapability.IMAGE
+        }
+        if ("bidigeneratecontent" in methodsLower || lower.contains("native-audio")) {
+          detected += AiCapability.AUDIO
         }
         detected += AiCapability.CHAT
       }
@@ -610,7 +636,7 @@ object AiProviderRegistry {
     sanitized =
       sanitized
         .replace(
-          Regex("\\b(sk-ant-[A-Za-z0-9_\\-]{8,}|sk-or-v1-[A-Za-z0-9_\\-]{8,}|sk-[A-Za-z0-9_\\-]{8,}|AIza[0-9A-Za-z_\\-]{12,}|gsk_[A-Za-z0-9_\\-]{8,}|hf_[A-Za-z0-9_\\-]{8,}|nvapi-[A-Za-z0-9_\\-]{8,}|pplx-[A-Za-z0-9_\\-]{8,}|xai-[A-Za-z0-9_\\-]{8,}|ghp_[A-Za-z0-9_\\-]{8,}|github_pat_[A-Za-z0-9_\\-]{8,}|r8_[A-Za-z0-9_\\-]{8,}|jina_[A-Za-z0-9_\\-]{8,}|pa-[A-Za-z0-9_\\-]{8,}|xi_[A-Za-z0-9_\\-]{8,}|fw_[A-Za-z0-9_\\-]{8,}|csk-[A-Za-z0-9_\\-]{8,})\\b"),
+          Regex("\\b(sk-ant-[A-Za-z0-9_\\-]{8,}|sk-or-v1-[A-Za-z0-9_\\-]{8,}|sk-[A-Za-z0-9_\\-]{8,}|AIza[0-9A-Za-z_\\-]{12,}|AQ\\.[0-9A-Za-z_.\\-]{12,}|gsk_[A-Za-z0-9_\\-]{8,}|hf_[A-Za-z0-9_\\-]{8,}|nvapi-[A-Za-z0-9_\\-]{8,}|pplx-[A-Za-z0-9_\\-]{8,}|xai-[A-Za-z0-9_\\-]{8,}|ghp_[A-Za-z0-9_\\-]{8,}|github_pat_[A-Za-z0-9_\\-]{8,}|r8_[A-Za-z0-9_\\-]{8,}|jina_[A-Za-z0-9_\\-]{8,}|pa-[A-Za-z0-9_\\-]{8,}|xi_[A-Za-z0-9_\\-]{8,}|fw_[A-Za-z0-9_\\-]{8,}|csk-[A-Za-z0-9_\\-]{8,})\\b"),
           "[REDACTED]",
         )
         .replace(
@@ -618,5 +644,85 @@ object AiProviderRegistry {
           "$1=[REDACTED]",
         )
     return sanitized.trim().ifBlank { "Request failed" }
+  }
+
+  fun supportedParametersFor(
+    protocol: AiProtocol,
+    modelName: String,
+  ): com.example.domain.model.ModelParameterSupport =
+    com.example.domain.model.AiModelConfig(
+      mode = com.example.domain.model.AiConnectionMode.CUSTOM,
+      modelName = modelName,
+      resolvedProtocol = protocol,
+    ).supportedParameters()
+
+  fun classifyError(
+    error: Throwable?,
+    knownSecrets: Collection<String> = emptyList(),
+  ): com.example.domain.model.AiErrorClassification {
+    val rawMsg = error?.message ?: error?.localizedMessage ?: "AI request failed"
+    val cleanMsg = sanitizeErrorForUi(rawMsg, knownSecrets)
+    val lower = cleanMsg.lowercase()
+    val statusCode =
+      Regex("""http\s+(\d{3})""", RegexOption.IGNORE_CASE)
+        .find(cleanMsg)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toIntOrNull()
+
+    return when {
+      error is kotlinx.coroutines.TimeoutCancellationException ||
+        error is java.net.SocketTimeoutException ||
+        lower.contains("timed out") ||
+        lower.contains("timeout") ->
+        com.example.domain.model.AiErrorClassification(
+          retryable = true,
+          httpStatusCode = statusCode,
+          category = "timeout",
+          sanitizedMessage = cleanMsg,
+        )
+      error is java.io.IOException ->
+        com.example.domain.model.AiErrorClassification(
+          retryable = true,
+          httpStatusCode = statusCode,
+          category = "network",
+          sanitizedMessage = cleanMsg,
+        )
+      statusCode in setOf(408, 429, 500, 502, 503, 504, 529) ->
+        com.example.domain.model.AiErrorClassification(
+          retryable = true,
+          httpStatusCode = statusCode,
+          category = if (statusCode == 429) "rate_limit" else "upstream_unavailable",
+          sanitizedMessage = cleanMsg,
+        )
+      statusCode in setOf(401, 403) ||
+        lower.contains("authentication failed") ||
+        lower.contains("invalid api key") ||
+        lower.contains("missing api key") ->
+        com.example.domain.model.AiErrorClassification(
+          retryable = false,
+          httpStatusCode = statusCode,
+          category = "auth",
+          sanitizedMessage = cleanMsg,
+        )
+      statusCode in setOf(400, 404, 422) ||
+        lower.contains("does not support") ||
+        lower.contains("not support") ||
+        lower.contains("invalid") ||
+        lower.contains("capability") ->
+        com.example.domain.model.AiErrorClassification(
+          retryable = false,
+          httpStatusCode = statusCode,
+          category = "validation_or_capability",
+          sanitizedMessage = cleanMsg,
+        )
+      else ->
+        com.example.domain.model.AiErrorClassification(
+          retryable = false,
+          httpStatusCode = statusCode,
+          category = "execution_error",
+          sanitizedMessage = cleanMsg,
+        )
+    }
   }
 }

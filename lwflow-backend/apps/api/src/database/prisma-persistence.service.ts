@@ -16,6 +16,7 @@ export type PrismaClientLike = Pick<
   | 'workflowFolder'
   | 'workflow'
   | 'workflowVersion'
+  | 'workflowConnection'
   | 'workflowExecution'
   | 'credential'
   | 'connectedAccount'
@@ -187,6 +188,51 @@ export class PrismaPersistenceService implements OnModuleDestroy {
         isPublished: input.isPublished,
       },
     });
+    const rawConns = Array.isArray(input.graphJson.connections)
+      ? (input.graphJson.connections as Array<Record<string, unknown>>)
+      : [];
+    const connDelegate = (this.client as unknown as {
+      workflowConnection?: {
+        upsert: (args: Record<string, unknown>) => Promise<unknown>;
+      };
+    }).workflowConnection;
+    if (connDelegate && typeof connDelegate.upsert === 'function') {
+      for (let i = 0; i < rawConns.length; i += 1) {
+        const c = rawConns[i];
+        const connectionKey = String(c.id ?? `edge_${i}`);
+        await connDelegate.upsert({
+          where: {
+            workflowVersionId_connectionKey: {
+              workflowVersionId: input.id,
+              connectionKey,
+            },
+          },
+          create: {
+            workflowId: String(c.workflowId ?? input.workflowId),
+            workflowVersionId: input.id,
+            connectionKey,
+            sourceNodeKey: String(c.sourceId ?? ''),
+            targetNodeKey: String(c.targetId ?? ''),
+            sourceOutputPort: String(c.sourceOutputPort ?? 'main'),
+            targetInputPort: String(c.targetInputPort ?? 'main'),
+            connectionType: String(c.connectionType ?? 'sequential'),
+            displayOrder: typeof c.displayOrder === 'number' ? c.displayOrder : i,
+            enabled: typeof c.enabled === 'boolean' ? c.enabled : true,
+            settingsJson: (c.settings ?? {}) as never,
+            dataMappingJson: (c.dataMapping ?? {}) as never,
+          },
+          update: {
+            sourceOutputPort: String(c.sourceOutputPort ?? 'main'),
+            targetInputPort: String(c.targetInputPort ?? 'main'),
+            connectionType: String(c.connectionType ?? 'sequential'),
+            displayOrder: typeof c.displayOrder === 'number' ? c.displayOrder : i,
+            enabled: typeof c.enabled === 'boolean' ? c.enabled : true,
+            settingsJson: (c.settings ?? {}) as never,
+            dataMappingJson: (c.dataMapping ?? {}) as never,
+          },
+        });
+      }
+    }
     return true;
   }
 

@@ -31,7 +31,13 @@ import com.example.domain.engine.AiWorkflowGenerator
 import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
 import com.example.domain.engine.WorkflowEngine
+import com.example.domain.engine.WorkflowGraphValidator
+import com.example.domain.engine.WorkflowJsonValidation
 import com.example.domain.model.AiAgentConfig
+import com.example.domain.model.AiModelConnectionSettings
+import com.example.domain.model.AiModelRole
+import com.example.domain.model.SecretSanitizer
+import com.example.domain.model.WorkflowConnectionType
 import com.example.domain.model.AiAuthScheme
 import com.example.domain.model.AiCapability
 import com.example.domain.model.AiChatConversation
@@ -135,6 +141,7 @@ data class WorkflowEditorState(
   val isTesting: Boolean = false,
   val undoStack: List<WorkflowGraphSnapshot> = emptyList(),
   val redoStack: List<WorkflowGraphSnapshot> = emptyList(),
+  val selectedEdgeId: String? = null,
 )
 
 data class HttpTestUiState(
@@ -205,6 +212,7 @@ data class DirectApiConnectionUiState(
   val selectingModelId: String? = null,
   val errorMessage: String? = null,
   val lastFetchedLatencyMs: Long? = null,
+  val isPartialResult: Boolean = false,
 )
 
 private data class WorkspaceCoreStreams(
@@ -751,11 +759,26 @@ class LwflowViewModel(
           defaultWorkflowWelcomeMessages()
         } else {
           messages.map { m ->
+            val proposal = GeneratedWorkflowProposal.fromJsonStringOrNull(m.proposalJson)
+            val isStoredError =
+              !m.isUser &&
+                proposal == null &&
+                (m.text.contains("unterminated", ignoreCase = true) ||
+                  m.text.contains("org.json", ignoreCase = true) ||
+                  m.text.contains("incomplete or malformed", ignoreCase = true) ||
+                  m.text.contains("could not be parsed", ignoreCase = true))
+            val safeText =
+              if (isStoredError) {
+                WorkflowJsonValidation.formatSafeUserError(IllegalStateException(m.text))
+              } else {
+                m.text
+              }
             AiConversationMessage(
               id = m.messageId,
               isUser = m.isUser,
-              text = m.text,
-              proposal = GeneratedWorkflowProposal.fromJsonStringOrNull(m.proposalJson),
+              text = safeText,
+              proposal = proposal,
+              isError = isStoredError,
               timestamp = m.timestamp,
             )
           }
@@ -1059,14 +1082,20 @@ class LwflowViewModel(
     bootstrapDefaultAiApiKeyIfConfigured()
   }
 
-  private fun readDefaultConfiguredAiApiKey(): String {
-    val raw = BuildConfig.DEFAULT_AI_API_KEY.trim()
+  private fun sanitizeConfiguredSecret(rawSecret: String, keyName: String): String {
+    val raw = rawSecret.trim()
     if (raw.isEmpty()) return ""
     val upper = raw.uppercase(Locale.US)
-    if (upper.startsWith("YOUR_") || upper == "DEFAULT_AI_API_KEY" || upper.endsWith("_DEFAULT_VALUE")) {
+    if (upper.startsWith("YOUR_") || upper == keyName || upper.endsWith("_DEFAULT_VALUE")) {
       return ""
     }
     return raw
+  }
+
+  private fun readDefaultConfiguredAiApiKey(): String {
+    val hfKey = sanitizeConfiguredSecret(BuildConfig.HUGGINGFACE_API_KEY, "HUGGINGFACE_API_KEY")
+    if (hfKey.isNotEmpty()) return hfKey
+    return sanitizeConfiguredSecret(BuildConfig.DEFAULT_AI_API_KEY, "DEFAULT_AI_API_KEY")
   }
 
   private fun bootstrapDefaultAiApiKeyIfConfigured() {
@@ -1090,13 +1119,31 @@ class LwflowViewModel(
           savedKeyHint = keyHint,
           availableModels = if (result.usedLiveApi) result.models else emptyList(),
           errorMessage = result.errorMessage,
-          lastFetchedLatencyMs = if (result.usedLiveApi && result.errorMessage == null) result.latencyMs else null,
+          lastFetchedLatencyMs = if (result.isComplete) result.latencyMs else null,
+          isPartialResult = result.isPartialResult,
         )
       }
       val storedModels = AiModelConfig.parseList(preferences.aiProvidersRaw.first())
       if (result.usedLiveApi && result.models.isNotEmpty() && storedModels.none { it.isUsableForInference }) {
+        val isHuggingFace = result.resolvedBaseUrl.contains("huggingface.co", ignoreCase = true)
         val preferred =
-          result.models.firstOrNull { AiCapability.CHAT in it.capabilities } ?: result.models.first()
+          (if (isHuggingFace) {
+            result.models.firstOrNull { model ->
+              AiCapability.CHAT in model.capabilities &&
+                (model.id.contains("8b", ignoreCase = true) ||
+                  model.id.contains("7b", ignoreCase = true) ||
+                  model.id.contains("3b", ignoreCase = true) ||
+                  model.id.contains("mini", ignoreCase = true))
+            }
+          } else {
+            null
+          })
+            ?: result.models.firstOrNull { model ->
+              AiCapability.CHAT in model.capabilities &&
+                (model.supportedMethods.isEmpty() || model.supportedMethods.any { it.equals("generateContent", ignoreCase = true) })
+            }
+            ?: result.models.firstOrNull { AiCapability.CHAT in it.capabilities }
+            ?: result.models.first()
         val outcome =
           aiModelService.selectAndVerifyDirectModel(
             existingModels = storedModels,
@@ -1263,8 +1310,9 @@ class LwflowViewModel(
         posX = 80f,
         posY = 120f,
       )
-    val nodes = starterNodes ?: listOf(defaultTrigger)
-    val edges = starterConnections ?: emptyList()
+    val rawNodes = starterNodes ?: listOf(defaultTrigger)
+    val rawEdges = starterConnections ?: emptyList()
+    val (nodes, edges) = WorkflowGraphValidator.migrateLegacyWorkflow("wf_draft", rawNodes, rawEdges)
     _editorState.value =
       WorkflowEditorState(
         workflowId = null,
@@ -1282,8 +1330,12 @@ class LwflowViewModel(
   }
 
   fun openExistingWorkflowEditor(workflow: WorkflowDocument) {
-    val parsedNodes = workflow.parsedNodes()
-    val parsedEdges = workflow.parsedConnections()
+    val (parsedNodes, parsedEdges) =
+      WorkflowGraphValidator.migrateLegacyWorkflow(
+        workflowId = workflow.workflowId,
+        nodes = workflow.parsedNodes(),
+        connections = workflow.parsedConnections(),
+      )
     _editorState.value =
       WorkflowEditorState(
         workflowId = workflow.workflowId,
@@ -1307,7 +1359,11 @@ class LwflowViewModel(
   }
 
   fun selectEditorNode(nodeId: String?) {
-    _editorState.update { it.copy(selectedNodeId = nodeId) }
+    _editorState.update { it.copy(selectedNodeId = nodeId, selectedEdgeId = if (nodeId != null) null else it.selectedEdgeId) }
+  }
+
+  fun selectEditorEdge(edgeId: String?) {
+    _editorState.update { it.copy(selectedEdgeId = edgeId, selectedNodeId = if (edgeId != null) null else it.selectedNodeId) }
   }
 
   fun addEditorNode(
@@ -1397,12 +1453,13 @@ class LwflowViewModel(
   fun deleteEditorNode(nodeId: String) {
     _editorState.update { state ->
       val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
-      val nextNodes = state.nodes.filterNot { it.id == nodeId }
-      val nextEdges = state.connections.filterNot { it.sourceId == nodeId || it.targetId == nodeId }
+      val (nextNodes, nextEdges) = WorkflowGraphValidator.removeNodeSafely(nodeId, state.nodes, state.connections)
+      val validEdgeSel = state.selectedEdgeId?.takeIf { eid -> nextEdges.any { it.id == eid } }
       state.copy(
         nodes = nextNodes,
         connections = nextEdges,
         selectedNodeId = if (state.selectedNodeId == nodeId) nextNodes.firstOrNull()?.id else state.selectedNodeId,
+        selectedEdgeId = validEdgeSel,
         validationResult = WorkflowEngine.validateWorkflow(nextNodes, nextEdges),
         isDirty = true,
         undoStack = (state.undoStack + prev).takeLast(20),
@@ -1412,23 +1469,99 @@ class LwflowViewModel(
   }
 
   fun addEditorConnection(sourceId: String, targetId: String, branchLabel: String = "main") {
-    if (sourceId == targetId) {
-      _snackbarMessage.value = "Cannot connect a node to itself"
-      return
-    }
-    _editorState.update { state ->
-      if (state.connections.any { it.sourceId == sourceId && it.targetId == targetId }) {
-        return@update state
+    val state = _editorState.value
+    val byId = state.nodes.associateBy { it.id }
+    val srcNode = byId[sourceId]
+    val dstNode = byId[targetId]
+    val (srcPort, dstPort) =
+      if (srcNode != null && dstNode != null) {
+        WorkflowGraphValidator.inferDefaultPorts(srcNode, dstNode, branchLabel, null)
+      } else {
+        branchLabel.ifBlank { "main" } to "main"
       }
+    addEditorTypedConnection(sourceId, srcPort, targetId, dstPort)
+  }
+
+  fun addEditorTypedConnection(
+    sourceId: String,
+    sourcePortId: String,
+    targetId: String,
+    targetPortId: String,
+    settings: AiModelConnectionSettings = AiModelConnectionSettings(),
+  ): Result<WorkflowConnection> {
+    val state = _editorState.value
+    val check =
+      WorkflowGraphValidator.canAddConnection(
+        nodes = state.nodes,
+        existingConnections = state.connections,
+        sourceId = sourceId,
+        sourcePortId = sourcePortId,
+        targetId = targetId,
+        targetPortId = targetPortId,
+      )
+    if (check.isFailure) {
+      val err = check.exceptionOrNull() ?: IllegalArgumentException("Incompatible connection")
+      _snackbarMessage.value = err.message ?: "Incompatible connection"
+      return Result.failure(err)
+    }
+    val compat = check.getOrThrow()
+    val siblingOrder =
+      state.connections.count {
+        it.targetId == targetId &&
+          WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) == compat.resolvedTargetPortId
+      }
+    val now = System.currentTimeMillis()
+    val normalizedRole =
+      if (compat.inferredConnectionType == WorkflowConnectionType.AI_MODEL &&
+        siblingOrder > 0 &&
+        settings.role == AiModelRole.PRIMARY
+      ) {
+        AiModelRole.FALLBACK
+      } else {
+        settings.role
+      }
+    val created =
+      WorkflowConnection(
+        id = "edge_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+        sourceId = sourceId,
+        targetId = targetId,
+        branchLabel = compat.resolvedSourcePortId,
+        workflowId = state.workflowId.orEmpty(),
+        sourcePortId = compat.resolvedSourcePortId,
+        targetPortId = compat.resolvedTargetPortId,
+        connectionType = compat.inferredConnectionType.wireValue,
+        displayOrder = siblingOrder,
+        enabled = true,
+        settings = settings.copy(role = normalizedRole, priority = siblingOrder),
+        createdAtEpochMs = now,
+        updatedAtEpochMs = now,
+      )
+    _editorState.update { latest ->
+      val prev = WorkflowGraphSnapshot(latest.nodes, latest.connections)
+      val nextEdges = latest.connections + created
+      latest.copy(
+        connections = nextEdges,
+        validationResult = WorkflowEngine.validateWorkflow(latest.nodes, nextEdges),
+        isDirty = true,
+        undoStack = (latest.undoStack + prev).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+    return Result.success(created)
+  }
+
+  fun updateEditorConnection(
+    connectionId: String,
+    updater: (WorkflowConnection) -> WorkflowConnection,
+  ) {
+    _editorState.update { state ->
+      val existing = state.connections.firstOrNull { it.id == connectionId } ?: return@update state
       val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val now = System.currentTimeMillis()
       val nextEdges =
-        state.connections +
-          WorkflowConnection(
-            id = "edge_${UUID.randomUUID().toString().replace("-", "").take(8)}",
-            sourceId = sourceId,
-            targetId = targetId,
-            branchLabel = branchLabel.ifBlank { "main" },
-          )
+        state.connections.map { edge ->
+          if (edge.id == connectionId) updater(edge).copy(updatedAtEpochMs = now) else edge
+        }
       state.copy(
         connections = nextEdges,
         validationResult = WorkflowEngine.validateWorkflow(state.nodes, nextEdges),
@@ -1439,12 +1572,210 @@ class LwflowViewModel(
     }
   }
 
+  fun toggleEditorConnectionEnabled(connectionId: String) {
+    updateEditorConnection(connectionId) { edge -> edge.copy(enabled = !edge.enabled) }
+  }
+
+  fun reorderEditorConnection(connectionId: String, delta: Int) {
+    _editorState.update { state ->
+      val target = state.connections.firstOrNull { it.id == connectionId } ?: return@update state
+      val targetPortKey = WorkflowGraphValidator.canonicalPortId(target.effectiveTargetPort)
+      val siblings =
+        state.connections
+          .filter {
+            it.targetId == target.targetId &&
+              WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) == targetPortKey
+          }
+          .sortedWith(compareBy<WorkflowConnection> { it.displayOrder }.thenBy { it.settings.priority })
+          .toMutableList()
+      val idx = siblings.indexOfFirst { it.id == connectionId }
+      val newIdx = (idx + delta).coerceIn(0, (siblings.size - 1).coerceAtLeast(0))
+      if (idx < 0 || idx == newIdx) return@update state
+
+      val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val moved = siblings.removeAt(idx)
+      siblings.add(newIdx, moved)
+
+      val updatedSiblingsById =
+        siblings.mapIndexed { order, edge ->
+          val nextRole =
+            if (edge.parsedConnectionType() == WorkflowConnectionType.AI_MODEL) {
+              when {
+                order == 0 && edge.settings.role == AiModelRole.FALLBACK -> AiModelRole.PRIMARY
+                order > 0 && edge.settings.role == AiModelRole.PRIMARY -> AiModelRole.FALLBACK
+                else -> edge.settings.role
+              }
+            } else {
+              edge.settings.role
+            }
+          edge.id to edge.copy(
+            displayOrder = order,
+            settings = edge.settings.copy(priority = order, role = nextRole),
+            updatedAtEpochMs = System.currentTimeMillis(),
+          )
+        }.toMap()
+
+      val nextEdges = state.connections.map { updatedSiblingsById[it.id] ?: it }
+      state.copy(
+        connections = nextEdges,
+        validationResult = WorkflowEngine.validateWorkflow(state.nodes, nextEdges),
+        isDirty = true,
+        undoStack = (state.undoStack + prev).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+  }
+
+  fun reconnectEditorConnection(
+    connectionId: String,
+    newSourceId: String,
+    newSourcePortId: String,
+    newTargetId: String,
+    newTargetPortId: String,
+  ): Result<WorkflowConnection> {
+    val state = _editorState.value
+    val existing =
+      state.connections.firstOrNull { it.id == connectionId }
+        ?: return Result.failure(IllegalArgumentException("Connection not found."))
+    val check =
+      WorkflowGraphValidator.canAddConnection(
+        nodes = state.nodes,
+        existingConnections = state.connections,
+        sourceId = newSourceId,
+        sourcePortId = newSourcePortId,
+        targetId = newTargetId,
+        targetPortId = newTargetPortId,
+        ignoreConnectionId = connectionId,
+      )
+    if (check.isFailure) {
+      val err = check.exceptionOrNull() ?: IllegalArgumentException("Incompatible ports")
+      _snackbarMessage.value = err.message ?: "Incompatible reconnection"
+      return Result.failure(err)
+    }
+    val compat = check.getOrThrow()
+    val updated =
+      existing.copy(
+        sourceId = newSourceId,
+        targetId = newTargetId,
+        sourcePortId = compat.resolvedSourcePortId,
+        targetPortId = compat.resolvedTargetPortId,
+        branchLabel = compat.resolvedSourcePortId,
+        connectionType = compat.inferredConnectionType.wireValue,
+        updatedAtEpochMs = System.currentTimeMillis(),
+      )
+    _editorState.update { latest ->
+      val prev = WorkflowGraphSnapshot(latest.nodes, latest.connections)
+      val nextEdges = latest.connections.map { if (it.id == connectionId) updated else it }
+      latest.copy(
+        connections = nextEdges,
+        validationResult = WorkflowEngine.validateWorkflow(latest.nodes, nextEdges),
+        isDirty = true,
+        undoStack = (latest.undoStack + prev).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+    return Result.success(updated)
+  }
+
+  fun createConnectedResourceNode(
+    consumerNodeId: String,
+    resourceNodeType: WorkflowNodeType,
+    aiModelConfig: AiModelConfig? = null,
+    label: String? = null,
+    role: AiModelRole = AiModelRole.FALLBACK,
+    mcpServer: McpServerConnection? = null,
+  ) {
+    val state = _editorState.value
+    val consumer = state.nodes.firstOrNull { it.id == consumerNodeId } ?: return
+    val newNodeId = "node_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+    val siblingResourceCount = state.connections.count { it.targetId == consumerNodeId && it.parsedConnectionType().isAiResource }
+
+    val cfgJson =
+      JSONObject().apply {
+        when (resourceNodeType) {
+          WorkflowNodeType.AI_MODEL -> {
+            aiModelConfig?.let {
+              put("aiModelConfigId", it.id)
+              put("modelName", it.modelName)
+              put("protocol", it.resolvedProtocol.wireValue)
+              put("providerName", it.resolvedProviderName)
+            }
+          }
+          WorkflowNodeType.MEMORY -> {
+            put("namespace", "default")
+            put("memoryMode", "read_write")
+            put("retrievalLimit", 10)
+            put("retentionDays", 30)
+          }
+          WorkflowNodeType.MCP_TOOL -> {
+            mcpServer?.let {
+              put("mcpServerId", it.serverId)
+              put("serverName", it.name)
+            }
+          }
+          else -> Unit
+        }
+      }.toString()
+
+    val newNode =
+      WorkflowNode(
+        id = newNodeId,
+        type = resourceNodeType,
+        label = label?.takeIf { it.isNotBlank() }
+          ?: aiModelConfig?.effectiveDisplayName
+          ?: mcpServer?.name
+          ?: resourceNodeType.label,
+        integrationId = mcpServer?.serverId ?: aiModelConfig?.providerId.orEmpty(),
+        configSummary =
+          when (resourceNodeType) {
+            WorkflowNodeType.AI_MODEL -> aiModelConfig?.resolvedProviderName ?: "AI Model"
+            WorkflowNodeType.MEMORY -> "Conversation Buffer Memory"
+            WorkflowNodeType.MCP_TOOL -> mcpServer?.name ?: "MCP Tool"
+            else -> ""
+          },
+        endpointOrExpression =
+          aiModelConfig?.modelName
+            ?: mcpServer?.parsedTools()?.firstOrNull()?.name.orEmpty(),
+        posX = (consumer.posX - 220f).coerceAtLeast(24f),
+        posY = (consumer.posY + siblingResourceCount * 115f).coerceIn(24f, 2800f),
+        configJson = cfgJson,
+      )
+
+    val (srcPort, dstPort) =
+      when (resourceNodeType) {
+        WorkflowNodeType.AI_MODEL -> "ai_model" to "ai_model"
+        WorkflowNodeType.MEMORY -> "ai_memory" to "ai_memory"
+        WorkflowNodeType.MCP_TOOL -> "mcp_tool" to "mcp_tool"
+        else -> "ai_tool" to "ai_tool"
+      }
+
+    _editorState.update { latest ->
+      val prev = WorkflowGraphSnapshot(latest.nodes, latest.connections)
+      val nextNodes = latest.nodes + newNode
+      latest.copy(
+        nodes = nextNodes,
+        isDirty = true,
+        undoStack = (latest.undoStack + prev).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+
+    addEditorTypedConnection(
+      sourceId = newNodeId,
+      sourcePortId = srcPort,
+      targetId = consumerNodeId,
+      targetPortId = dstPort,
+      settings = AiModelConnectionSettings(role = role),
+    )
+  }
+
   fun removeEditorConnection(connectionId: String) {
     _editorState.update { state ->
       val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
-      val nextEdges = state.connections.filterNot { it.id == connectionId }
+      val nextEdges = WorkflowGraphValidator.reindexDisplayOrder(state.connections.filterNot { it.id == connectionId })
       state.copy(
         connections = nextEdges,
+        selectedEdgeId = if (state.selectedEdgeId == connectionId) null else state.selectedEdgeId,
         validationResult = WorkflowEngine.validateWorkflow(state.nodes, nextEdges),
         isDirty = true,
         undoStack = (state.undoStack + prev).takeLast(20),
@@ -1559,8 +1890,12 @@ class LwflowViewModel(
   }
 
   fun openWorkflowEditorFocusedOnNode(workflow: WorkflowDocument, focusNodeId: String?) {
-    val parsedNodes = workflow.parsedNodes()
-    val parsedEdges = workflow.parsedConnections()
+    val (parsedNodes, parsedEdges) =
+      WorkflowGraphValidator.migrateLegacyWorkflow(
+        workflowId = workflow.workflowId,
+        nodes = workflow.parsedNodes(),
+        connections = workflow.parsedConnections(),
+      )
     val validFocus = focusNodeId?.takeIf { id -> parsedNodes.any { it.id == id } } ?: parsedNodes.firstOrNull()?.id
     _editorState.value =
       WorkflowEditorState(
@@ -1626,10 +1961,22 @@ class LwflowViewModel(
     onResult: (AutomationRepository.SingleNodeTestResult) -> Unit = {},
   ) {
     if (_testingSingleNodeId.value != null) return
+    val current = _editorState.value
+    val snapshotMcp = (dashboardState.value as? UiState.Success)?.data?.mcpServers.orEmpty()
     viewModelScope.launch {
       _testingSingleNodeId.value = node.id
       try {
-        val result = repository.runSingleNodeTestPreview(node, sampleInputJson)
+        val result =
+          repository.runSingleNodeTestPreview(
+            node = node,
+            sampleInputJson = sampleInputJson,
+            allNodes = current.nodes.map { if (it.id == node.id) node else it },
+            allConnections = current.connections,
+            workspaceId = current.workspaceId,
+            userId = currentUserId,
+            mcpServers = snapshotMcp,
+            selectedMcpToolIds = _selectedMcpToolIds.value,
+          )
         _editorState.update { state ->
           val updated =
             state.nodes.map { n ->
@@ -1721,6 +2068,7 @@ class LwflowViewModel(
           triggerType = current.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: "trigger_manual",
           nodeCount = current.nodes.size,
         )
+      val snapshotMcp = (dashboardState.value as? UiState.Success)?.data?.mcpServers.orEmpty()
       val result =
         repository.runWorkflowTestPreviewWithApproval(
           userId = currentUserId,
@@ -1728,6 +2076,8 @@ class LwflowViewModel(
           nodes = current.nodes,
           connections = current.connections,
           policy = approvalPolicy.value,
+          mcpServers = snapshotMcp,
+          selectedMcpToolIds = _selectedMcpToolIds.value,
         )
       _editorState.update { it.copy(isTesting = false) }
       result.fold(
@@ -1911,6 +2261,14 @@ class LwflowViewModel(
       _snackbarMessage.value =
         if (res.isSuccess) "Disconnected $name and purged local secret"
         else res.exceptionOrNull()?.localizedMessage ?: "Failed to disconnect"
+    }
+  }
+
+  fun verifyIntegrationConnection(account: ConnectedAccount, onResult: (String) -> Unit = {}) {
+    viewModelScope.launch {
+      val (_, message) = repository.verifyConnectedIntegration(account)
+      _snackbarMessage.value = message
+      onResult(message)
     }
   }
 
@@ -2237,6 +2595,7 @@ class LwflowViewModel(
       try {
         val models = aiModels.value
         val privacy = aiPreferences.value.privacyRedactionEnabled
+        val directState = _directApiState.value
         val res =
           AiWorkflowGenerator.enhancePromptWithAi(
             aiModelService = aiModelService,
@@ -2244,6 +2603,9 @@ class LwflowViewModel(
             input = clean,
             preferredModel = modelChoice,
             privacyRedactionEnabled = privacy,
+            liveCatalog = directState.availableModels,
+            liveCatalogBaseUrl = directState.resolvedBaseUrl,
+            liveCatalogProtocol = directState.resolvedProtocol,
           )
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         res.fold(
@@ -2258,7 +2620,7 @@ class LwflowViewModel(
             )
           },
           onFailure = { err ->
-            _snackbarMessage.value = err.localizedMessage ?: "Configure a connected AI model in AI Models."
+            _snackbarMessage.value = WorkflowJsonValidation.formatSafeUserError(err)
             recordAiUsage(
               modelId = modelChoice,
               featureName = "Prompt Enhancer",
@@ -2322,6 +2684,7 @@ class LwflowViewModel(
         val connections = snapshot?.connections.orEmpty()
         val models = aiModels.value
         val privacy = aiPreferences.value.privacyRedactionEnabled
+        val directState = _directApiState.value
         val res =
           AiWorkflowGenerator.generateWorkflowProposalWithAi(
             aiModelService = aiModelService,
@@ -2331,6 +2694,9 @@ class LwflowViewModel(
             connectedAccounts = connections,
             attachments = attachments,
             privacyRedactionEnabled = privacy,
+            liveCatalog = directState.availableModels,
+            liveCatalogBaseUrl = directState.resolvedBaseUrl,
+            liveCatalogProtocol = directState.resolvedProtocol,
           )
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         res.fold(
@@ -2392,7 +2758,7 @@ class LwflowViewModel(
             )
           },
           onFailure = { err ->
-            val errMsg = err.localizedMessage ?: "Configure and test a model in AI Models first."
+            val errMsg = WorkflowJsonValidation.formatSafeUserError(err)
             recordAiUsage(
               modelId = model,
               featureName = "AI Workflow Creator",
@@ -2402,7 +2768,7 @@ class LwflowViewModel(
             _aiConversation.update {
               it + AiConversationMessage(isUser = false, text = errMsg, isError = true, failedPrompt = clean)
             }
-            // Persist error message to workflow history
+            // Persist sanitized error message to workflow history (never raw JSON parser output)
             saveAiWorkflowMessage(
               conversationId = conversationId,
               isUser = false,
@@ -2474,6 +2840,7 @@ class LwflowViewModel(
         val models = aiModels.value
         val preferred = aiPreferences.value.defaultModelId
         val privacy = aiPreferences.value.privacyRedactionEnabled
+        val directState = _directApiState.value
         val res =
           AiWorkflowGenerator.diagnoseExecutionWithAi(
             aiModelService = aiModelService,
@@ -2482,6 +2849,9 @@ class LwflowViewModel(
             workflow = wf,
             preferredModel = preferred,
             privacyRedactionEnabled = privacy,
+            liveCatalog = directState.availableModels,
+            liveCatalogBaseUrl = directState.resolvedBaseUrl,
+            liveCatalogProtocol = directState.resolvedProtocol,
           )
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         res.fold(
@@ -2495,7 +2865,7 @@ class LwflowViewModel(
             )
           },
           onFailure = { err ->
-            _snackbarMessage.value = err.localizedMessage ?: "Configure a connected AI model in AI Models."
+            _snackbarMessage.value = WorkflowJsonValidation.formatSafeUserError(err)
             recordAiUsage(
               modelId = preferred,
               featureName = "AI Execution Assistant",
@@ -2599,6 +2969,8 @@ class LwflowViewModel(
             AiModelConfig.resolveDefaultModel(models)?.modelName.orEmpty()
           }
         val privacy = aiPreferences.value.privacyRedactionEnabled
+        val connections = (dashboardState.value as? UiState.Success)?.data?.connections.orEmpty()
+        val directState = _directApiState.value
         val localResult =
           AiWorkflowGenerator.editWorkflowWithAi(
             aiModelService = aiModelService,
@@ -2608,6 +2980,10 @@ class LwflowViewModel(
             currentConnections = stateSnapshot.connections,
             preferredModel = activeModel,
             privacyRedactionEnabled = privacy,
+            connectedAccounts = connections,
+            liveCatalog = directState.availableModels,
+            liveCatalogBaseUrl = directState.resolvedBaseUrl,
+            liveCatalogProtocol = directState.resolvedProtocol,
           )
 
         val finalResult =
@@ -2662,6 +3038,7 @@ class LwflowViewModel(
                     jsonRaw = data.toString(),
                     modelId = data.optString("modelKey", "backend-ai"),
                     existingNodes = stateSnapshot.nodes,
+                    connectedAccounts = connections,
                   )
                 }
               } else {
@@ -2693,7 +3070,7 @@ class LwflowViewModel(
           },
           onFailure = { err ->
             recordAiUsage(activeModel.ifBlank { "unconfigured" }, "AI Workflow Edit", false, elapsed)
-            val msg = err.localizedMessage ?: "Configure an AI model in AI Models or connect Server Settings."
+            val msg = WorkflowJsonValidation.formatSafeUserError(err)
             _snackbarMessage.value = msg
             onDone(false, msg)
           },
@@ -2705,80 +3082,24 @@ class LwflowViewModel(
   }
 
   fun exportWorkflowJson(workflow: WorkflowDocument): String {
-    val root = JSONObject()
-    root.put("name", workflow.name)
-    root.put("description", workflow.description.orEmpty())
-    val nodesArr = JSONArray()
-    workflow.parsedNodes().forEach { node ->
-      nodesArr.put(
-        JSONObject()
-          .put("id", node.id)
-          .put("type", node.type.wireValue)
-          .put("label", node.label)
-          .put("integrationId", node.integrationId)
-          .put("configSummary", node.configSummary)
-          .put("endpointOrExpression", node.endpointOrExpression)
-          .put("payloadTemplate", node.payloadTemplate)
-          .put("posX", node.posX.toDouble())
-          .put("posY", node.posY.toDouble())
-      )
-    }
-    val edgesArr = JSONArray()
-    workflow.parsedConnections().forEach { edge ->
-      edgesArr.put(
-        JSONObject()
-          .put("id", edge.id)
-          .put("sourceId", edge.sourceId)
-          .put("targetId", edge.targetId)
-          .put("branchLabel", edge.branchLabel)
-      )
-    }
-    root.put("nodes", nodesArr)
-    root.put("connections", edgesArr)
-    return root.toString(2)
+    val cleanDoc =
+      WorkflowDocument.fromJson(SecretSanitizer.stripSecretsFromJsonObject(workflow.toJson()))
+    return SecretSanitizer.stripSecretsFromJsonObject(cleanDoc.toJson()).toString(2)
   }
 
   fun importWorkflowFromJson(workspaceId: String, rawJson: String, onImported: (WorkflowDocument) -> Unit = {}) {
     viewModelScope.launch {
       try {
-        val obj = JSONObject(rawJson.trim())
-        val name = obj.optString("name").trim().ifBlank { "Imported Workflow" }
-        val desc = obj.optString("description").trim()
-        val nodesArr = obj.optJSONArray("nodes") ?: JSONArray()
-        val edgesArr = obj.optJSONArray("connections") ?: JSONArray()
-        val nodes =
-          buildList {
-            for (i in 0 until nodesArr.length()) {
-              val n = nodesArr.optJSONObject(i) ?: continue
-              add(
-                WorkflowNode(
-                  id = n.optString("id").ifBlank { "node_${i + 1}" },
-                  type = WorkflowNodeType.fromWire(n.optString("type")),
-                  label = n.optString("label").ifBlank { "Step ${i + 1}" },
-                  integrationId = n.optString("integrationId"),
-                  configSummary = n.optString("configSummary"),
-                  endpointOrExpression = n.optString("endpointOrExpression"),
-                  payloadTemplate = n.optString("payloadTemplate").ifBlank { "{}" },
-                  posX = n.optDouble("posX", 80.0).toFloat(),
-                  posY = n.optDouble("posY", 80.0 + i * 140.0).toFloat(),
-                )
-              )
-            }
-          }
-        val edges =
-          buildList {
-            for (i in 0 until edgesArr.length()) {
-              val e = edgesArr.optJSONObject(i) ?: continue
-              add(
-                WorkflowConnection(
-                  id = e.optString("id").ifBlank { "edge_${i + 1}" },
-                  sourceId = e.optString("sourceId"),
-                  targetId = e.optString("targetId"),
-                  branchLabel = e.optString("branchLabel").ifBlank { "main" },
-                )
-              )
-            }
-          }
+        val cleanJson = SecretSanitizer.stripSecretsFromJsonObject(JSONObject(rawJson.trim()))
+        val parsedDoc = WorkflowDocument.fromJson(cleanJson)
+        val name = parsedDoc.name.trim().ifBlank { "Imported Workflow" }
+        val desc = parsedDoc.description.orEmpty().trim()
+        val (nodes, edges) =
+          WorkflowGraphValidator.migrateLegacyWorkflow(
+            workflowId = parsedDoc.workflowId.ifBlank { "wf_imported" },
+            nodes = parsedDoc.parsedNodes(),
+            connections = parsedDoc.parsedConnections(),
+          )
         val res =
           repository.saveWorkflow(
             userId = currentUserId,
@@ -2858,6 +3179,8 @@ class LwflowViewModel(
           connections = edges,
           policy = approvalPolicy.value,
           approvedNodeIds = setOf(target.nodeId),
+          mcpServers = snapshot?.mcpServers.orEmpty(),
+          selectedMcpToolIds = _selectedMcpToolIds.value,
         )
       res.fold(
         onSuccess = { outcome ->
@@ -3028,6 +3351,7 @@ class LwflowViewModel(
         val replyMsgId = UUID.randomUUID().toString()
         val prefsSnapshot = aiPreferences.value
         try {
+          val directState = _directApiState.value
           val result =
             AiWorkflowGenerator.streamChatMessage(
               aiModelService = aiModelService,
@@ -3037,6 +3361,9 @@ class LwflowViewModel(
               preferredModel = activeModel,
               privacyRedactionEnabled = prefsSnapshot.privacyRedactionEnabled,
               attachments = attachments,
+              liveCatalog = directState.availableModels,
+              liveCatalogBaseUrl = directState.resolvedBaseUrl,
+              liveCatalogProtocol = directState.resolvedProtocol,
             )
           val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
           result.fold(
@@ -3129,6 +3456,7 @@ class LwflowViewModel(
         it.copy(
           isFetching = true,
           errorMessage = null,
+          isPartialResult = false,
         )
       }
       val startedAt = System.currentTimeMillis()
@@ -3155,13 +3483,14 @@ class LwflowViewModel(
             availableModels = if (result.usedLiveApi) result.models else emptyList(),
             isFetching = false,
             errorMessage = result.errorMessage,
-            lastFetchedLatencyMs = if (result.usedLiveApi && result.errorMessage == null) elapsedMs else null,
+            lastFetchedLatencyMs = if (result.isComplete) elapsedMs else null,
+            isPartialResult = result.isPartialResult,
           )
         }
         val err = result.errorMessage
-        if (err.isNullOrBlank() && result.usedLiveApi) {
+        if (err.isNullOrBlank() && result.isComplete) {
           preferences.setDefaultAiKeyDismissed(false)
-          _snackbarMessage.value = "Loaded ${result.models.size} verified model(s) from ${result.apiLabel}"
+          _snackbarMessage.value = "Loaded ${result.models.size} model(s) from ${result.apiLabel}"
         }
       } catch (e: Exception) {
         if (e is CancellationException) throw e
@@ -3169,6 +3498,7 @@ class LwflowViewModel(
           it.copy(
             availableModels = emptyList(),
             isFetching = false,
+            isPartialResult = false,
             errorMessage = e.localizedMessage ?: "Failed to connect to API endpoint.",
           )
         }

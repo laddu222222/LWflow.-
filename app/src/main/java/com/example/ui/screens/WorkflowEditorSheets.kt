@@ -66,11 +66,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AutomationRepository
 import com.example.domain.engine.AiWorkflowGenerator
+import com.example.domain.model.AiAgentRoutingPolicy
 import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiModelConnectionSettings
+import com.example.domain.model.AiModelParameters
+import com.example.domain.model.AiModelRole
 import com.example.domain.model.HttpMethodType
+import com.example.domain.model.McpServerConnection
 import com.example.domain.model.NodeCatalogItem
 import com.example.domain.model.NodeCategoryCatalog
 import com.example.domain.model.NodeImplementationStatus
+import com.example.domain.model.SecretSanitizer
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
@@ -81,6 +87,7 @@ import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
+import org.json.JSONObject
 
 private enum class NodePaletteFilter(val label: String) {
   ALL("All (40 Categories)"),
@@ -115,6 +122,7 @@ fun AddWorkflowNodeSheet(
             NodePaletteFilter.AI_MCP ->
               item.nodeType == WorkflowNodeType.AI_MODEL ||
                 item.nodeType == WorkflowNodeType.AI_AGENT ||
+                item.nodeType == WorkflowNodeType.MEMORY ||
                 item.nodeType == WorkflowNodeType.MCP_TOOL
           }
         val matchesSearch =
@@ -268,6 +276,16 @@ fun NodeInspectorSheet(
   onTestSingleNode: (WorkflowNode, String, (AutomationRepository.SingleNodeTestResult) -> Unit) -> Unit = { _, _, _ -> },
   onSuggestNodeField: (WorkflowNode, String, String, (AiWorkflowGenerator.AiFieldSuggestion) -> Unit) -> Unit = { _, _, _, _ -> },
   aiModels: List<AiModelConfig> = emptyList(),
+  mcpServers: List<McpServerConnection> = emptyList(),
+  selectedMcpToolIds: Set<String> = emptySet(),
+  onOpenNode: (WorkflowNode) -> Unit = {},
+  onAddTypedConnection: (sourceId: String, sourcePortId: String, targetId: String, targetPortId: String, settings: AiModelConnectionSettings) -> Unit = { s, _, t, _, _ ->
+    onAddConnection(s, t, "main")
+  },
+  onUpdateConnection: (String, (WorkflowConnection) -> WorkflowConnection) -> Unit = { _, _ -> },
+  onToggleConnectionEnabled: (String) -> Unit = {},
+  onReorderConnection: (String, Int) -> Unit = { _, _ -> },
+  onCreateConnectedResourceNode: (consumerNodeId: String, resourceType: WorkflowNodeType, aiModelConfig: AiModelConfig?, role: AiModelRole, mcpServer: McpServerConnection?) -> Unit = { _, _, _, _, _ -> },
 ) {
   var selectedTab by remember(node.id) { mutableIntStateOf(0) }
   var label by remember(node.id) { mutableStateOf(node.label) }
@@ -278,6 +296,14 @@ fun NodeInspectorSheet(
   var timeoutMsInput by remember(node.id) { mutableStateOf(node.timeoutMs.toString()) }
   var retryCountInput by remember(node.id) { mutableStateOf(node.retryCount.toString()) }
   var continueOnError by remember(node.id) { mutableStateOf(node.continueOnError) }
+  var nodeEnabled by remember(node.id) { mutableStateOf(node.enabled) }
+  var routingPolicy by remember(node.id) { mutableStateOf(node.parsedAgentRoutingPolicy()) }
+  var modelParams by remember(node.id) { mutableStateOf(node.parsedModelParameters()) }
+  var selectedAiModelConfigId by remember(node.id) { mutableStateOf(node.parsedConfigObject().optString("aiModelConfigId")) }
+  var memoryNamespace by remember(node.id) { mutableStateOf(node.parsedConfigObject().optString("namespace").ifBlank { "default" }) }
+  var memoryMode by remember(node.id) { mutableStateOf(node.parsedConfigObject().optString("memoryMode").ifBlank { "read_write" }) }
+  var memoryLimitInput by remember(node.id) { mutableStateOf(node.parsedConfigObject().optInt("retrievalLimit", 10).toString()) }
+  var editingEdgeForOverrides by remember(node.id) { mutableStateOf<WorkflowConnection?>(null) }
   var sampleTestInput by remember(node.id) { mutableStateOf("{\n  \"event\": \"test_preview\",\n  \"status\": \"ok\"\n}") }
 
   var showTargetPicker by remember { mutableStateOf(false) }
@@ -300,8 +326,24 @@ fun NodeInspectorSheet(
   var editableSuggestionValue by remember { mutableStateOf("") }
   var localTestResult by remember(node.id) { mutableStateOf<AutomationRepository.SingleNodeTestResult?>(null) }
 
-  fun buildDraftNode(): WorkflowNode =
-    node.copy(
+  fun buildDraftNode(): WorkflowNode {
+    val cfgObj = SecretSanitizer.stripSecretsFromJsonObject(node.parsedConfigObject())
+    when (node.type) {
+      WorkflowNodeType.AI_AGENT -> {
+        cfgObj.put("routingPolicy", routingPolicy.toJson())
+      }
+      WorkflowNodeType.AI_MODEL -> {
+        if (selectedAiModelConfigId.isNotBlank()) cfgObj.put("aiModelConfigId", selectedAiModelConfigId)
+        cfgObj.put("parameters", modelParams.toJson())
+      }
+      WorkflowNodeType.MEMORY -> {
+        cfgObj.put("namespace", memoryNamespace.trim().ifBlank { "default" })
+        cfgObj.put("memoryMode", memoryMode)
+        cfgObj.put("retrievalLimit", memoryLimitInput.toIntOrNull()?.coerceIn(1, 200) ?: 10)
+      }
+      else -> Unit
+    }
+    return node.copy(
       label = label.trim().ifBlank { node.type.label },
       integrationId = integrationId.trim(),
       endpointOrExpression = endpointOrExpr.trim(),
@@ -310,7 +352,10 @@ fun NodeInspectorSheet(
       timeoutMs = timeoutMsInput.toIntOrNull()?.coerceIn(1000, 120000) ?: node.timeoutMs,
       retryCount = retryCountInput.toIntOrNull()?.coerceIn(0, 5) ?: node.retryCount,
       continueOnError = continueOnError,
+      enabled = nodeEnabled,
+      configJson = SecretSanitizer.stripSecretsFromJsonObject(cfgObj).toString(),
     )
+  }
 
   fun triggerFieldSuggestion(fieldKey: String, currentVal: String) {
     loadingAiField = fieldKey
@@ -336,7 +381,8 @@ fun NodeInspectorSheet(
       else -> listOf("main", "error", "true", "false")
     }
 
-  ModalBottomSheet(onDismissRequest = onDismiss) {
+  val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
     Column(
       modifier =
         Modifier.fillMaxWidth()
@@ -488,24 +534,80 @@ fun NodeInspectorSheet(
             }
           }
 
-          if (node.type == WorkflowNodeType.AI_MODEL || node.type == WorkflowNodeType.AI_AGENT) {
-            val usableAiModels =
-              remember(aiModels) {
-                aiModels.filter { it.isUsableForInference }
-              }
-            if (usableAiModels.isNotEmpty()) {
-              Text("Connected AI Models", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(usableAiModels, key = { it.id }) { m ->
-                  FilterChip(
-                    selected = endpointOrExpr.equals(m.modelName, ignoreCase = true) || endpointOrExpr == m.id,
-                    onClick = { endpointOrExpr = m.modelName },
-                    label = { Text("${m.modelName} (${m.resolvedProviderName.ifBlank { m.mode.label }})") },
-                    modifier = Modifier.testTag("inspector_ai_model_chip_${m.id}"),
-                  )
-                }
-              }
+          if (node.type == WorkflowNodeType.AI_AGENT) {
+            AiAgentInspectorSetupSection(
+              agentNode = node,
+              allNodes = allNodes,
+              connections = connections,
+              aiModels = aiModels,
+              mcpServers = mcpServers,
+              selectedMcpToolIds = selectedMcpToolIds,
+              routingPolicy = routingPolicy,
+              onRoutingPolicyChange = { routingPolicy = it },
+              onAddTypedConnection = onAddTypedConnection,
+              onUpdateConnection = onUpdateConnection,
+              onToggleConnectionEnabled = onToggleConnectionEnabled,
+              onReorderConnection = onReorderConnection,
+              onRemoveConnection = onRemoveConnection,
+              onCreateConnectedResourceNode = onCreateConnectedResourceNode,
+              onOpenNode = { target ->
+                onSaveNode(buildDraftNode())
+                onOpenNode(target)
+              },
+              onEditConnectionOverrides = { edge -> editingEdgeForOverrides = edge },
+            )
+          }
+
+          if (node.type == WorkflowNodeType.AI_MODEL) {
+            AiModelNodeInspectorSection(
+              modelNode = node,
+              allNodes = allNodes,
+              connections = connections,
+              aiModels = aiModels,
+              selectedConfigId = selectedAiModelConfigId,
+              parameters = modelParams,
+              onSelectAiModelConfig = { cfg ->
+                selectedAiModelConfigId = cfg.id
+                endpointOrExpr = cfg.modelName
+                integrationId = cfg.providerId
+                configSummary = cfg.resolvedProviderName
+              },
+              onParametersChange = { modelParams = it },
+              onOpenAgentNode = { agent ->
+                onSaveNode(buildDraftNode())
+                onOpenNode(agent)
+              },
+            )
+          }
+
+          if (node.type == WorkflowNodeType.MEMORY) {
+            Text("AI Memory Configuration", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            OutlinedTextField(
+              value = memoryNamespace,
+              onValueChange = { memoryNamespace = it },
+              label = { Text("Memory Namespace (isolated per workspace & user)") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("memory_namespace_input"),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              FilterChip(
+                selected = memoryMode == "read_write",
+                onClick = { memoryMode = "read_write" },
+                label = { Text("Read / Write") },
+              )
+              FilterChip(
+                selected = memoryMode == "read_only",
+                onClick = { memoryMode = "read_only" },
+                label = { Text("Read-Only") },
+              )
             }
+            OutlinedTextField(
+              value = memoryLimitInput,
+              onValueChange = { memoryLimitInput = it.filter(Char::isDigit) },
+              label = { Text("Retrieval Limit (entries)") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
           }
 
           OutlinedTextField(
@@ -712,6 +814,23 @@ fun NodeInspectorSheet(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Column(modifier = Modifier.weight(1f)) {
+                Text("Node Enabled", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("Disabled nodes and their attached bindings are skipped during execution.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              Switch(
+                checked = nodeEnabled,
+                onCheckedChange = { nodeEnabled = it },
+                modifier = Modifier.testTag("inspector_node_enabled_switch"),
+              )
+            }
+          }
+          LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(14.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
                 Text("Continue Workflow on Error", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("Allow downstream error branches to run cleanly if this node fails.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
@@ -863,6 +982,28 @@ fun NodeInspectorSheet(
       },
       dismissButton = {
         TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+      },
+    )
+  }
+
+  editingEdgeForOverrides?.let { edge ->
+    val srcNode = allNodes.firstOrNull { it.id == edge.sourceId }
+    val dstNode = allNodes.firstOrNull { it.id == edge.targetId }
+    val srcCfgId = srcNode?.parsedConfigObject()?.optString("aiModelConfigId").orEmpty()
+    val matchedCfg =
+      aiModels.firstOrNull { srcCfgId.isNotBlank() && it.id == srcCfgId }
+        ?: aiModels.firstOrNull {
+          val ref = srcNode?.endpointOrExpression.orEmpty()
+          ref.isNotBlank() && (it.id == ref || it.modelName.equals(ref, ignoreCase = true))
+        }
+    ConnectionOverridesDialog(
+      connection = edge,
+      sourceNode = srcNode,
+      targetNode = dstNode,
+      support = matchedCfg?.supportedParameters() ?: com.example.domain.model.ModelParameterSupport(),
+      onDismiss = { editingEdgeForOverrides = null },
+      onSave = { updated ->
+        onUpdateConnection(updated.id) { updated }
       },
     )
   }

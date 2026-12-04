@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -82,8 +84,12 @@ fun AiWorkspaceHubScreen(
   onOpenMcpHub: () -> Unit,
   onOpenUsageAnalytics: () -> Unit,
   onOpenAiPreferences: () -> Unit,
+  onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
+  if (onBack != null) {
+    BackHandler(onBack = onBack)
+  }
   var showHelpDialog by remember { mutableStateOf(false) }
 
   val connectedModels = remember(aiModels) { aiModels.filter { it.isVerifiedConnected } }
@@ -103,6 +109,13 @@ fun AiWorkspaceHubScreen(
     topBar = {
       TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+        navigationIcon = {
+          if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.testTag("ai_hub_back_button")) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+          }
+        },
         title = {
           Column {
             Text("AI Workspace", fontWeight = FontWeight.Bold)

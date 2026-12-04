@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.model.AiAgentConfig
 import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiProtocol
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.UiState
@@ -79,6 +80,21 @@ import com.example.ui.components.pillTone
 import com.example.ui.viewmodel.AiTestUiState
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 import kotlin.math.roundToInt
+
+internal fun inferAiProviderForModel(model: AiModelConfig): AiProviderType {
+  val providerText = "${model.providerId} ${model.resolvedProviderName} ${model.baseUrl} ${model.modelName}".lowercase()
+  return when {
+    model.resolvedProtocol == AiProtocol.GOOGLE_GEMINI ||
+      model.resolvedProtocol == AiProtocol.GOOGLE_AI_STUDIO ||
+      providerText.contains("gemini") -> AiProviderType.GEMINI
+    model.resolvedProtocol == AiProtocol.ANTHROPIC_MESSAGES ||
+      providerText.contains("anthropic") ||
+      providerText.contains("claude") -> AiProviderType.ANTHROPIC
+    providerText.contains("groq") -> AiProviderType.GROQ
+    providerText.contains("ollama") || providerText.contains("11434") -> AiProviderType.OLLAMA
+    else -> AiProviderType.OPENAI
+  }
+}
 
 
 
@@ -111,13 +127,24 @@ fun AiAgentsScreen(
   }
 
   var name by remember { mutableStateOf("") }
-  var provider by remember { mutableStateOf(AiProviderType.GEMINI) }
   val usableModels =
     remember(aiModels) {
       aiModels.filter { it.isUsableForInference && it.isChatCapable }
         .ifEmpty { aiModels.filter { it.isUsableForInference } }
     }
-  var modelId by remember(usableModels) { mutableStateOf(usableModels.firstOrNull { it.isDefault }?.modelName ?: usableModels.firstOrNull()?.modelName.orEmpty()) }
+  val defaultSelectedModel =
+    remember(usableModels) {
+      usableModels.firstOrNull { it.isDefault } ?: usableModels.firstOrNull()
+    }
+  var modelId by remember(defaultSelectedModel) { mutableStateOf(defaultSelectedModel?.modelName.orEmpty()) }
+  val selectedModelConfig =
+    remember(usableModels, modelId) {
+      usableModels.firstOrNull { it.modelName == modelId } ?: defaultSelectedModel
+    }
+  val provider =
+    remember(selectedModelConfig) {
+      selectedModelConfig?.let(::inferAiProviderForModel) ?: AiProviderType.GEMINI
+    }
   var systemPrompt by remember { mutableStateOf("You are an enterprise automation assistant. Return concise structured outputs.") }
   var requireApproval by remember { mutableStateOf(true) }
   var temperature by remember { mutableFloatStateOf(0.3f) }
@@ -190,6 +217,12 @@ fun AiAgentsScreen(
                          )
                        }
                      }
+                     Text(
+                       text = "Active provider: ${selectedModelConfig?.resolvedProviderName?.ifBlank { provider.label } ?: provider.label}",
+                       style = MaterialTheme.typography.labelSmall,
+                       color = MaterialTheme.colorScheme.onSurfaceVariant,
+                       modifier = Modifier.testTag("ai_agent_selected_provider"),
+                     )
                    }
                   OutlinedTextField(
                     value = systemPrompt,
@@ -266,7 +299,7 @@ fun AiAgentsScreen(
                 } else {
                   LwflowGlassCard(highlightBorder = true, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                      Text("Live Gemini Response", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                      Text("Live AI Response", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                       Text(aiTestState.outputText.orEmpty(), style = MaterialTheme.typography.bodyMedium)
                     }
                   }
@@ -279,13 +312,15 @@ fun AiAgentsScreen(
                 EmptyStateCard(
                   icon = Icons.Default.AutoAwesome,
                   title = "No AI agents configured",
-                  message = "Create a Gemini agent above to run live prompts and connect MCP tools.",
+                  message = "Create an AI agent above to run live prompts and connect MCP tools.",
                 )
               }
             } else {
               items(data.aiAgents, key = { it.agentId }) { agent ->
                 val isTestingThis = aiTestState.isRunning && aiTestState.agentId == agent.agentId
-                val supportsOnDeviceRun = AiProviderType.fromWire(agent.provider).runsOnDeviceClient
+                val matchingConnectedModel =
+                  usableModels.firstOrNull { it.modelName.equals(agent.modelId, ignoreCase = true) }
+                val canRunLiveTest = matchingConnectedModel != null || usableModels.isNotEmpty()
                 LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
                   Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -317,15 +352,15 @@ fun AiAgentsScreen(
                     }
                     Button(
                       onClick = { onRunAgentTest(data.activeWorkspace.workspaceId, agent, promptInput) },
-                      enabled = supportsOnDeviceRun && !aiTestState.isRunning,
+                      enabled = canRunLiveTest && !aiTestState.isRunning,
                       modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("run_agent_${agent.agentId}"),
                     ) {
                       if (isTestingThis) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(Modifier.width(8.dp))
-                        Text("Running Gemini...")
-                      } else if (!supportsOnDeviceRun) {
-                        Text("Backend Worker Only (Use Gemini for Live Test)")
+                        Text("Running ${agent.modelId.ifBlank { "AI" }}...")
+                      } else if (!canRunLiveTest) {
+                        Text("Connect an Active AI Model First")
                       } else {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))

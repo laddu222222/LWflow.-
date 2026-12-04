@@ -331,20 +331,28 @@ model WorkflowNode {
 }
 
 model WorkflowConnection {
-  id                String  @id @default(cuid())
+  id                String   @id @default(cuid())
+  workflowId        String?
   workflowVersionId String
   connectionKey     String
   sourceNodeKey     String
   targetNodeKey     String
-  sourceOutputPort  String  @default("main")
-  targetInputPort   String  @default("main")
-  connectionType    String  @default("sequential") // sequential | branch | error | loop | ai_model | ai_tool | ai_memory | ai_knowledge
-  dataMappingJson   Json    @default("{}")
+  sourceOutputPort  String   @default("main")
+  targetInputPort   String   @default("main")
+  connectionType    String   @default("sequential") // sequential | branch | error | loop | ai_model | ai_agent | ai_tool | mcp_tool | ai_memory | ai_knowledge
+  displayOrder      Int      @default(0)
+  enabled           Boolean  @default(true)
+  settingsJson      Json     @default("{}")
+  dataMappingJson   Json     @default("{}")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
   version WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
 
   @@unique([workflowVersionId, connectionKey])
   @@index([workflowVersionId])
+  @@index([workflowId])
+  @@index([workflowVersionId, sourceNodeKey, targetNodeKey])
 }
 
 model WorkflowTrigger {
@@ -746,17 +754,20 @@ model AIProvider {
 }
 
 model AIModel {
-  id               String   @id @default(cuid())
-  providerId       String
-  modelKey         String
-  displayName      String
-  supportsTools    Boolean  @default(true)
-  supportsJson     Boolean  @default(true)
-  supportsVision   Boolean  @default(false)
-  contextWindow    Int      @default(128000)
-  inputCostPer1M   Float?
-  outputCostPer1M  Float?
-  isAvailable      Boolean  @default(true)
+  id                  String   @id @default(cuid())
+  providerId          String
+  modelKey            String
+  displayName         String
+  supportsTools       Boolean  @default(true)
+  supportsJson        Boolean  @default(true)
+  supportsVision      Boolean  @default(false)
+  supportsStreaming   Boolean  @default(true)
+  capabilitiesJson    Json     @default("{}")
+  parameterSchemaJson Json     @default("{}")
+  contextWindow       Int      @default(128000)
+  inputCostPer1M      Float?
+  outputCostPer1M     Float?
+  isAvailable         Boolean  @default(true)
 
   provider AIProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
 
@@ -796,19 +807,24 @@ model AIUsage {
 }
 
 model AgentConfiguration {
-  id              String   @id @default(cuid())
-  workspaceId     String
-  name            String
-  description     String?
-  providerKey     String
-  modelKey        String
-  systemPrompt    String
-  temperature     Float    @default(0.3)
-  maxSteps        Int      @default(8)
-  timeoutMs       Int      @default(60000)
-  requireApproval Boolean  @default(true)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id                  String   @id @default(cuid())
+  workspaceId         String
+  name                String
+  description         String?
+  providerKey         String
+  modelKey            String
+  systemPrompt        String
+  temperature         Float    @default(0.3)
+  maxSteps            Int      @default(8)
+  maxToolCalls        Int      @default(12)
+  timeoutMs           Int      @default(60000)
+  requireApproval     Boolean  @default(true)
+  fallbackEnabled     Boolean  @default(true)
+  maxFallbackAttempts Int      @default(3)
+  structuredOutput    Boolean  @default(false)
+  routingPolicyJson   Json     @default("{}")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   workspace         Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   toolConnections   AgentToolConnection[]

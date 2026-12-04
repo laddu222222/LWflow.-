@@ -16,21 +16,50 @@ val TimesNewRomanFontFamily = FontFamily(
   Font(R.font.tinos, FontWeight.Bold),
 )
 
-val InterFontFamily = TimesNewRomanFontFamily
-val DisplayFontFamily = TimesNewRomanFontFamily
-val BodyFontFamily = TimesNewRomanFontFamily
-val MonoFontFamily = TimesNewRomanFontFamily
+val InterFontFamily = FontFamily(
+  Font(R.font.inter, FontWeight.Normal),
+  Font(R.font.inter, FontWeight.Medium),
+  Font(R.font.inter, FontWeight.SemiBold),
+  Font(R.font.inter, FontWeight.Bold),
+)
+
+val PlusJakartaSansFontFamily = FontFamily(
+  Font(R.font.plus_jakarta_sans, FontWeight.Normal),
+  Font(R.font.plus_jakarta_sans, FontWeight.Medium),
+  Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
+  Font(R.font.plus_jakarta_sans, FontWeight.Bold),
+)
+
+val SpaceGroteskFontFamily = FontFamily(
+  Font(R.font.space_grotesk, FontWeight.Normal),
+  Font(R.font.space_grotesk, FontWeight.Medium),
+  Font(R.font.space_grotesk, FontWeight.SemiBold),
+  Font(R.font.space_grotesk, FontWeight.Bold),
+)
+
+val JetBrainsMonoFontFamily = FontFamily(
+  Font(R.font.jetbrains_mono, FontWeight.Normal),
+  Font(R.font.jetbrains_mono, FontWeight.Medium),
+  Font(R.font.jetbrains_mono, FontWeight.SemiBold),
+  Font(R.font.jetbrains_mono, FontWeight.Bold),
+)
+
+val DisplayFontFamily = SpaceGroteskFontFamily
+val BodyFontFamily = InterFontFamily
+val MonoFontFamily = JetBrainsMonoFontFamily
+
+fun fontFamilyForChoice(fontChoice: AppFontChoice): FontFamily =
+  when (fontChoice) {
+    AppFontChoice.TIMES_NEW_ROMAN -> TimesNewRomanFontFamily
+    AppFontChoice.INTER -> InterFontFamily
+    AppFontChoice.PLUS_JAKARTA_SANS -> PlusJakartaSansFontFamily
+    AppFontChoice.SPACE_GROTESK -> SpaceGroteskFontFamily
+    AppFontChoice.JETBRAINS_MONO -> JetBrainsMonoFontFamily
+    AppFontChoice.SYSTEM_DEFAULT -> FontFamily.SansSerif
+  }
 
 fun buildLwflowTypography(fontChoice: AppFontChoice = AppFontChoice.TIMES_NEW_ROMAN): Typography {
-  val globalFamily =
-    when (fontChoice) {
-      AppFontChoice.TIMES_NEW_ROMAN,
-      AppFontChoice.INTER,
-      AppFontChoice.PLUS_JAKARTA_SANS,
-      AppFontChoice.SPACE_GROTESK,
-      AppFontChoice.JETBRAINS_MONO,
-      AppFontChoice.SYSTEM_DEFAULT -> TimesNewRomanFontFamily
-    }
+  val globalFamily = fontFamilyForChoice(fontChoice)
   return Typography(
     displayLarge =
       TextStyle(

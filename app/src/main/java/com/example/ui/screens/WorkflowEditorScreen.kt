@@ -3,6 +3,9 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -33,18 +37,23 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -72,6 +81,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -85,19 +95,66 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AutomationRepository
 import com.example.domain.engine.AiWorkflowGenerator
+import com.example.domain.engine.WorkflowGraphValidator
 import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiModelConnectionSettings
+import com.example.domain.model.AiModelRole
+import com.example.domain.model.McpServerConnection
 import com.example.domain.model.NodeCatalogItem
+import com.example.domain.model.NodePortSpec
+import com.example.domain.model.PortDirection
+import com.example.domain.model.WorkflowConnection
+import com.example.domain.model.WorkflowConnectionType
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
+import com.example.domain.model.WorkflowPortType
 import com.example.domain.model.WorkflowStatus
 import com.example.ui.components.LwflowGlassCard
+import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
 import com.example.ui.components.isDarkSurfaceTheme
 import com.example.ui.components.pillTone
 import com.example.ui.viewmodel.WorkflowEditorState
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+private data class ActiveWireDrag(
+  val sourceNodeId: String,
+  val sourcePortId: String,
+  val currentScreenPos: Offset,
+)
+
+private fun portHandleColor(port: NodePortSpec, primaryColor: Color, errorColor: Color): Color =
+  when {
+    port.portId == "error" -> errorColor
+    port.portType == WorkflowPortType.AI_MODEL -> Color(0xFFA855F7)
+    port.portType == WorkflowPortType.AI_TOOL -> Color(0xFFF59E0B)
+    port.portType == WorkflowPortType.MCP_TOOL -> Color(0xFF06B6D4)
+    port.portType == WorkflowPortType.MEMORY -> Color(0xFF10B981)
+    port.portType == WorkflowPortType.AI_KNOWLEDGE -> Color(0xFFEC4899)
+    port.portType == WorkflowPortType.AI_AGENT -> Color(0xFF8B5CF6)
+    else -> primaryColor
+  }
+
+private fun connectionLineColor(edge: WorkflowConnection, primaryColor: Color, errorColor: Color): Color =
+  when (edge.parsedConnectionType()) {
+    WorkflowConnectionType.AI_MODEL -> Color(0xFFA855F7)
+    WorkflowConnectionType.AI_TOOL -> Color(0xFFF59E0B)
+    WorkflowConnectionType.MCP_TOOL -> Color(0xFF06B6D4)
+    WorkflowConnectionType.MEMORY -> Color(0xFF10B981)
+    WorkflowConnectionType.AI_KNOWLEDGE -> Color(0xFFEC4899)
+    WorkflowConnectionType.AI_AGENT -> Color(0xFF8B5CF6)
+    WorkflowConnectionType.ERROR -> errorColor
+    else -> primaryColor
+  }
+
+private fun localPortOffsetDp(portIndex: Int, direction: PortDirection, cardWidthDp: Float): Pair<Float, Float> {
+  val x = if (direction == PortDirection.INPUT) 0f else cardWidthDp
+  val y = 30f + portIndex * 22f
+  return x to y
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,10 +184,25 @@ fun WorkflowEditorScreen(
   isEditingWithAi: Boolean = false,
   onAiEditWorkflow: ((String, (Boolean, String) -> Unit) -> Unit)? = null,
   aiModels: List<AiModelConfig> = emptyList(),
+  mcpServers: List<McpServerConnection> = emptyList(),
+  selectedMcpToolIds: Set<String> = emptySet(),
+  onSelectEdge: (String?) -> Unit = {},
+  onAddTypedConnection: (sourceId: String, sourcePortId: String, targetId: String, targetPortId: String, settings: AiModelConnectionSettings) -> Result<WorkflowConnection> = { s, _, t, _, _ ->
+    onAddConnection(s, t, "main")
+    Result.success(WorkflowConnection(id = "edge_compat", sourceId = s, targetId = t))
+  },
+  onUpdateConnection: (String, (WorkflowConnection) -> WorkflowConnection) -> Unit = { _, _ -> },
+  onToggleConnectionEnabled: (String) -> Unit = {},
+  onReorderConnection: (String, Int) -> Unit = { _, _ -> },
+  onReconnectConnection: (String, String, String, String, String) -> Result<WorkflowConnection> = { _, _, _, _, _ ->
+    Result.failure(IllegalStateException("Unsupported"))
+  },
+  onCreateConnectedResourceNode: (consumerNodeId: String, resourceType: WorkflowNodeType, aiModelConfig: AiModelConfig?, role: AiModelRole, mcpServer: McpServerConnection?) -> Unit = { _, _, _, _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   var showAddNodeSheet by remember { mutableStateOf(false) }
   var inspectedNode by remember { mutableStateOf<WorkflowNode?>(null) }
+  var inspectedEdgeForOverrides by remember { mutableStateOf<WorkflowConnection?>(null) }
   var showDiscardDialog by remember { mutableStateOf(false) }
   var showAiEditDialog by remember { mutableStateOf(false) }
   var canvasMode by remember { mutableStateOf(false) }
@@ -139,6 +211,10 @@ fun WorkflowEditorScreen(
   var zoomScale by remember { mutableFloatStateOf(1f) }
   var activeDragNodeId by remember { mutableStateOf<String?>(null) }
   var activeDragDeltaPx by remember { mutableStateOf(Offset.Zero) }
+  var activeWireDrag by remember { mutableStateOf<ActiveWireDrag?>(null) }
+  var pendingSourcePortTap by remember { mutableStateOf<Pair<String, String>?>(null) }
+  var reconnectingEdgeId by remember { mutableStateOf<String?>(null) }
+  var dropFeedbackMessage by remember { mutableStateOf<String?>(null) }
 
   fun attemptBack() {
     if (editorState.isDirty) showDiscardDialog = true else onBack()
@@ -260,12 +336,14 @@ fun WorkflowEditorScreen(
             onClick = { canvasMode = false },
             label = { Text("Structured") },
             leadingIcon = { Icon(Icons.AutoMirrored.Filled.ViewList, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            modifier = Modifier.testTag("editor_mode_structured_chip"),
           )
           FilterChip(
             selected = canvasMode,
             onClick = { canvasMode = true },
             label = { Text("Canvas") },
             leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            modifier = Modifier.testTag("editor_mode_canvas_chip"),
           )
           if (canvasMode) {
             FilterChip(
@@ -300,6 +378,41 @@ fun WorkflowEditorScreen(
         }
       }
 
+      if (dropFeedbackMessage != null || pendingSourcePortTap != null || reconnectingEdgeId != null) {
+        Surface(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+          color =
+            if (dropFeedbackMessage != null) MaterialTheme.colorScheme.errorContainer
+            else MaterialTheme.colorScheme.primaryContainer,
+          shape = MaterialTheme.shapes.small,
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text =
+                dropFeedbackMessage
+                  ?: if (reconnectingEdgeId != null) "Tap a compatible target port to reconnect edge."
+                  else "Tap any compatible input port to connect (${pendingSourcePortTap?.second}).",
+              style = MaterialTheme.typography.bodySmall,
+              modifier = Modifier.weight(1f),
+            )
+            IconButton(
+              onClick = {
+                dropFeedbackMessage = null
+                pendingSourcePortTap = null
+                reconnectingEdgeId = null
+              },
+              modifier = Modifier.size(32.dp),
+            ) {
+              Icon(Icons.Default.Close, contentDescription = "Dismiss hint", modifier = Modifier.size(16.dp))
+            }
+          }
+        }
+      }
+
       editorState.validationResult?.let { validation ->
         if (validation.issues.isNotEmpty()) {
           Surface(
@@ -326,8 +439,58 @@ fun WorkflowEditorScreen(
 
       if (canvasMode) {
         val density = LocalDensity.current
-        val cardWidthDp = 180.dp
-        val portOffsetYDp = 36.dp
+        val cardWidthDp = 192.dp
+        val cardWidthFloat = 192f
+        val byId = remember(editorState.nodes) { editorState.nodes.associateBy { it.id } }
+
+        // Precompute screen positions of all node input ports for drag-snap target matching
+        fun screenPosForPort(node: WorkflowNode, portId: String, direction: PortDirection): Offset {
+          val ports = WorkflowGraphValidator.portsForNode(node).filter { it.direction == direction }
+          val idx = ports.indexOfFirst { it.portId == WorkflowGraphValidator.canonicalPortId(portId) }.coerceAtLeast(0)
+          val (localX, localY) = localPortOffsetDp(idx, direction, cardWidthFloat)
+          val drag = if (node.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
+          return with(density) {
+            Offset(
+              (node.posX.dp.toPx() + localX.dp.toPx()) * zoomScale + panOffset.x + drag.x,
+              (node.posY.dp.toPx() + localY.dp.toPx()) * zoomScale + panOffset.y + drag.y,
+            )
+          }
+        }
+
+        val hoveredInputTarget: Pair<WorkflowNode, NodePortSpec>? =
+          activeWireDrag?.let { drag ->
+            val snapRadiusPx = with(density) { 40.dp.toPx() } * zoomScale
+            editorState.nodes
+              .filter { it.id != drag.sourceNodeId }
+              .flatMap { dst ->
+                WorkflowGraphValidator.portsForNode(dst)
+                  .filter { it.direction == PortDirection.INPUT }
+                  .map { port -> dst to port }
+              }
+              .map { (dst, port) ->
+                val pt = screenPosForPort(dst, port.portId, PortDirection.INPUT)
+                Triple(dst, port, hypot(pt.x - drag.currentScreenPos.x, pt.y - drag.currentScreenPos.y))
+              }
+              .filter { it.third <= snapRadiusPx }
+              .minByOrNull { it.third }
+              ?.let { it.first to it.second }
+          }
+
+        val edgeMidpoints = remember(editorState.connections, editorState.nodes, panOffset, zoomScale, activeDragNodeId, activeDragDeltaPx) {
+          val groupedCounts = editorState.connections.groupBy { "${it.sourceId}::${it.targetId}" }
+          editorState.connections.mapNotNull { edge ->
+            val src = byId[edge.sourceId] ?: return@mapNotNull null
+            val dst = byId[edge.targetId] ?: return@mapNotNull null
+            val group = groupedCounts["${edge.sourceId}::${edge.targetId}"].orEmpty()
+            val gIdx = group.indexOfFirst { it.id == edge.id }.coerceAtLeast(0)
+            val stagger = (gIdx - (group.size - 1) / 2f) * with(density) { 26.dp.toPx() } * zoomScale
+            val p1 = screenPosForPort(src, edge.effectiveSourcePort, PortDirection.OUTPUT)
+            val p2 = screenPosForPort(dst, edge.effectiveTargetPort, PortDirection.INPUT)
+            val mid = Offset((p1.x + p2.x) / 2f, (p1.y + p2.y) / 2f + stagger * 0.65f)
+            Triple(edge, mid, Triple(p1, p2, stagger))
+          }
+        }
+
         Box(
           modifier =
             Modifier.fillMaxSize()
@@ -356,93 +519,303 @@ fun WorkflowEditorScreen(
               }
             }
 
-            val cardWidthPx = cardWidthDp.toPx()
-            val portOffsetYPx = portOffsetYDp.toPx()
-            val byId = editorState.nodes.associateBy { it.id }
-            editorState.connections.forEach { edge ->
-              val src = byId[edge.sourceId] ?: return@forEach
-              val dst = byId[edge.targetId] ?: return@forEach
-              val srcDrag = if (src.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
-              val dstDrag = if (dst.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
-              val p1 =
-                Offset(
-                  (src.posX.dp.toPx() + cardWidthPx) * zoomScale + panOffset.x + srcDrag.x,
-                  (src.posY.dp.toPx() + portOffsetYPx) * zoomScale + panOffset.y + srcDrag.y,
-                )
-              val p2 =
-                Offset(
-                  dst.posX.dp.toPx() * zoomScale + panOffset.x + dstDrag.x,
-                  (dst.posY.dp.toPx() + portOffsetYPx) * zoomScale + panOffset.y + dstDrag.y,
-                )
+            edgeMidpoints.forEach { (edge, _, coords) ->
+              val (p1, p2, stagger) = coords
               val midX = (p1.x + p2.x) / 2f
               val path =
                 Path().apply {
                   moveTo(p1.x, p1.y)
-                  cubicTo(midX, p1.y, midX, p2.y, p2.x, p2.y)
+                  cubicTo(midX, p1.y + stagger, midX, p2.y + stagger, p2.x, p2.y)
                 }
-              val edgeColor = if (edge.branchLabel.equals("error", ignoreCase = true)) errorLineColor else lineColor
-              drawPath(path, color = edgeColor, style = Stroke(width = 3f * zoomScale, cap = StrokeCap.Round))
-              drawCircle(color = edgeColor, radius = 4.5f * zoomScale, center = p1)
-              drawCircle(color = edgeColor, radius = 4.5f * zoomScale, center = p2)
+              val baseColor = connectionLineColor(edge, lineColor, errorLineColor)
+              val isSel = edge.id == editorState.selectedEdgeId
+              val strokeColor = if (edge.enabled) baseColor else baseColor.copy(alpha = 0.35f)
+              val dash =
+                if (!edge.enabled) PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
+                else null
+              drawPath(
+                path = path,
+                color = strokeColor,
+                style = Stroke(width = (if (isSel) 5f else 3.2f) * zoomScale, cap = StrokeCap.Round, pathEffect = dash),
+              )
+              drawCircle(color = strokeColor, radius = 4.5f * zoomScale, center = p1)
+              drawCircle(color = strokeColor, radius = 4.5f * zoomScale, center = p2)
+            }
+
+            // Live drag-to-connect Bezier wire preview
+            activeWireDrag?.let { drag ->
+              val srcNode = byId[drag.sourceNodeId]
+              if (srcNode != null) {
+                val p1 = screenPosForPort(srcNode, drag.sourcePortId, PortDirection.OUTPUT)
+                val p2 = drag.currentScreenPos
+                val midX = (p1.x + p2.x) / 2f
+                val compat =
+                  hoveredInputTarget?.let { (dst, port) ->
+                    WorkflowGraphValidator.arePortsCompatible(srcNode, drag.sourcePortId, dst, port.portId).compatible
+                  }
+                val wireColor =
+                  when (compat) {
+                    true -> Color(0xFF22C55E)
+                    false -> errorLineColor
+                    null -> lineColor
+                  }
+                val previewPath =
+                  Path().apply {
+                    moveTo(p1.x, p1.y)
+                    cubicTo(midX, p1.y, midX, p2.y, p2.x, p2.y)
+                  }
+                drawPath(
+                  path = previewPath,
+                  color = wireColor,
+                  style = Stroke(width = 4f * zoomScale, cap = StrokeCap.Round),
+                )
+              }
             }
           }
 
+          // Clickable Edge Midpoint Badges for selection, order visibility & dense legibility
+          edgeMidpoints.forEach { (edge, mid, _) ->
+            val isSel = edge.id == editorState.selectedEdgeId
+            val edgeTint = connectionLineColor(edge, lineColor, errorLineColor)
+            val badgeText =
+              when {
+                !edge.enabled -> "Off"
+                edge.parsedConnectionType() == WorkflowConnectionType.AI_MODEL ->
+                  "#${edge.displayOrder + 1} ${edge.settings.role.label.take(4)}"
+                edge.parsedConnectionType() == WorkflowConnectionType.MCP_TOOL -> "MCP"
+                edge.parsedConnectionType() == WorkflowConnectionType.AI_TOOL -> "Tool"
+                edge.parsedConnectionType() == WorkflowConnectionType.MEMORY -> "Mem"
+                edge.branchLabel !in setOf("main", "") -> edge.branchLabel
+                else -> "•"
+              }
+            if (badgeText != "•" || isSel) {
+              Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isSel) edgeTint else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, edgeTint),
+                modifier =
+                  Modifier.offset { IntOffset((mid.x - 24f).roundToInt(), (mid.y - 12f).roundToInt()) }
+                    .clickable { onSelectEdge(if (isSel) null else edge.id) }
+                    .testTag("canvas_edge_badge_${edge.id}"),
+              ) {
+                Text(
+                  text = badgeText,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (isSel) Color.White else edgeTint,
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+              }
+            }
+          }
+
+          // Canvas Nodes + Multi-Port Handles
           editorState.nodes.forEach { node ->
             val selected = node.id == editorState.selectedNodeId
             val dragDelta = if (node.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
             val screenX = with(density) { node.posX.dp.toPx() } * zoomScale + panOffset.x + dragDelta.x
             val screenY = with(density) { node.posY.dp.toPx() } * zoomScale + panOffset.y + dragDelta.y
-            Card(
-              onClick = {
-                onSelectNode(node.id)
-                inspectedNode = node
-              },
+            val ports = remember(node.id, node.type) { WorkflowGraphValidator.portsForNode(node) }
+            val inPorts = remember(ports) { ports.filter { it.direction == PortDirection.INPUT } }
+            val outPorts = remember(ports) { ports.filter { it.direction == PortDirection.OUTPUT } }
+            val portRowsCount = maxOf(inPorts.size, outPorts.size).coerceAtLeast(1)
+
+            Box(
               modifier =
-                Modifier.offset {
-                    IntOffset(screenX.roundToInt(), screenY.roundToInt())
-                  }
+                Modifier.offset { IntOffset(screenX.roundToInt(), screenY.roundToInt()) }
                   .graphicsLayer {
                     transformOrigin = TransformOrigin(0f, 0f)
                     scaleX = zoomScale
                     scaleY = zoomScale
                   }
-                  .width(cardWidthDp)
-                  .pointerInput(node.id, zoomScale, node.posX, node.posY) {
-                    detectDragGestures(
-                      onDragStart = {
-                        activeDragNodeId = node.id
-                        activeDragDeltaPx = Offset.Zero
-                      },
-                      onDrag = { change, dragAmount ->
-                        change.consume()
-                        activeDragDeltaPx += dragAmount * zoomScale
-                      },
-                      onDragEnd = {
-                        val deltaDpX = with(density) { (activeDragDeltaPx.x / zoomScale).toDp().value }
-                        val deltaDpY = with(density) { (activeDragDeltaPx.y / zoomScale).toDp().value }
-                        onMoveNode(node.id, node.posX + deltaDpX, node.posY + deltaDpY)
-                        activeDragNodeId = null
-                        activeDragDeltaPx = Offset.Zero
-                      },
-                      onDragCancel = {
-                        activeDragNodeId = null
-                        activeDragDeltaPx = Offset.Zero
-                      },
-                    )
-                  },
-              border =
-                BorderStroke(
-                  width = if (selected) 2.dp else 1.dp,
-                  color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                ),
+                  .width(cardWidthDp),
             ) {
-              Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(node.type.icon(), contentDescription = null, tint = node.type.accentColor(), modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Column {
-                  Text(node.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                  Text(node.type.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              Card(
+                onClick = {
+                  onSelectNode(node.id)
+                  inspectedNode = node
+                },
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+                    .pointerInput(node.id, zoomScale, node.posX, node.posY) {
+                      detectDragGestures(
+                        onDragStart = {
+                          activeDragNodeId = node.id
+                          activeDragDeltaPx = Offset.Zero
+                        },
+                        onDrag = { change, dragAmount ->
+                          change.consume()
+                          activeDragDeltaPx += dragAmount * zoomScale
+                        },
+                        onDragEnd = {
+                          val deltaDpX = with(density) { (activeDragDeltaPx.x / zoomScale).toDp().value }
+                          val deltaDpY = with(density) { (activeDragDeltaPx.y / zoomScale).toDp().value }
+                          onMoveNode(node.id, node.posX + deltaDpX, node.posY + deltaDpY)
+                          activeDragNodeId = null
+                          activeDragDeltaPx = Offset.Zero
+                        },
+                        onDragCancel = {
+                          activeDragNodeId = null
+                          activeDragDeltaPx = Offset.Zero
+                        },
+                      )
+                    }
+                    .testTag("canvas_node_${node.id}"),
+                border =
+                  BorderStroke(
+                    width = if (selected) 2.dp else 1.dp,
+                    color =
+                      if (!node.enabled) MaterialTheme.colorScheme.outlineVariant
+                      else if (selected) MaterialTheme.colorScheme.primary
+                      else MaterialTheme.colorScheme.outline,
+                  ),
+              ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                      node.type.icon(),
+                      contentDescription = null,
+                      tint = if (node.enabled) node.type.accentColor() else MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        node.label + if (!node.enabled) " (Off)" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        node.type.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                  Spacer(Modifier.height(4.dp))
+                  for (r in 0 until portRowsCount) {
+                    val inP = inPorts.getOrNull(r)
+                    val outP = outPorts.getOrNull(r)
+                    Row(
+                      modifier = Modifier.fillMaxWidth().height(20.dp),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(
+                        text = inP?.label.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = inP?.let { portHandleColor(it, lineColor, errorLineColor) } ?: Color.Transparent,
+                        maxLines = 1,
+                      )
+                      Text(
+                        text = outP?.label.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = outP?.let { portHandleColor(it, lineColor, errorLineColor) } ?: Color.Transparent,
+                        maxLines = 1,
+                      )
+                    }
+                  }
                 }
+              }
+
+              // Interactive Input Port Handles (Left Edge)
+              inPorts.forEachIndexed { idx, port ->
+                val (_, yDp) = localPortOffsetDp(idx, PortDirection.INPUT, cardWidthFloat)
+                val pColor = portHandleColor(port, lineColor, errorLineColor)
+                val isHovered = hoveredInputTarget?.let { it.first.id == node.id && it.second.portId == port.portId } == true
+                val isHoveredCompat =
+                  isHovered && activeWireDrag?.let { drag ->
+                    byId[drag.sourceNodeId]?.let { srcNode ->
+                      WorkflowGraphValidator.arePortsCompatible(srcNode, drag.sourcePortId, node, port.portId).compatible
+                    }
+                  } == true
+                val dotColor =
+                  when {
+                    isHovered && isHoveredCompat -> Color(0xFF22C55E)
+                    isHovered -> errorLineColor
+                    else -> pColor
+                  }
+                Box(
+                  modifier =
+                    Modifier.offset(x = 0.dp, y = (yDp - 8f).dp)
+                      .size(16.dp)
+                      .background(dotColor, CircleShape)
+                      .border(2.dp, Color.White, CircleShape)
+                      .clickable {
+                        val tapSrc = pendingSourcePortTap
+                        val reconId = reconnectingEdgeId
+                        if (reconId != null) {
+                          val oldEdge = editorState.connections.firstOrNull { it.id == reconId }
+                          if (oldEdge != null) {
+                            val res = onReconnectConnection(reconId, oldEdge.sourceId, oldEdge.effectiveSourcePort, node.id, port.portId)
+                            dropFeedbackMessage = res.exceptionOrNull()?.message
+                            reconnectingEdgeId = null
+                          }
+                        } else if (tapSrc != null) {
+                          val res = onAddTypedConnection(tapSrc.first, tapSrc.second, node.id, port.portId, AiModelConnectionSettings())
+                          dropFeedbackMessage = res.exceptionOrNull()?.message
+                          pendingSourcePortTap = null
+                        }
+                      }
+                      .testTag("port_in_${node.id}_${port.portId}"),
+                )
+              }
+
+              // Interactive Output Port Handles (Right Edge — Drag or Tap to Wire)
+              outPorts.forEachIndexed { idx, port ->
+                val (xDp, yDp) = localPortOffsetDp(idx, PortDirection.OUTPUT, cardWidthFloat)
+                val pColor = portHandleColor(port, lineColor, errorLineColor)
+                Box(
+                  modifier =
+                    Modifier.offset(x = (xDp - 16f).dp, y = (yDp - 8f).dp)
+                      .size(16.dp)
+                      .background(pColor, CircleShape)
+                      .border(2.dp, Color.White, CircleShape)
+                      .clickable {
+                        dropFeedbackMessage = null
+                        pendingSourcePortTap = node.id to port.portId
+                      }
+                      .pointerInput(node.id, port.portId, zoomScale, panOffset) {
+                        detectDragGestures(
+                          onDragStart = {
+                            dropFeedbackMessage = null
+                            val startPt = screenPosForPort(node, port.portId, PortDirection.OUTPUT)
+                            activeWireDrag = ActiveWireDrag(node.id, port.portId, startPt)
+                          },
+                          onDrag = { change, dragAmount ->
+                            change.consume()
+                            activeWireDrag =
+                              activeWireDrag?.let { cur ->
+                                cur.copy(currentScreenPos = cur.currentScreenPos + dragAmount)
+                              }
+                          },
+                          onDragEnd = {
+                            val drag = activeWireDrag
+                            val target = hoveredInputTarget
+                            activeWireDrag = null
+                            if (drag != null && target != null) {
+                              val res =
+                                onAddTypedConnection(
+                                  drag.sourceNodeId,
+                                  drag.sourcePortId,
+                                  target.first.id,
+                                  target.second.portId,
+                                  AiModelConnectionSettings(),
+                                )
+                              dropFeedbackMessage = res.exceptionOrNull()?.message
+                            }
+                          },
+                          onDragCancel = {
+                            activeWireDrag = null
+                          },
+                        )
+                      }
+                      .testTag("port_out_${node.id}_${port.portId}"),
+                )
               }
             }
           }
@@ -458,8 +831,8 @@ fun WorkflowEditorScreen(
               val primaryC = MaterialTheme.colorScheme.primary
               val secondaryC = MaterialTheme.colorScheme.secondary
               Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-                val maxX = (editorState.nodes.maxOfOrNull { it.posX + 180f } ?: 600f).coerceAtLeast(400f)
-                val maxY = (editorState.nodes.maxOfOrNull { it.posY + 90f } ?: 320f).coerceAtLeast(240f)
+                val maxX = (editorState.nodes.maxOfOrNull { it.posX + 190f } ?: 600f).coerceAtLeast(400f)
+                val maxY = (editorState.nodes.maxOfOrNull { it.posY + 110f } ?: 320f).coerceAtLeast(240f)
                 val sx = size.width / maxX
                 val sy = size.height / maxY
                 editorState.nodes.forEach { n ->
@@ -469,6 +842,46 @@ fun WorkflowEditorScreen(
                     topLeft = Offset(n.posX * sx, n.posY * sy),
                     size = Size((140f * sx).coerceAtLeast(6f), (52f * sy).coerceAtLeast(4f)),
                   )
+                }
+              }
+            }
+          }
+
+          // Selected Edge Floating Action Bar (Enable/Disable, Reorder, Overrides, Reconnect, Delete)
+          editorState.selectedEdgeId?.let { selEdgeId ->
+            editorState.connections.firstOrNull { it.id == selEdgeId }?.let { edge ->
+              Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                tonalElevation = 6.dp,
+                modifier = Modifier.align(Alignment.BottomStart).padding(16.dp).testTag("canvas_edge_action_bar"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  TextButton(onClick = { onToggleConnectionEnabled(edge.id) }) {
+                    Text(if (edge.enabled) "Disable" else "Enable")
+                  }
+                  if (edge.parsedConnectionType().isAiResource) {
+                    IconButton(onClick = { onReorderConnection(edge.id, -1) }) {
+                      Icon(Icons.Default.ArrowUpward, contentDescription = "Higher priority")
+                    }
+                    IconButton(onClick = { onReorderConnection(edge.id, 1) }) {
+                      Icon(Icons.Default.ArrowDownward, contentDescription = "Lower priority")
+                    }
+                  }
+                  IconButton(onClick = { inspectedEdgeForOverrides = edge }) {
+                    Icon(Icons.Default.Tune, contentDescription = "Edge overrides")
+                  }
+                  IconButton(onClick = { reconnectingEdgeId = edge.id }) {
+                    Icon(Icons.Default.SwapHoriz, contentDescription = "Reconnect edge")
+                  }
+                  IconButton(onClick = { onRemoveConnection(edge.id) }) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete edge", tint = MaterialTheme.colorScheme.error)
+                  }
                 }
               }
             }
@@ -516,7 +929,7 @@ fun WorkflowEditorScreen(
         }
       } else {
         LazyColumn(
-          modifier = Modifier.fillMaxSize(),
+          modifier = Modifier.fillMaxSize().testTag("editor_node_list"),
           contentPadding = PaddingValues(16.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -565,7 +978,23 @@ fun WorkflowEditorScreen(
 
           items(editorState.nodes, key = { it.id }) { node ->
             val selected = node.id == editorState.selectedNodeId
-            val outgoingCount = editorState.connections.count { it.sourceId == node.id }
+            val outgoingCount = editorState.connections.count { it.sourceId == node.id && it.enabled }
+            val attachedModelsCount =
+              if (node.type == WorkflowNodeType.AI_AGENT) {
+                editorState.connections.count {
+                  it.targetId == node.id &&
+                    it.parsedConnectionType() == WorkflowConnectionType.AI_MODEL &&
+                    it.enabled
+                }
+              } else {
+                0
+              }
+            val pillLabel =
+              when {
+                !node.enabled -> "Disabled"
+                node.type == WorkflowNodeType.AI_AGENT -> "$attachedModelsCount models • $outgoingCount out"
+                else -> "$outgoingCount out"
+              }
             LwflowGlassCard(
               onClick = {
                 onSelectNode(node.id)
@@ -596,7 +1025,10 @@ fun WorkflowEditorScreen(
                     overflow = TextOverflow.Ellipsis,
                   )
                 }
-                StatusPill(label = "$outgoingCount out")
+                StatusPill(
+                  label = pillLabel,
+                  tone = if (!node.enabled) PillTone.WARNING else PillTone.NEUTRAL,
+                )
               }
             }
           }
@@ -640,8 +1072,41 @@ fun WorkflowEditorScreen(
         onTestSingleNode = onTestSingleNode,
         onSuggestNodeField = onSuggestNodeField,
         aiModels = aiModels,
+        mcpServers = mcpServers,
+        selectedMcpToolIds = selectedMcpToolIds,
+        onOpenNode = { target ->
+          onSelectNode(target.id)
+          inspectedNode = target
+        },
+        onAddTypedConnection = { sId, sPort, tId, tPort, settings ->
+          onAddTypedConnection(sId, sPort, tId, tPort, settings)
+        },
+        onUpdateConnection = onUpdateConnection,
+        onToggleConnectionEnabled = onToggleConnectionEnabled,
+        onReorderConnection = onReorderConnection,
+        onCreateConnectedResourceNode = onCreateConnectedResourceNode,
       )
     }
+  }
+
+  inspectedEdgeForOverrides?.let { edge ->
+    val srcNode = editorState.nodes.firstOrNull { it.id == edge.sourceId }
+    val dstNode = editorState.nodes.firstOrNull { it.id == edge.targetId }
+    val srcCfgId = srcNode?.parsedConfigObject()?.optString("aiModelConfigId").orEmpty()
+    val matchedCfg =
+      aiModels.firstOrNull { srcCfgId.isNotBlank() && it.id == srcCfgId }
+        ?: aiModels.firstOrNull {
+          val ref = srcNode?.endpointOrExpression.orEmpty()
+          ref.isNotBlank() && (it.id == ref || it.modelName.equals(ref, ignoreCase = true))
+        }
+    ConnectionOverridesDialog(
+      connection = edge,
+      sourceNode = srcNode,
+      targetNode = dstNode,
+      support = matchedCfg?.supportedParameters() ?: com.example.domain.model.ModelParameterSupport(),
+      onDismiss = { inspectedEdgeForOverrides = null },
+      onSave = { updated -> onUpdateConnection(updated.id) { updated } },
+    )
   }
 
   if (showDiscardDialog) {

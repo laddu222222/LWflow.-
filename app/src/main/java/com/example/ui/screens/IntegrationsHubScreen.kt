@@ -129,12 +129,25 @@ private enum class ConnectionMethod(val label: String) {
   API_KEY("API Key"),
 }
 
-private fun defaultConnectionMethod(definition: IntegrationDefinition): ConnectionMethod =
+internal fun allowedConnectionMethodsForIntegration(definition: IntegrationDefinition): List<String> =
+  allowedConnectionMethods(definition).map { it.name }
+
+private val GOOGLE_OAUTH_INTEGRATION_IDS = setOf("gmail", "google_workspace", "youtube")
+
+private fun allowedConnectionMethods(definition: IntegrationDefinition): List<ConnectionMethod> =
   when {
-    definition.id in setOf("gmail", "google_workspace", "youtube") -> ConnectionMethod.GOOGLE_OAUTH
-    definition.id == "http_custom" || definition.authType == "custom_headers" -> ConnectionMethod.HTTP
-    else -> ConnectionMethod.API_KEY
+    definition.id in GOOGLE_OAUTH_INTEGRATION_IDS ->
+      listOf(ConnectionMethod.GOOGLE_OAUTH, ConnectionMethod.API_KEY)
+    definition.id == "http_custom" || definition.authType == "custom_headers" ->
+      listOf(ConnectionMethod.HTTP, ConnectionMethod.API_KEY)
+    definition.authType == "oauth2" || definition.authType == "google_oauth" ->
+      listOf(ConnectionMethod.API_KEY, ConnectionMethod.HTTP)
+    else ->
+      listOf(ConnectionMethod.API_KEY, ConnectionMethod.HTTP)
   }
+
+private fun defaultConnectionMethod(definition: IntegrationDefinition): ConnectionMethod =
+  allowedConnectionMethods(definition).first()
 
 private tailrec fun Context.findActivity(): Activity? =
   when (this) {
@@ -188,6 +201,7 @@ fun IntegrationsHubScreen(
     onDone: () -> Unit,
   ) -> Unit,
   onDisconnectIntegration: (connectionId: String, name: String) -> Unit,
+  onTestIntegrationConnection: ((ConnectedAccount, (String) -> Unit) -> Unit)? = null,
   onOpenMcpHub: () -> Unit,
   onOpenCustomIntegrations: () -> Unit,
   onOpenAiAgents: () -> Unit,
@@ -378,14 +392,18 @@ fun IntegrationsHubScreen(
             isConnecting = isConnectingIntegration,
             onDismiss = { if (!isConnectingIntegration) connectTarget = null },
             onTestConnection = { acc ->
-              val mode =
-                when (acc.authType) {
-                  "google_oauth", "oauth2" -> "Google OAuth"
-                  "http", "custom_headers" -> "HTTP"
-                  else -> "API Key"
+              if (onTestIntegrationConnection != null) {
+                onTestIntegrationConnection(acc) { message ->
+                  statusNote = message
                 }
-              val security = if (acc.hasLocalSecret) "Keystore encrypted" else "Linked"
-              statusNote = "${target.name} (${acc.accountLabel}): $mode verified • $security."
+              } else {
+                statusNote =
+                  if (acc.hasLocalSecret) {
+                    "${target.name} (${acc.accountLabel}): Credential stored in Keystore (${acc.authType})."
+                  } else {
+                    "${target.name} (${acc.accountLabel}): No local credential stored."
+                  }
+              }
             },
             onDisconnect = { acc ->
               connectTarget = null
@@ -616,6 +634,7 @@ private fun ConnectAccountSheet(
   val scope = rememberCoroutineScope()
   val isDark = isDarkSurfaceTheme()
 
+  val availableMethods = remember(definition.id) { allowedConnectionMethods(definition) }
   var selectedMethod by remember(definition.id) { mutableStateOf(defaultConnectionMethod(definition)) }
   var httpMethod by remember(definition.id) { mutableStateOf("POST") }
   var endpointUrl by remember(definition.id) { mutableStateOf("") }
@@ -732,41 +751,43 @@ private fun ConnectAccountSheet(
         }
       }
 
-      // 3 clean connection methods only: Google / Gmail, HTTP, API Key
-      Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (isDark) GlassPanelElevatedDark else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(4.dp),
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
+      // Connection methods scoped appropriately per integration definition
+      if (availableMethods.size > 1) {
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = if (isDark) GlassPanelElevatedDark else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
         ) {
-          ConnectionMethod.entries.forEach { method ->
-            val selected = selectedMethod == method
-            Surface(
-              onClick = { selectedMethod = method },
-              modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
-              shape = RoundedCornerShape(10.dp),
-              color =
-                when {
-                  selected && isDark -> NeonViolet.copy(alpha = 0.32f)
-                  selected -> MaterialTheme.colorScheme.primaryContainer
-                  else -> Color.Transparent
-                },
-              border =
-                if (selected) BorderStroke(1.dp, if (isDark) NeonCyan.copy(alpha = 0.45f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-                else null,
-            ) {
-              Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)) {
-                Text(
-                  text = method.label,
-                  style = MaterialTheme.typography.labelMedium,
-                  fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                  color = if (selected && isDark) Color.White else if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            availableMethods.forEach { method ->
+              val selected = selectedMethod == method
+              Surface(
+                onClick = { selectedMethod = method },
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp).testTag("connect_method_${method.name.lowercase()}"),
+                shape = RoundedCornerShape(10.dp),
+                color =
+                  when {
+                    selected && isDark -> NeonViolet.copy(alpha = 0.32f)
+                    selected -> MaterialTheme.colorScheme.primaryContainer
+                    else -> Color.Transparent
+                  },
+                border =
+                  if (selected) BorderStroke(1.dp, if (isDark) NeonCyan.copy(alpha = 0.45f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                  else null,
+              ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)) {
+                  Text(
+                    text = method.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected && isDark) Color.White else if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
               }
             }
           }
@@ -775,6 +796,11 @@ private fun ConnectAccountSheet(
 
       when (selectedMethod) {
         ConnectionMethod.GOOGLE_OAUTH -> {
+          Text(
+            text = "Links your Google account identity via Credential Manager. Requested API scopes (${definition.requiredScopes.joinToString(", ").ifBlank { "profile" }}) also require OAuth consent via your backend.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
           Button(
             onClick = {
               val activity = context.findActivity()

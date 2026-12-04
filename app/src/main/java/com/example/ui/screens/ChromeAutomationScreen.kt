@@ -789,6 +789,7 @@ fun ChromeAutomationScreen(
             navigateActiveTab(target)
           },
           onDispatchCloudBrowserPlan = onDispatchCloudBrowserPlan,
+          onNotifyUser = onNotifyUser,
           modifier = Modifier.weight(1f).fillMaxWidth(),
         )
       }

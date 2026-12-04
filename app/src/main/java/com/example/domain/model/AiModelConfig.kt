@@ -134,6 +134,7 @@ data class AiModelConfig(
   val resolvedProtocol: AiProtocol = AiProtocol.OPENAI_COMPATIBLE,
   val authScheme: AiAuthScheme = AiProtocol.defaultAuthSchemeFor(resolvedProtocol),
   val capabilities: Set<AiCapability> = setOf(AiCapability.CHAT),
+  val supportedMethods: List<String> = emptyList(),
   val customHeaders: Map<String, String> = emptyMap(),
   val maskedKeyHint: String = "",
   val hasKey: Boolean = false,
@@ -161,6 +162,81 @@ data class AiModelConfig(
 
   fun supports(capability: AiCapability): Boolean = capability in capabilities
 
+  fun supportedParameters(): ModelParameterSupport {
+    val lower = modelName.trim().lowercase()
+    val isOpenAiReasoning =
+      resolvedProtocol == AiProtocol.OPENAI_COMPATIBLE &&
+        (lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4"))
+    return when {
+      isOpenAiReasoning ->
+        ModelParameterSupport(
+          temperature = false,
+          maxTokens = true,
+          topP = false,
+          topK = false,
+          frequencyPenalty = false,
+          presencePenalty = false,
+          stopSequences = true,
+          seed = false,
+          streaming = false,
+          jsonMode = true,
+        )
+      resolvedProtocol == AiProtocol.GOOGLE_GEMINI || resolvedProtocol == AiProtocol.GOOGLE_AI_STUDIO ->
+        ModelParameterSupport(
+          temperature = true,
+          maxTokens = true,
+          topP = true,
+          topK = true,
+          frequencyPenalty = false,
+          presencePenalty = false,
+          stopSequences = true,
+          seed = true,
+          streaming = true,
+          jsonMode = true,
+        )
+      resolvedProtocol == AiProtocol.ANTHROPIC_MESSAGES ->
+        ModelParameterSupport(
+          temperature = true,
+          maxTokens = true,
+          topP = true,
+          topK = true,
+          frequencyPenalty = false,
+          presencePenalty = false,
+          stopSequences = true,
+          seed = false,
+          streaming = true,
+          jsonMode = false,
+        )
+      resolvedProtocol == AiProtocol.OPENAI_COMPATIBLE ->
+        ModelParameterSupport(
+          temperature = true,
+          maxTokens = true,
+          topP = true,
+          topK = false,
+          frequencyPenalty = true,
+          presencePenalty = true,
+          stopSequences = true,
+          seed = true,
+          streaming = true,
+          jsonMode = true,
+        )
+      resolvedProtocol == AiProtocol.COHERE_CHAT ->
+        ModelParameterSupport(
+          temperature = true,
+          maxTokens = true,
+          topP = true,
+          topK = true,
+          frequencyPenalty = true,
+          presencePenalty = true,
+          stopSequences = true,
+          seed = true,
+          streaming = true,
+          jsonMode = true,
+        )
+      else -> ModelParameterSupport()
+    }
+  }
+
   fun secretAlias(): String = "ai_model_$id"
 
   fun duplicateSignature(): String {
@@ -177,6 +253,8 @@ data class AiModelConfig(
     }
     val capsArray = JSONArray()
     capabilities.forEach { cap -> capsArray.put(cap.wireValue) }
+    val methodsArray = JSONArray()
+    supportedMethods.forEach { m -> if (m.isNotBlank()) methodsArray.put(m) }
     return JSONObject()
       .put("id", id)
       .put("mode", mode.wireValue)
@@ -188,6 +266,7 @@ data class AiModelConfig(
       .put("resolvedProtocol", resolvedProtocol.wireValue)
       .put("authScheme", authScheme.wireValue)
       .put("capabilities", capsArray)
+      .put("supportedMethods", methodsArray)
       .put("customHeaders", headersJson)
       .put("maskedKeyHint", maskedKeyHint)
       .put("hasKey", hasKey)
@@ -241,6 +320,16 @@ data class AiModelConfig(
             }
           }
         }.ifEmpty { setOf(AiCapability.CHAT) }
+      val parsedMethods =
+        buildList {
+          val arr = obj.optJSONArray("supportedMethods")
+          if (arr != null) {
+            for (i in 0 until arr.length()) {
+              val method = if (arr.isNull(i)) "" else arr.optString(i).trim()
+              if (method.isNotEmpty()) add(method)
+            }
+          }
+        }
       val authScheme =
         AiAuthScheme.fromWire(obj.optString("authScheme"))
           ?: if (providerId.equals("ollama", ignoreCase = true)) AiAuthScheme.NONE
@@ -259,6 +348,7 @@ data class AiModelConfig(
         resolvedProtocol = protocol,
         authScheme = authScheme,
         capabilities = parsedCapabilities,
+        supportedMethods = parsedMethods,
         customHeaders = parsedHeaders,
         maskedKeyHint = obj.optString("maskedKeyHint").trim(),
         hasKey = hasKey,

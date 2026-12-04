@@ -137,6 +137,7 @@ object LwflowRoutes {
   const val AI_MEDIA_STUDIO = "ai_media_studio"
   const val AI_CHAT_HISTORY = "ai_chat_history"
   const val AI_WORKFLOW_HISTORY = "ai_workflow_history"
+  const val AI_WORKSPACE_HUB = "ai_workspace_hub"
 
   const val APPROVALS = "approvals"
   const val EXECUTIONS = "executions"
@@ -163,8 +164,8 @@ data class PrimaryTab(
   val unselectedIcon: ImageVector,
 )
 
-// Five main LWflow destinations in exact required order:
-// 1. Home, 2. Workflows, 3. AI, 4. App Integration, 5. Chrome
+// Six main LWflow destinations in exact required order:
+// 1. Home, 2. Workflows, 3. AI, 4. App Integration, 5. Chrome, 6. Terminal
 val primaryTabs =
   listOf(
     PrimaryTab(LwflowRoutes.HOME, "Home", "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
@@ -328,6 +329,7 @@ private fun LwflowMainShell(
   val approvalPolicy by viewModel.approvalPolicy.collectAsStateWithLifecycle()
   val pendingApprovals by viewModel.pendingApprovals.collectAsStateWithLifecycle()
   val aiModels by viewModel.aiModels.collectAsStateWithLifecycle()
+  val selectedMcpToolIds by viewModel.selectedMcpToolIds.collectAsStateWithLifecycle()
   val aiUsageStats by viewModel.aiUsageStats.collectAsStateWithLifecycle()
   val aiPreferences by viewModel.aiPreferences.collectAsStateWithLifecycle()
   val aiChatMessages by viewModel.aiChatMessages.collectAsStateWithLifecycle()
@@ -577,6 +579,15 @@ private fun LwflowMainShell(
                     onOpenWorkflowCreator = { navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true } },
                     onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
                     onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
+                    onOpenExecutionAssistant = { navController.navigate(LwflowRoutes.AI_EXECUTION_ASSISTANT) { launchSingleTop = true } },
+                    onOpenFieldAssistant = { navController.navigate(LwflowRoutes.AI_FIELD_ASSISTANT) { launchSingleTop = true } },
+                    onOpenUsageAnalytics = { navController.navigate(LwflowRoutes.AI_USAGE) { launchSingleTop = true } },
+                    onOpenAiPreferences = { navController.navigate(LwflowRoutes.AI_PREFERENCES) { launchSingleTop = true } },
+                    onOpenWorkspaceHub = { navController.navigate(LwflowRoutes.AI_WORKSPACE_HUB) { launchSingleTop = true } },
+                    isEnhancingPrompt = isEnhancingPrompt,
+                    enhancedPrompt = enhancedPrompt,
+                    onEnhancePrompt = viewModel::enhancePrompt,
+                    onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
                     models = aiModels,
                     onSelectModel = viewModel::selectAiModel,
                     onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
@@ -587,12 +598,33 @@ private fun LwflowMainShell(
                   )
                 }
 
+                composable(LwflowRoutes.AI_WORKSPACE_HUB) {
+                  AiWorkspaceHubScreen(
+                    dashboardState = dashboardState,
+                    aiModels = aiModels,
+                    aiPreferences = aiPreferences,
+                    aiUsageStats = aiUsageStats,
+                    onOpenWorkflowCreator = { navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true } },
+                    onOpenAiChat = { navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true } },
+                    onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
+                    onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
+                    onOpenExecutionAssistant = { navController.navigate(LwflowRoutes.AI_EXECUTION_ASSISTANT) { launchSingleTop = true } },
+                    onOpenFieldAssistant = { navController.navigate(LwflowRoutes.AI_FIELD_ASSISTANT) { launchSingleTop = true } },
+                    onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
+                    onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
+                    onOpenUsageAnalytics = { navController.navigate(LwflowRoutes.AI_USAGE) { launchSingleTop = true } },
+                    onOpenAiPreferences = { navController.navigate(LwflowRoutes.AI_PREFERENCES) { launchSingleTop = true } },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
                 composable(LwflowRoutes.INTEGRATIONS) {
                   IntegrationsHubScreen(
                     dashboardState = dashboardState,
                     isConnectingIntegration = isConnectingIntegration,
                     onConnectIntegration = viewModel::connectIntegration,
                     onDisconnectIntegration = viewModel::disconnectIntegration,
+                    onTestIntegrationConnection = viewModel::verifyIntegrationConnection,
                     onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
                     onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
                     onOpenAiAgents = { navigateTab(LwflowRoutes.AI_HUB) },
@@ -710,6 +742,15 @@ private fun LwflowMainShell(
                     onOpenWorkflowCreator = { navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true } },
                     onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
                     onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
+                    onOpenExecutionAssistant = { navController.navigate(LwflowRoutes.AI_EXECUTION_ASSISTANT) { launchSingleTop = true } },
+                    onOpenFieldAssistant = { navController.navigate(LwflowRoutes.AI_FIELD_ASSISTANT) { launchSingleTop = true } },
+                    onOpenUsageAnalytics = { navController.navigate(LwflowRoutes.AI_USAGE) { launchSingleTop = true } },
+                    onOpenAiPreferences = { navController.navigate(LwflowRoutes.AI_PREFERENCES) { launchSingleTop = true } },
+                    onOpenWorkspaceHub = { navController.navigate(LwflowRoutes.AI_WORKSPACE_HUB) { launchSingleTop = true } },
+                    isEnhancingPrompt = isEnhancingPrompt,
+                    enhancedPrompt = enhancedPrompt,
+                    onEnhancePrompt = viewModel::enhancePrompt,
+                    onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
                     models = aiModels,
                     onSelectModel = viewModel::selectAiModel,
                     onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
@@ -900,6 +941,8 @@ private fun LwflowMainShell(
                 }
 
                 composable(LwflowRoutes.WORKFLOW_EDITOR) {
+                  val mcpServersSnapshot =
+                    (dashboardState as? UiState.Success)?.data?.mcpServers.orEmpty()
                   WorkflowEditorScreen(
                     editorState = editorState,
                     onBack = { navController.popBackStack() },
@@ -946,6 +989,23 @@ private fun LwflowMainShell(
                       viewModel.editCurrentWorkflowWithAi(instruction = instruction, onDone = onDone)
                     },
                     aiModels = aiModels,
+                    mcpServers = mcpServersSnapshot,
+                    selectedMcpToolIds = selectedMcpToolIds,
+                    onSelectEdge = viewModel::selectEditorEdge,
+                    onAddTypedConnection = viewModel::addEditorTypedConnection,
+                    onUpdateConnection = viewModel::updateEditorConnection,
+                    onToggleConnectionEnabled = viewModel::toggleEditorConnectionEnabled,
+                    onReorderConnection = viewModel::reorderEditorConnection,
+                    onReconnectConnection = viewModel::reconnectEditorConnection,
+                    onCreateConnectedResourceNode = { consumerId, resType, cfg, role, mcpSrv ->
+                      viewModel.createConnectedResourceNode(
+                        consumerNodeId = consumerId,
+                        resourceNodeType = resType,
+                        aiModelConfig = cfg,
+                        role = role,
+                        mcpServer = mcpSrv,
+                      )
+                    },
                   )
                 }
 
@@ -1029,7 +1089,8 @@ private fun LwflowMainShell(
                     },
                     onRequestAiAssist = viewModel::requestTerminalAiAssist,
                     onOpenServerSettings = { navController.navigate(LwflowRoutes.WORKSPACE) { launchSingleTop = true } },
-                    onBack = { navController.popBackStack() },
+                    onBack = null,
+                    isPrimaryTab = true,
                   )
                 }
 

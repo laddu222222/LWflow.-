@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Loop
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SettingsEthernet
@@ -181,11 +182,12 @@ fun LwflowGlassCard(
       isDark -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
       else -> MaterialTheme.colorScheme.outlineVariant
     }
+  val cardShape = MaterialTheme.shapes.large
   if (onClick != null) {
     Card(
       onClick = onClick,
       modifier = modifier,
-      shape = RoundedCornerShape(20.dp),
+      shape = cardShape,
       colors = CardDefaults.cardColors(containerColor = containerColor),
       border = BorderStroke(1.dp, borderColor),
     ) {
@@ -194,7 +196,7 @@ fun LwflowGlassCard(
   } else {
     Card(
       modifier = modifier,
-      shape = RoundedCornerShape(20.dp),
+      shape = cardShape,
       colors = CardDefaults.cardColors(containerColor = containerColor),
       border = BorderStroke(1.dp, borderColor),
     ) {
@@ -221,11 +223,12 @@ fun PrimaryGradientButton(
         )
       )
     }
+  val buttonShape = MaterialTheme.shapes.medium
   Button(
     onClick = onClick,
     enabled = enabled,
     modifier = modifier.defaultMinSize(minHeight = 48.dp),
-    shape = RoundedCornerShape(16.dp),
+    shape = buttonShape,
     colors =
       ButtonDefaults.buttonColors(
         containerColor = Color.Transparent,
@@ -239,7 +242,7 @@ fun PrimaryGradientButton(
       modifier =
         Modifier.fillMaxWidth()
           .defaultMinSize(minHeight = 48.dp)
-          .background(gradient, RoundedCornerShape(16.dp))
+          .background(gradient, buttonShape)
           .padding(horizontal = 18.dp, vertical = 12.dp),
       contentAlignment = Alignment.Center,
     ) {
@@ -268,6 +271,8 @@ fun FloatingGlassBottomBar(
       Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.outlineVariant, MaterialTheme.colorScheme.outlineVariant))
     }
 
+  val barShape = MaterialTheme.shapes.extraLarge
+  val tabShape = MaterialTheme.shapes.large
   Box(
     modifier =
       modifier
@@ -283,8 +288,8 @@ fun FloatingGlassBottomBar(
     Surface(
       modifier =
         Modifier.fillMaxWidth()
-          .border(1.dp, barBorder, RoundedCornerShape(24.dp)),
-      shape = RoundedCornerShape(24.dp),
+          .border(1.dp, barBorder, barShape),
+      shape = barShape,
       color = barBg,
       tonalElevation = 8.dp,
       shadowElevation = 14.dp,
@@ -314,7 +319,7 @@ fun FloatingGlassBottomBar(
             modifier =
               Modifier.weight(1f)
                 .defaultMinSize(minHeight = 52.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(tabShape)
                 .background(activeBg)
                 .clickable(role = Role.Tab, onClick = { onSelectTab(tab.route) })
                 .testTag("nav_tab_${tab.route}"),
@@ -348,7 +353,7 @@ fun LoadingSkeletonCard(
     )
   Surface(
     modifier = modifier.fillMaxWidth().height(height),
-    shape = RoundedCornerShape(20.dp),
+    shape = MaterialTheme.shapes.large,
     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha),
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
   ) {}
@@ -455,7 +460,7 @@ fun StatusPill(
   Surface(
     modifier = modifier,
     color = bg,
-    shape = RoundedCornerShape(8.dp),
+    shape = MaterialTheme.shapes.small,
   ) {
     Text(
       text = label,
@@ -510,6 +515,7 @@ fun WorkflowNodeType.icon(): ImageVector =
     WorkflowNodeType.DATA_FILTER -> Icons.Default.FilterAlt
     WorkflowNodeType.DATA_TRANSFORM -> Icons.Default.Transform
     WorkflowNodeType.AI_MODEL, WorkflowNodeType.AI_AGENT -> Icons.Default.AutoAwesome
+    WorkflowNodeType.MEMORY -> Icons.Default.Memory
     WorkflowNodeType.MCP_TOOL -> Icons.Default.Hub
     WorkflowNodeType.CUSTOM_CODE -> Icons.Default.Code
     WorkflowNodeType.SUB_WORKFLOW -> Icons.Default.AccountTree
@@ -520,6 +526,7 @@ fun WorkflowNodeType.icon(): ImageVector =
 fun WorkflowNodeType.accentColor(): Color =
   when {
     isTrigger -> MaterialTheme.colorScheme.secondary
+    this == WorkflowNodeType.MEMORY -> Color(0xFF10B981)
     this == WorkflowNodeType.AI_MODEL || this == WorkflowNodeType.AI_AGENT || this == WorkflowNodeType.MCP_TOOL ->
       MaterialTheme.colorScheme.tertiary
     this == WorkflowNodeType.ERROR_HANDLER -> AmberWarning

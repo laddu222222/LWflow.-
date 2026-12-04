@@ -41,7 +41,18 @@ export class AiService {
     });
   }
 
-  private resolveProviderKey(workspaceId: string, pk: AiProviderKey): string | undefined {
+  private resolveProviderKey(
+    workspaceId: string,
+    pk: AiProviderKey,
+    credentialId?: string | null,
+  ): string | undefined {
+    if (credentialId) {
+      const explicitCred = this.store.credentials.get(credentialId);
+      if (explicitCred && explicitCred.workspaceId === workspaceId) {
+        const secrets = this.credentials.resolveSecretForWorker(workspaceId, explicitCred.id);
+        return secrets.apiKey || secrets.bearer;
+      }
+    }
     const wsCred = Array.from(this.store.credentials.values()).find(
       (c) => c.workspaceId === workspaceId && c.providerKey === pk,
     );
@@ -61,7 +72,19 @@ export class AiService {
     prompt: string;
     attachments?: AiAttachmentInput[];
     temperature?: number;
+    maxTokens?: number;
+    topP?: number;
+    topK?: number;
+    frequencyPenalty?: number;
+    presencePenalty?: number;
+    stopSequences?: string[];
+    seed?: number;
+    streaming?: boolean;
     jsonMode?: boolean;
+    baseUrl?: string;
+    credentialId?: string | null;
+    timeoutMs?: number;
+    providerOptions?: Record<string, unknown>;
     fallbackProviderKey?: AiProviderKey;
   }) {
     const startedAt = Date.now();
@@ -73,8 +96,19 @@ export class AiService {
         prompt: input.prompt,
         attachments: input.attachments,
         temperature: input.temperature,
+        maxTokens: input.maxTokens,
+        topP: input.topP,
+        topK: input.topK,
+        frequencyPenalty: input.frequencyPenalty,
+        presencePenalty: input.presencePenalty,
+        stopSequences: input.stopSequences,
+        seed: input.seed,
+        streaming: input.streaming,
         jsonMode: input.jsonMode,
-        apiKey: this.resolveProviderKey(input.workspaceId, input.providerKey),
+        baseUrl: input.baseUrl,
+        timeoutMs: input.timeoutMs,
+        providerOptions: input.providerOptions,
+        apiKey: this.resolveProviderKey(input.workspaceId, input.providerKey, input.credentialId),
       });
       this.recordAiUsage(input.workspaceId, input.feature, res.providerKey, res.modelKey, 'succeeded', res.promptTokens, res.completionTokens, res.estimatedCostUsd, Date.now() - startedAt);
       return res;
@@ -88,6 +122,14 @@ export class AiService {
           prompt: input.prompt,
           attachments: input.attachments,
           temperature: input.temperature,
+          maxTokens: input.maxTokens,
+          topP: input.topP,
+          topK: input.topK,
+          frequencyPenalty: input.frequencyPenalty,
+          presencePenalty: input.presencePenalty,
+          stopSequences: input.stopSequences,
+          seed: input.seed,
+          streaming: input.streaming,
           jsonMode: input.jsonMode,
           apiKey: this.resolveProviderKey(input.workspaceId, input.fallbackProviderKey),
         });

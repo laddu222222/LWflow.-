@@ -1,6 +1,9 @@
 import { Injectable, Inject, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { defaultNodeRegistry } from '@lwflow/node-sdk';
 import {
+  migrateLegacyWorkflowGraph,
+  normalizeConnection,
+  stripSecretsFromWorkflowGraph,
   validateWorkflowGraph,
   type GraphConnection,
   type GraphNode,
@@ -176,15 +179,24 @@ export class WorkflowsService {
     const wfId = createId('wf');
     const verId = createId('wfv');
     const now = new Date();
+    const migrated = migrateLegacyWorkflowGraph({
+      workflowId: wfId,
+      nodes: input.nodes,
+      connections: input.connections,
+    });
+    const sanitized = stripSecretsFromWorkflowGraph({
+      nodes: migrated.nodes,
+      connections: migrated.connections.map((c, idx) => normalizeConnection(c, wfId, idx)),
+    });
 
     const version: WorkflowVersionEntity = {
       id: verId,
       workflowId: wfId,
       versionNumber: 1,
       changelog: 'Initial version',
-      nodes: input.nodes,
-      connections: input.connections,
-      checksum: sha256Hex({ nodes: input.nodes, connections: input.connections }),
+      nodes: sanitized.nodes,
+      connections: sanitized.connections,
+      checksum: sha256Hex({ nodes: sanitized.nodes, connections: sanitized.connections }),
       isPublished: input.status === 'active',
       createdById: input.actorUserId,
       createdAt: now,
@@ -226,7 +238,7 @@ export class WorkflowsService {
       action: 'workflow.created',
       resourceType: 'workflow',
       resourceId: wfId,
-      metadata: { name: wf.name },
+      metadata: { name: wf.name, connectionCount: version.connections.length },
     });
 
     return this.hydrateWorkflow(wf);
@@ -254,8 +266,17 @@ export class WorkflowsService {
     }
 
     const activeVer = wf.activeVersionId ? this.store.workflowVersions.get(wf.activeVersionId) : undefined;
-    const nextNodes = patch.nodes ?? activeVer?.nodes ?? [];
-    const nextConnections = patch.connections ?? activeVer?.connections ?? [];
+    const rawNodes = patch.nodes ?? activeVer?.nodes ?? [];
+    const rawConnections = patch.connections ?? activeVer?.connections ?? [];
+    const sanitized = stripSecretsFromWorkflowGraph(
+      migrateLegacyWorkflowGraph({
+        workflowId: wf.id,
+        nodes: rawNodes,
+        connections: rawConnections.map((c, idx) => normalizeConnection(c, wf.id, idx)),
+      }),
+    );
+    const nextNodes = sanitized.nodes;
+    const nextConnections = sanitized.connections;
 
     if (patch.name !== undefined) wf.name = patch.name.trim();
     if (patch.description !== undefined) wf.description = patch.description.trim();

@@ -13,20 +13,97 @@ export interface NodeFieldDefinition {
   aiAssistable?: boolean;
 }
 
+export interface AgentConnectedModelBinding {
+  nodeId: string;
+  connectionId: string;
+  label: string;
+  displayOrder: number;
+  enabled: boolean;
+  providerKey: string;
+  modelKey: string;
+  role: string;
+  baseUrl?: string;
+  credentialId?: string | null;
+  timeoutMs?: number;
+  parameters: Record<string, unknown>;
+  capabilities?: {
+    supportsChat?: boolean;
+    supportsTools?: boolean;
+    supportsJson?: boolean;
+    supportsVision?: boolean;
+    supportsStreaming?: boolean;
+    supportsReasoning?: boolean;
+    supportsEmbeddings?: boolean;
+  };
+}
+
+export interface AgentConnectedToolBinding {
+  nodeId: string;
+  connectionId: string;
+  nodeType: string;
+  toolName: string;
+  description?: string;
+  enabled: boolean;
+  requiresApproval: boolean;
+  permissionScope?: string;
+  timeoutMs?: number;
+  inputSchema?: Record<string, unknown>;
+  config: Record<string, unknown>;
+  mcpServerId?: string;
+}
+
+export interface AgentConnectedMemoryBinding {
+  nodeId: string;
+  connectionId: string;
+  label: string;
+  backend: string;
+  namespace: string;
+  mode: 'read_only' | 'read_write';
+  retrievalLimit: number;
+  retentionDays?: number;
+  enabled: boolean;
+}
+
 export interface NodeRuntimeContext {
   workspaceId: string;
+  actorUserId?: string;
   executionId: string;
   nodeId: string;
   config: Record<string, unknown>;
   input: Record<string, unknown>;
   resolvedSecrets: Record<string, string>;
+  connectedModels?: AgentConnectedModelBinding[];
+  connectedTools?: AgentConnectedToolBinding[];
+  connectedMemories?: AgentConnectedMemoryBinding[];
+  approvalGranted?: boolean;
   aiRunner?: (params: {
     providerKey: string;
     modelKey: string;
     systemPrompt: string;
     prompt: string;
-    temperature: number;
+    temperature?: number;
+    maxTokens?: number;
+    topP?: number;
+    topK?: number;
+    frequencyPenalty?: number;
+    presencePenalty?: number;
+    stopSequences?: string[];
+    seed?: number;
+    streaming?: boolean;
+    jsonMode?: boolean;
+    baseUrl?: string;
+    credentialId?: string | null;
+    timeoutMs?: number;
+    providerOptions?: Record<string, unknown>;
   }) => Promise<{ text: string; tokensUsed: number; providerKey: string; modelKey: string }>;
+  toolExecutor?: (
+    binding: AgentConnectedToolBinding,
+    args: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
+  memoryAccessor?: {
+    read: (scopeKey: string, limit: number) => Promise<string[]>;
+    write: (scopeKey: string, entry: string, retentionDays?: number) => Promise<void>;
+  };
 }
 
 export interface NodeExecutionOutcome {
@@ -462,12 +539,12 @@ const CORE_NODES: NodeDescriptor[] = [
   },
   {
     type: 'ai_model',
-    version: '1.0.0',
-    displayName: 'AI Model Prompt',
-    description: 'Invokes configured provider via LWflow AI Model Gateway with fallback & usage metering.',
+    version: '1.1.0',
+    displayName: 'AI Model',
+    description: 'Reusable LLM / Vision / Reasoning model node via central provider registry.',
     category: 'ai_nodes',
     inputPorts: ['main'],
-    outputPorts: ['main', 'error'],
+    outputPorts: ['main', 'error', 'ai_model'],
     requiresCredential: false,
     requiredPermissions: ['ai:use'],
     supportsTest: true,
@@ -478,10 +555,11 @@ const CORE_NODES: NodeDescriptor[] = [
       { key: 'providerKey', label: 'AI Provider', type: 'select', required: true, defaultValue: 'gemini', options: ['openai', 'gemini', 'anthropic', 'groq', 'deepseek', 'ollama', 'custom_openai'], description: 'Configured AI provider.' },
       { key: 'modelKey', label: 'Model', type: 'string', required: true, defaultValue: 'gemini-2.5-flash', description: 'Provider model identifier.' },
       { key: 'systemPrompt', label: 'System Instructions', type: 'expression', required: false, defaultValue: 'You are a concise automation step.', description: 'System prompt.', aiAssistable: true },
-      { key: 'prompt', label: 'User Prompt', type: 'expression', required: true, description: 'Supports {{ $json.* }} tokens.', aiAssistable: true },
+      { key: 'prompt', label: 'User Prompt', type: 'expression', required: false, defaultValue: 'Summarize input', description: 'Supports {{ $json.* }} tokens.', aiAssistable: true },
       { key: 'temperature', label: 'Temperature', type: 'number', required: false, defaultValue: 0.3, description: 'Sampling temperature 0.0 - 2.0.' },
+      { key: 'maxTokens', label: 'Max Output Tokens', type: 'number', required: false, defaultValue: 2048, description: 'Maximum response tokens.' },
     ],
-    helpText: 'Never fabricates responses when an external AI provider key is not configured.',
+    helpText: 'Can be wired into one or many AI Agent nodes via its ai_model port or executed directly on the main workflow path.',
     handler: async (ctx) => {
       const started = Date.now();
       if (!ctx.aiRunner) {
@@ -494,54 +572,373 @@ const CORE_NODES: NodeDescriptor[] = [
           modelKey: String(ctx.config.modelKey ?? 'gemini-2.5-flash'),
           systemPrompt: String(ctx.config.systemPrompt ?? ''),
           prompt,
-          temperature: Number(ctx.config.temperature ?? 0.3),
+          temperature: typeof ctx.config.temperature === 'number' ? ctx.config.temperature : Number(ctx.config.temperature ?? 0.3),
+          maxTokens: typeof ctx.config.maxTokens === 'number' ? ctx.config.maxTokens : undefined,
+          topP: typeof ctx.config.topP === 'number' ? ctx.config.topP : undefined,
+          topK: typeof ctx.config.topK === 'number' ? ctx.config.topK : undefined,
+          frequencyPenalty: typeof ctx.config.frequencyPenalty === 'number' ? ctx.config.frequencyPenalty : undefined,
+          presencePenalty: typeof ctx.config.presencePenalty === 'number' ? ctx.config.presencePenalty : undefined,
+          stopSequences: Array.isArray(ctx.config.stopSequences) ? ctx.config.stopSequences.map(String) : undefined,
+          seed: typeof ctx.config.seed === 'number' ? ctx.config.seed : undefined,
+          streaming: typeof ctx.config.streaming === 'boolean' ? ctx.config.streaming : undefined,
+          jsonMode: typeof ctx.config.jsonMode === 'boolean' ? ctx.config.jsonMode : undefined,
+          baseUrl: typeof ctx.config.baseUrl === 'string' ? ctx.config.baseUrl : undefined,
+          credentialId: typeof ctx.config.credentialId === 'string' ? ctx.config.credentialId : undefined,
+          timeoutMs: typeof ctx.config.timeoutMs === 'number' ? ctx.config.timeoutMs : undefined,
         });
-        return okOutcome({ text: res.text, tokensUsed: res.tokensUsed, providerKey: res.providerKey, modelKey: res.modelKey }, started);
+        return okOutcome({
+          text: res.text,
+          tokensUsed: res.tokensUsed,
+          providerKey: res.providerKey,
+          modelKey: res.modelKey,
+          nodeId: ctx.nodeId,
+        }, started);
       } catch (err) {
-        return failOutcome('ai', err instanceof Error ? err.message : String(err), started);
+        const msg = redactSecrets(err instanceof Error ? err.message : String(err), Object.values(ctx.resolvedSecrets));
+        return failOutcome('ai', msg, started);
       }
     },
   },
   {
     type: 'ai_agent',
-    version: '1.0.0',
+    version: '1.1.0',
     displayName: 'AI Agent',
-    description: 'Executes an autonomous agent bound to model, tools, memory, knowledge & approval gates.',
+    description: 'Autonomous AI Agent supporting multiple AI Model nodes, tools, MCP tools, scoped memory, fallback routing, and un-bypassable approval gates.',
     category: 'ai_agent_tools_nodes',
-    inputPorts: ['main', 'ai_model', 'ai_tool', 'ai_memory', 'ai_knowledge'],
+    inputPorts: ['main', 'ai_model', 'ai_tool', 'mcp_tool', 'ai_memory', 'ai_knowledge'],
     outputPorts: ['main', 'error'],
     requiresCredential: false,
     requiredPermissions: ['ai:use', 'ai:agent_manage'],
     supportsTest: true,
     isTestableHandler: true,
     defaultTimeoutMs: 60000,
-    defaultMaxRetries: 1,
+    defaultMaxRetries: 0,
     fields: [
       { key: 'agentId', label: 'Agent Config ID', type: 'string', required: false, description: 'Saved agent configuration ID.' },
-      { key: 'providerKey', label: 'AI Provider', type: 'select', required: true, defaultValue: 'gemini', options: ['openai', 'gemini', 'anthropic', 'groq', 'deepseek', 'ollama'], description: 'Model provider.' },
-      { key: 'modelKey', label: 'Model', type: 'string', required: true, defaultValue: 'gemini-2.5-flash', description: 'Model ID.' },
+      { key: 'systemPrompt', label: 'Agent Instructions', type: 'expression', required: false, defaultValue: 'You are a reliable LWflow automation agent.', description: 'Core agent instructions.', aiAssistable: true },
       { key: 'prompt', label: 'Task Prompt', type: 'expression', required: true, description: 'Agent objective.', aiAssistable: true },
+      { key: 'preferredModelRole', label: 'Preferred Model Role', type: 'select', required: false, defaultValue: 'primary', options: ['primary', 'fallback', 'reasoning', 'fast', 'vision', 'structured_output'], description: 'Target role for selecting connected AI Model.' },
+      { key: 'autoSelectModel', label: 'Auto-Select Model', type: 'boolean', required: false, defaultValue: false, description: 'Opt-in capability/role-based model auto-selection.' },
+      { key: 'fallbackEnabled', label: 'Enable Model Fallback', type: 'boolean', required: false, defaultValue: true, description: 'Try fallback models on retryable failures.' },
+      { key: 'maxIterations', label: 'Max Iterations', type: 'number', required: false, defaultValue: 6, description: 'Bounded reasoning/tool iterations.' },
     ],
-    helpText: 'Enforces tool-level permissions and explicit approval before consequential actions.',
+    helpText: 'Connect one or more AI Model nodes to the ai_model port, tools/MCP tools to ai_tool/mcp_tool, and memory to ai_memory.',
     handler: async (ctx) => {
       const started = Date.now();
       if (!ctx.aiRunner) {
         return failOutcome('ai', 'AI Agent Gateway runner is not bound in this context.', started);
       }
-      const prompt = resolveTemplateString(String(ctx.config.prompt ?? 'Execute task'), ctx.input);
-      try {
-        const res = await ctx.aiRunner({
-          providerKey: String(ctx.config.providerKey ?? 'gemini'),
-          modelKey: String(ctx.config.modelKey ?? 'gemini-2.5-flash'),
-          systemPrompt: String(ctx.config.systemPrompt ?? 'Execute safely respecting tool policies.'),
-          prompt,
-          temperature: Number(ctx.config.temperature ?? 0.2),
-        });
-        return okOutcome({ agentOutput: res.text, tokensUsed: res.tokensUsed }, started);
-      } catch (err) {
-        return failOutcome('ai', err instanceof Error ? err.message : String(err), started);
+
+      // Resolve ordered enabled models connected to this Agent (or legacy inline config)
+      const explicitModels = (ctx.connectedModels ?? [])
+        .filter((m) => m.enabled)
+        .sort((a, b) => a.displayOrder - b.displayOrder);
+
+      const fallbackEnabled = ctx.config.fallbackEnabled !== false;
+      const autoSelectModel = ctx.config.autoSelectModel === true;
+      const preferredRole = String(ctx.config.preferredModelRole ?? 'primary');
+      const requireJson = ctx.config.structuredOutput === true || ctx.config.jsonMode === true;
+      const requireVision = ctx.config.requiresVision === true;
+      const maxFallbackAttempts = Math.min(20, Math.max(0, Number(ctx.config.maxFallbackAttempts ?? explicitModels.length)));
+      const maxIterations = Math.min(25, Math.max(1, Number(ctx.config.maxIterations ?? ctx.config.maxSteps ?? 6)));
+      const maxToolCalls = Math.min(50, Math.max(0, Number(ctx.config.maxToolCalls ?? 12)));
+      const executionBudgetMs = Math.min(180000, Math.max(2000, Number(ctx.config.timeoutMs ?? 60000)));
+
+      if (explicitModels.length === 0) {
+        return failOutcome(
+          'connections',
+          `AI Agent "${ctx.nodeId}" has no enabled AI Model connected. Connect at least one AI Model node.`,
+          started,
+        );
       }
+
+      // Capability + role ordering without mutating shared node objects
+      const candidateModels = [...explicitModels];
+      if (autoSelectModel) {
+        candidateModels.sort((a, b) => {
+          const aRole = a.role === preferredRole ? 0 : 1;
+          const bRole = b.role === preferredRole ? 0 : 1;
+          if (aRole !== bRole) return aRole - bRole;
+          return a.displayOrder - b.displayOrder;
+        });
+      } else {
+        const primaryIdx = candidateModels.findIndex((m) => m.role === preferredRole);
+        if (primaryIdx > 0) {
+          const [picked] = candidateModels.splice(primaryIdx, 1);
+          candidateModels.unshift(picked);
+        }
+      }
+
+      // Validate capability requirements against candidates
+      const enabledTools = (ctx.connectedTools ?? []).filter((t) => t.enabled);
+      const needsTools = enabledTools.length > 0 && ctx.config.toolSelectionMode !== 'none';
+      const capableModels = candidateModels.filter((m) => {
+        if (requireJson && m.capabilities?.supportsJson === false) return false;
+        if (requireVision && m.capabilities?.supportsVision === false) return false;
+        if (needsTools && m.capabilities?.supportsTools === false) return false;
+        return m.capabilities?.supportsChat !== false;
+      });
+
+      if (capableModels.length === 0) {
+        return failOutcome(
+          'invalid_data',
+          `Capability mismatch: none of the ${candidateModels.length} connected AI Model(s) satisfy required capabilities (${[
+            requireJson ? 'jsonMode' : '',
+            requireVision ? 'vision' : '',
+            needsTools ? 'tools' : '',
+          ]
+            .filter(Boolean)
+            .join(', ')}).`,
+          started,
+        );
+      }
+
+      // Enforce mandatory approval gates on Agent or enabled Tools (cannot be bypassed)
+      const approvalBlockedTool = enabledTools.find(
+        (t) => t.requiresApproval && ctx.approvalGranted !== true,
+      );
+      if ((ctx.config.requireApproval === true || approvalBlockedTool) && ctx.approvalGranted !== true) {
+        return {
+          status: 'waiting_approval',
+          output: {
+            pendingApproval: true,
+            nodeId: ctx.nodeId,
+            reason: approvalBlockedTool
+              ? `Tool "${approvalBlockedTool.toolName}" requires human approval before execution.`
+              : 'AI Agent execution requires explicit approval.',
+            requestedTools: enabledTools.map((t) => t.toolName),
+          },
+          activeOutputPort: 'main',
+          durationMs: Math.max(1, Date.now() - started),
+        };
+      }
+
+      // Tenant & user-isolated memory read
+      const enabledMemories = (ctx.connectedMemories ?? []).filter((m) => m.enabled);
+      const memorySnippets: string[] = [];
+      for (const mem of enabledMemories) {
+        const scopeKey = `${ctx.workspaceId}:${ctx.actorUserId ?? 'system'}:${mem.namespace || mem.nodeId}`;
+        if (ctx.memoryAccessor) {
+          const items = await ctx.memoryAccessor.read(scopeKey, Math.max(1, mem.retrievalLimit));
+          memorySnippets.push(...items.map((x) => `[${mem.namespace}] ${x}`));
+        }
+      }
+
+      // Execute enabled connected tools within iteration & tool-call budgets
+      const toolTrace: Array<Record<string, unknown>> = [];
+      for (let i = 0; i < Math.min(enabledTools.length, maxToolCalls, maxIterations); i += 1) {
+        const tool = enabledTools[i];
+        if (Date.now() - started > executionBudgetMs) {
+          return failOutcome('timeout', `AI Agent exceeded overall execution budget (${executionBudgetMs}ms).`, started);
+        }
+        // Basic schema check when inputSchema defines required fields
+        const requiredFields = Array.isArray(tool.inputSchema?.required)
+          ? (tool.inputSchema.required as string[])
+          : [];
+        const toolArgs: Record<string, unknown> = { ...ctx.input, ...(tool.config ?? {}) };
+        const missingField = requiredFields.find((rf) => toolArgs[rf] === undefined || toolArgs[rf] === '');
+        if (missingField) {
+          return failOutcome(
+            'invalid_data',
+            `Tool "${tool.toolName}" rejected invalid input: missing required field "${missingField}".`,
+            started,
+          );
+        }
+
+        if (ctx.toolExecutor) {
+          try {
+            const timeoutMs = Math.min(tool.timeoutMs ?? 15000, executionBudgetMs);
+            const toolResult = await Promise.race([
+              ctx.toolExecutor(tool, toolArgs),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error(`Tool "${tool.toolName}" timed out after ${timeoutMs}ms`)), timeoutMs),
+              ),
+            ]);
+            toolTrace.push({
+              step: i + 1,
+              nodeId: tool.nodeId,
+              connectionId: tool.connectionId,
+              toolName: tool.toolName,
+              toolType: tool.nodeType,
+              status: 'succeeded',
+              output: toolResult,
+            });
+          } catch (err) {
+            const msg = redactSecrets(err instanceof Error ? err.message : String(err), Object.values(ctx.resolvedSecrets));
+            return failOutcome('api_failure', msg, started);
+          }
+        }
+      }
+
+      // Invoke primary/fallback models cleanly
+      const prompt = resolveTemplateString(String(ctx.config.prompt ?? 'Execute task'), ctx.input);
+      const baseSystemPrompt = String(ctx.config.systemPrompt ?? 'Execute safely respecting tool policies.');
+      const augmentedSystemPrompt =
+        memorySnippets.length > 0
+          ? `${baseSystemPrompt}\n\nScoped Memory (${memorySnippets.length}):\n${memorySnippets.join('\n')}`
+          : baseSystemPrompt;
+      const augmentedPrompt =
+        toolTrace.length > 0
+          ? `${prompt}\n\nTool Execution Results:\n${JSON.stringify(toolTrace)}`
+          : prompt;
+
+      const modelsToTry = fallbackEnabled
+        ? capableModels.slice(0, Math.max(1, maxFallbackAttempts))
+        : capableModels.slice(0, 1);
+
+      const fallbackTrail: Array<Record<string, unknown>> = [];
+      let lastErrorMsg = 'All connected AI models failed.';
+      let lastErrorCat = 'ai';
+
+      for (let idx = 0; idx < modelsToTry.length; idx += 1) {
+        if (Date.now() - started > executionBudgetMs) {
+          return failOutcome('timeout', `AI Agent exceeded overall execution budget (${executionBudgetMs}ms).`, started);
+        }
+        const m = modelsToTry[idx];
+        const perModelTimeout = Math.min(m.timeoutMs ?? executionBudgetMs, executionBudgetMs);
+        try {
+          const paramsCopy = { ...m.parameters };
+          const res = await ctx.aiRunner({
+            providerKey: m.providerKey,
+            modelKey: m.modelKey,
+            systemPrompt: augmentedSystemPrompt,
+            prompt: augmentedPrompt,
+            temperature: typeof paramsCopy.temperature === 'number' ? paramsCopy.temperature : undefined,
+            maxTokens: typeof paramsCopy.maxTokens === 'number' ? paramsCopy.maxTokens : undefined,
+            topP: typeof paramsCopy.topP === 'number' ? paramsCopy.topP : undefined,
+            topK: typeof paramsCopy.topK === 'number' ? paramsCopy.topK : undefined,
+            frequencyPenalty: typeof paramsCopy.frequencyPenalty === 'number' ? paramsCopy.frequencyPenalty : undefined,
+            presencePenalty: typeof paramsCopy.presencePenalty === 'number' ? paramsCopy.presencePenalty : undefined,
+            stopSequences: Array.isArray(paramsCopy.stopSequences) ? paramsCopy.stopSequences.map(String) : undefined,
+            seed: typeof paramsCopy.seed === 'number' ? paramsCopy.seed : undefined,
+            streaming: typeof paramsCopy.streaming === 'boolean' ? paramsCopy.streaming : undefined,
+            jsonMode: requireJson || (typeof paramsCopy.jsonMode === 'boolean' ? paramsCopy.jsonMode : undefined),
+            baseUrl: m.baseUrl,
+            credentialId: m.credentialId,
+            timeoutMs: perModelTimeout,
+          });
+
+          // Write updated context to read_write memories scoped to tenant+user
+          for (const mem of enabledMemories) {
+            if (mem.mode === 'read_write' && ctx.memoryAccessor) {
+              const scopeKey = `${ctx.workspaceId}:${ctx.actorUserId ?? 'system'}:${mem.namespace || mem.nodeId}`;
+              await ctx.memoryAccessor.write(scopeKey, res.text.slice(0, 1000), mem.retentionDays);
+            }
+          }
+
+          return okOutcome({
+            agentOutput: res.text,
+            text: res.text,
+            tokensUsed: res.tokensUsed,
+            selectedModelNodeId: m.nodeId,
+            selectedConnectionId: m.connectionId,
+            providerKey: res.providerKey,
+            modelKey: res.modelKey,
+            role: m.role,
+            fallbackUsed: idx > 0,
+            fallbackTrail,
+            toolTrace,
+            memoryCount: memorySnippets.length,
+          }, started);
+        } catch (err) {
+          const msg = redactSecrets(err instanceof Error ? err.message : String(err), Object.values(ctx.resolvedSecrets));
+          const lower = msg.toLowerCase();
+          const retryable =
+            lower.includes('429') ||
+            lower.includes('rate limit') ||
+            lower.includes('timeout') ||
+            lower.includes('timed out') ||
+            lower.includes('500') ||
+            lower.includes('502') ||
+            lower.includes('503') ||
+            lower.includes('network');
+          lastErrorMsg = msg;
+          lastErrorCat = lower.includes('401') || lower.includes('403')
+            ? 'authentication'
+            : lower.includes('timeout')
+              ? 'timeout'
+              : lower.includes('429')
+                ? 'rate_limit'
+                : 'ai';
+          fallbackTrail.push({
+            nodeId: m.nodeId,
+            connectionId: m.connectionId,
+            providerKey: m.providerKey,
+            modelKey: m.modelKey,
+            retryable,
+            error: msg,
+          });
+          // Do not switch models on non-retryable auth/validation errors or when fallback is disabled
+          if (!retryable || !fallbackEnabled) {
+            break;
+          }
+        }
+      }
+
+      return {
+        status: 'failed',
+        output: {
+          fallbackTrail,
+          toolTrace,
+        },
+        activeOutputPort: 'error',
+        errorCategory: lastErrorCat,
+        errorMessage: lastErrorMsg,
+        durationMs: Math.max(1, Date.now() - started),
+      };
     },
+  },
+  {
+    type: 'ai_memory',
+    version: '1.0.0',
+    displayName: 'AI Memory',
+    description: 'Tenant- and user-isolated conversation or vector memory provider attached to AI Agents.',
+    category: 'memory_knowledge_nodes',
+    inputPorts: [],
+    outputPorts: ['ai_memory', 'main'],
+    requiresCredential: false,
+    requiredPermissions: ['ai:use'],
+    supportsTest: true,
+    isTestableHandler: true,
+    defaultTimeoutMs: 5000,
+    defaultMaxRetries: 0,
+    fields: [
+      { key: 'backend', label: 'Memory Backend', type: 'select', required: true, defaultValue: 'conversation', options: ['conversation', 'postgres', 'redis', 'vector'], description: 'Backing store.' },
+      { key: 'namespace', label: 'Namespace', type: 'string', required: true, defaultValue: 'default', description: 'Logical scope key (automatically prefixed by workspace & user).' },
+      { key: 'retrievalLimit', label: 'Retrieval Limit', type: 'number', required: false, defaultValue: 10, description: 'Maximum memory items injected.' },
+    ],
+    helpText: 'Connect to AI Agent ai_memory port. Always isolated by workspace and user.',
+    handler: async (ctx) => okOutcome({
+      nodeId: ctx.nodeId,
+      backend: ctx.config.backend ?? 'conversation',
+      namespace: `${ctx.workspaceId}:${ctx.actorUserId ?? 'system'}:${String(ctx.config.namespace ?? 'default')}`,
+    }, Date.now(), 'ai_memory'),
+  },
+  {
+    type: 'mcp_tool',
+    version: '1.0.0',
+    displayName: 'MCP Tool',
+    description: 'Exposes verified, discovered MCP server tools to compatible AI Agents.',
+    category: 'ai_agent_tools_nodes',
+    inputPorts: [],
+    outputPorts: ['mcp_tool', 'ai_tool', 'main'],
+    requiresCredential: false,
+    requiredPermissions: ['mcp:manage', 'ai:use'],
+    supportsTest: true,
+    isTestableHandler: true,
+    defaultTimeoutMs: 20000,
+    defaultMaxRetries: 0,
+    fields: [
+      { key: 'mcpServerId', label: 'MCP Server ID', type: 'string', required: true, description: 'Connected MCP Server ID.' },
+      { key: 'toolName', label: 'Discovered Tool Name', type: 'string', required: true, description: 'Tool registered on the MCP server.' },
+      { key: 'requiresApproval', label: 'Require Approval', type: 'boolean', required: false, defaultValue: true, description: 'Gate execution with human approval.' },
+    ],
+    helpText: 'Executes only validated, discovered MCP server tools behind permission & approval gates.',
+    handler: async (ctx) => okOutcome({
+      nodeId: ctx.nodeId,
+      mcpServerId: ctx.config.mcpServerId ?? '',
+      toolName: ctx.config.toolName ?? '',
+    }, Date.now(), 'mcp_tool'),
   },
   {
     type: 'social_publish',

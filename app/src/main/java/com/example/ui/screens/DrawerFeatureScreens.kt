@@ -547,6 +547,7 @@ fun ThemeStudioScreen(
   BackHandler(onBack = onBack)
   var searchQuery by remember { mutableStateOf("") }
   var selectedCategory by remember { mutableStateOf("All") }
+  var previewFeedback by remember(selectedPresetId, fontChoice, cornerRadiusDp, themePreference) { mutableStateOf<String?>(null) }
 
   val categories =
     remember {
@@ -612,8 +613,33 @@ fun ThemeStudioScreen(
                 style = MaterialTheme.typography.bodySmall,
               )
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {}) { Text("Primary Action") }
-                OutlinedButton(onClick = {}) { Text("Secondary") }
+                Button(
+                  onClick = {
+                    val activePresetName = LwflowThemeCatalog.findById(selectedPresetId).name
+                    previewFeedback = "Primary token active • $activePresetName (${cornerRadiusDp}dp, ${fontChoice.label})"
+                  },
+                  modifier = Modifier.testTag("theme_preview_primary_button"),
+                ) { Text("Primary Action") }
+                OutlinedButton(
+                  onClick = {
+                    val nextPref =
+                      when (themePreference) {
+                        ThemePreference.DARK -> ThemePreference.LIGHT
+                        ThemePreference.LIGHT -> ThemePreference.SYSTEM
+                        ThemePreference.SYSTEM -> ThemePreference.DARK
+                      }
+                    onSetThemePreference(nextPref)
+                  },
+                  modifier = Modifier.testTag("theme_preview_secondary_button"),
+                ) { Text("Cycle Mode (${themePreference.name.lowercase().replaceFirstChar { it.uppercase() }})") }
+              }
+              previewFeedback?.let { feedback ->
+                Text(
+                  text = feedback,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.testTag("theme_preview_feedback"),
+                )
               }
             }
           }

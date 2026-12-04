@@ -105,6 +105,8 @@ internal class SpecializedProviderAdapter(
     temperature: Float,
     maxTokens: Int,
     expectJson: Boolean,
+    responseJsonSchema: org.json.JSONObject?,
+    options: AiGenerationOptions,
   ): Result<AiGenerationResponse> {
     val userPrompt = messages.lastOrNull { it.isUser }?.text.orEmpty().trim()
     val startedAt = System.currentTimeMillis()

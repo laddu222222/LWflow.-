@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -14,10 +15,16 @@ import com.example.domain.model.WorkflowExecution
 import com.example.ui.LwflowRoutes
 import com.example.ui.components.FloatingGlassBottomBar
 import com.example.ui.primaryTabs
+import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LWflowTheme
+import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.TimesNewRomanFontFamily
+import com.example.ui.theme.buildLwflowShapes
 import com.example.ui.theme.buildLwflowTypography
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -40,25 +47,37 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `global typography applies Times New Roman across all Material 3 styles`() {
+  fun `global typography applies distinct FontFamily per AppFontChoice`() {
+    val expected =
+      mapOf(
+        AppFontChoice.TIMES_NEW_ROMAN to TimesNewRomanFontFamily,
+        AppFontChoice.INTER to InterFontFamily,
+        AppFontChoice.PLUS_JAKARTA_SANS to PlusJakartaSansFontFamily,
+        AppFontChoice.SPACE_GROTESK to SpaceGroteskFontFamily,
+        AppFontChoice.JETBRAINS_MONO to JetBrainsMonoFontFamily,
+        AppFontChoice.SYSTEM_DEFAULT to FontFamily.SansSerif,
+      )
+    assertEquals(AppFontChoice.entries.size, expected.values.toSet().size)
     AppFontChoice.entries.forEach { choice ->
+      val expectedFamily = expected.getValue(choice)
       val typography = buildLwflowTypography(choice)
-      assertEquals(TimesNewRomanFontFamily, typography.displayLarge.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.displayMedium.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.displaySmall.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.headlineLarge.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.headlineMedium.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.headlineSmall.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.titleLarge.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.titleMedium.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.titleSmall.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.bodyLarge.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.bodyMedium.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.bodySmall.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.labelLarge.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.labelMedium.fontFamily)
-      assertEquals(TimesNewRomanFontFamily, typography.labelSmall.fontFamily)
+      assertEquals(expectedFamily, typography.displayLarge.fontFamily)
+      assertEquals(expectedFamily, typography.displayMedium.fontFamily)
+      assertEquals(expectedFamily, typography.displaySmall.fontFamily)
+      assertEquals(expectedFamily, typography.headlineLarge.fontFamily)
+      assertEquals(expectedFamily, typography.headlineMedium.fontFamily)
+      assertEquals(expectedFamily, typography.headlineSmall.fontFamily)
+      assertEquals(expectedFamily, typography.titleLarge.fontFamily)
+      assertEquals(expectedFamily, typography.titleMedium.fontFamily)
+      assertEquals(expectedFamily, typography.titleSmall.fontFamily)
+      assertEquals(expectedFamily, typography.bodyLarge.fontFamily)
+      assertEquals(expectedFamily, typography.bodyMedium.fontFamily)
+      assertEquals(expectedFamily, typography.bodySmall.fontFamily)
+      assertEquals(expectedFamily, typography.labelLarge.fontFamily)
+      assertEquals(expectedFamily, typography.labelMedium.fontFamily)
+      assertEquals(expectedFamily, typography.labelSmall.fontFamily)
     }
+    assertNotEquals(buildLwflowShapes(8).large, buildLwflowShapes(24).large)
   }
 
   @Test

@@ -7,6 +7,7 @@ import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -47,6 +48,25 @@ data class AiGenerationResponse(
   val text: String,
   val modelUsed: String,
   val latencyMs: Long,
+  val finishReason: String = "",
+  val isTruncated: Boolean = false,
+)
+
+data class AiGenerationOptions(
+  val topP: Float? = null,
+  val topK: Int? = null,
+  val frequencyPenalty: Float? = null,
+  val presencePenalty: Float? = null,
+  val stopSequences: List<String> = emptyList(),
+  val seed: Int? = null,
+  val streaming: Boolean? = null,
+  val timeoutMs: Int? = null,
+)
+
+private data class RawTextCompletion(
+  val text: String,
+  val finishReason: String = "",
+  val isTruncated: Boolean = false,
 )
 
 data class AiGeneratedImageResult(
@@ -80,11 +100,14 @@ interface AiProviderAdapter {
     temperature: Float = 0.7f,
     maxTokens: Int = 2048,
     expectJson: Boolean = false,
+    responseJsonSchema: JSONObject? = null,
+    options: AiGenerationOptions = AiGenerationOptions(),
   ): Result<AiGenerationResponse>
 }
 
 class AiAdapterRouter(
   private val httpClient: OkHttpClient = defaultOkHttpClient(),
+  private val maxGooglePages: Int = AiModelDiscoveryClient.DEFAULT_MAX_GOOGLE_PAGES,
 ) {
   private val openAiAdapter = OpenAiCompatibleAdapter(httpClient)
   private val anthropicAdapter = AnthropicMessagesAdapter(httpClient)
@@ -92,7 +115,7 @@ class AiAdapterRouter(
   private val cohereAdapter = CohereChatAdapter(httpClient)
   private val customRestAdapter = CustomRestAdapter(httpClient)
   private val specializedAdapter = SpecializedProviderAdapter(httpClient)
-  private val discoveryClient = AiModelDiscoveryClient(httpClient)
+  private val discoveryClient = AiModelDiscoveryClient(httpClient, maxGooglePages = maxGooglePages)
 
   suspend fun fetchAvailableModels(
     apiLabel: String,
@@ -149,6 +172,8 @@ class AiAdapterRouter(
     temperature: Float = 0.7f,
     maxTokens: Int = 2048,
     expectJson: Boolean = false,
+    responseJsonSchema: JSONObject? = null,
+    options: AiGenerationOptions = AiGenerationOptions(),
   ): Result<AiGenerationResponse> {
     val cleanKey = apiKey.trim()
     if (cleanKey.isEmpty() && config.requiresApiKey) {
@@ -171,6 +196,8 @@ class AiAdapterRouter(
       temperature = temperature,
       maxTokens = maxTokens,
       expectJson = expectJson,
+      responseJsonSchema = responseJsonSchema,
+      options = options,
     )
   }
 
@@ -256,16 +283,27 @@ class AiAdapterRouter(
       }
     return when (protocol) {
       AiProtocol.GOOGLE_GEMINI,
-      AiProtocol.GOOGLE_AI_STUDIO ->
+      AiProtocol.GOOGLE_AI_STUDIO -> {
+        val selectedVideoModel =
+          modelOverride?.trim()?.ifBlank { null }
+            ?: config.modelName.trim().takeIf {
+              config.supports(AiCapability.VIDEO) || it.contains("veo", ignoreCase = true)
+            }
+            ?: return Result.failure(
+              IllegalStateException(
+                "No video-capable Gemini/Veo model selected. Connect an API key and select a video model from the live model list."
+              )
+            )
         geminiAdapter.startVideoGeneration(
           config = config,
           endpointBaseUrl = endpointBaseUrl,
           apiKey = cleanKey,
-          modelName = modelOverride?.trim()?.ifBlank { null } ?: "veo-2.0-generate-001",
+          modelName = selectedVideoModel,
           prompt = prompt,
           aspectRatio = aspectRatio,
           durationSeconds = durationSeconds,
         )
+      }
       AiProtocol.RUNWAY,
       AiProtocol.LUMA,
       AiProtocol.KLING,
@@ -489,15 +527,18 @@ internal class OpenAiCompatibleAdapter(
     temperature: Float,
     maxTokens: Int,
     expectJson: Boolean,
+    responseJsonSchema: JSONObject?,
+    options: AiGenerationOptions,
   ): Result<AiGenerationResponse> =
     withContext(Dispatchers.IO) {
       val startedAt = System.currentTimeMillis()
       val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
       var useJsonFormat = expectJson
       var lastError: Throwable? = null
+      val timeoutLimitMs = options.timeoutMs?.toLong()?.coerceIn(1_000L, 180_000L) ?: 65_000L
 
       try {
-        withTimeout(65_000L) {
+        withTimeout(timeoutLimitMs) {
           for (attempt in 1..3) {
             val result =
               executeChatCompletion(
@@ -510,14 +551,18 @@ internal class OpenAiCompatibleAdapter(
                 temperature = temperature,
                 maxTokens = maxTokens,
                 expectJson = useJsonFormat,
+                options = options,
               )
             if (result.isSuccess) {
+              val completion = result.getOrThrow()
               val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
               return@withTimeout Result.success(
                 AiGenerationResponse(
-                  text = result.getOrThrow(),
+                  text = completion.text,
                   modelUsed = config.modelName.trim(),
                   latencyMs = elapsed,
+                  finishReason = completion.finishReason,
+                  isTruncated = completion.isTruncated,
                 )
               )
             }
@@ -545,6 +590,8 @@ internal class OpenAiCompatibleAdapter(
             )
           )
         }
+      } catch (e: TimeoutCancellationException) {
+        Result.failure(IllegalStateException("AI request timed out after ${timeoutLimitMs}ms."))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -566,7 +613,8 @@ internal class OpenAiCompatibleAdapter(
     temperature: Float,
     maxTokens: Int,
     expectJson: Boolean,
-  ): Result<String> {
+    options: AiGenerationOptions = AiGenerationOptions(),
+  ): Result<RawTextCompletion> {
     val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
     val msgArray = JSONArray()
     if (systemPrompt.isNotBlank()) {
@@ -614,15 +662,33 @@ internal class OpenAiCompatibleAdapter(
         .put("model", modelName)
         .put("messages", msgArray)
     val lowerModel = modelName.lowercase()
+    val paramSupport = config.supportedParameters()
     val isReasoningModel =
       lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4")
     if (isReasoningModel) {
       payload.put("max_completion_tokens", maxTokens)
     } else {
       payload.put("max_tokens", maxTokens)
-      payload.put("temperature", temperature.coerceIn(0f, 2f).toDouble())
+      if (paramSupport.temperature) {
+        payload.put("temperature", temperature.coerceIn(0f, 2f).toDouble())
+      }
+      if (paramSupport.topP) {
+        options.topP?.let { payload.put("top_p", it.coerceIn(0f, 1f).toDouble()) }
+      }
+      if (paramSupport.frequencyPenalty) {
+        options.frequencyPenalty?.let { payload.put("frequency_penalty", it.coerceIn(-2f, 2f).toDouble()) }
+      }
+      if (paramSupport.presencePenalty) {
+        options.presencePenalty?.let { payload.put("presence_penalty", it.coerceIn(-2f, 2f).toDouble()) }
+      }
+      if (paramSupport.seed) {
+        options.seed?.let { payload.put("seed", it) }
+      }
     }
-    if (expectJson) {
+    if (paramSupport.stopSequences && options.stopSequences.isNotEmpty()) {
+      payload.put("stop", JSONArray(options.stopSequences.take(4)))
+    }
+    if (expectJson && paramSupport.jsonMode) {
       payload.put("response_format", JSONObject().put("type", "json_object"))
     }
 
@@ -647,11 +713,11 @@ internal class OpenAiCompatibleAdapter(
         extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
           return Result.failure(HttpStatusException(resp.code, embeddedErr))
         }
-        val parsed = parseOpenAiText(rawBody)
-        if (parsed.isEmpty()) {
+        val completion = parseOpenAiCompletion(rawBody)
+        if (completion.text.isEmpty()) {
           Result.failure(IllegalStateException("Endpoint returned HTTP ${resp.code} without a valid model response."))
         } else {
-          Result.success(parsed)
+          Result.success(completion)
         }
       }
     } catch (e: IOException) {
@@ -663,38 +729,44 @@ internal class OpenAiCompatibleAdapter(
     }
   }
 
-  private fun parseOpenAiText(rawBody: String): String =
+  private fun parseOpenAiCompletion(rawBody: String): RawTextCompletion =
     runCatching {
       val root = JSONObject(rawBody)
-      val choices = root.optJSONArray("choices") ?: return ""
-      if (choices.length() == 0) return ""
-      val first = choices.optJSONObject(0) ?: return ""
+      val choices = root.optJSONArray("choices") ?: return RawTextCompletion("")
+      if (choices.length() == 0) return RawTextCompletion("")
+      val first = choices.optJSONObject(0) ?: return RawTextCompletion("")
+      val finishReason = first.optString("finish_reason").trim()
+      val truncated =
+        finishReason.equals("length", ignoreCase = true) ||
+          finishReason.equals("max_tokens", ignoreCase = true)
       val msg = first.optJSONObject("message")
-      if (msg != null) {
-        val contentAny = msg.opt("content")
-        when (contentAny) {
-          is String -> if (contentAny.isNotBlank()) contentAny.trim() else "OK"
-          is JSONArray ->
-            buildString {
-              for (i in 0 until contentAny.length()) {
-                val part = contentAny.optJSONObject(i) ?: continue
-                append(part.optString("text"))
-              }
-            }.trim().ifBlank { "OK" }
-          is JSONObject -> contentAny.toString()
-          null -> {
-            val reasoning = msg.optString("reasoning_content").trim()
-            if (reasoning.isNotBlank()) reasoning else "OK"
+      val text =
+        if (msg != null) {
+          val contentAny = msg.opt("content")
+          when (contentAny) {
+            is String -> if (contentAny.isNotBlank()) contentAny.trim() else "OK"
+            is JSONArray ->
+              buildString {
+                for (i in 0 until contentAny.length()) {
+                  val part = contentAny.optJSONObject(i) ?: continue
+                  append(part.optString("text"))
+                }
+              }.trim().ifBlank { "OK" }
+            is JSONObject -> contentAny.toString()
+            null -> {
+              val reasoning = msg.optString("reasoning_content").trim()
+              if (reasoning.isNotBlank()) reasoning else "OK"
+            }
+            else -> {
+              val reasoning = msg.optString("reasoning_content").trim()
+              if (reasoning.isNotBlank()) reasoning else "OK"
+            }
           }
-          else -> {
-            val reasoning = msg.optString("reasoning_content").trim()
-            if (reasoning.isNotBlank()) reasoning else "OK"
-          }
+        } else {
+          first.optString("text").trim().ifBlank { "OK" }
         }
-      } else {
-        first.optString("text").trim().ifBlank { "OK" }
-      }
-    }.getOrDefault("")
+      RawTextCompletion(text = text, finishReason = finishReason, isTruncated = truncated)
+    }.getOrDefault(RawTextCompletion(""))
 
   private fun executeEmbeddingPing(
     config: AiModelConfig,
@@ -956,13 +1028,16 @@ internal class AnthropicMessagesAdapter(
     temperature: Float,
     maxTokens: Int,
     expectJson: Boolean,
+    responseJsonSchema: JSONObject?,
+    options: AiGenerationOptions,
   ): Result<AiGenerationResponse> =
     withContext(Dispatchers.IO) {
       val startedAt = System.currentTimeMillis()
       val secrets = listOf(apiKey)
       var lastError: Throwable? = null
+      val timeoutLimitMs = options.timeoutMs?.toLong()?.coerceIn(1_000L, 180_000L) ?: 65_000L
       try {
-        withTimeout(65_000L) {
+        withTimeout(timeoutLimitMs) {
           for (attempt in 1..3) {
             val res =
               executeMessagesCall(
@@ -974,14 +1049,18 @@ internal class AnthropicMessagesAdapter(
                 messages = messages,
                 temperature = temperature,
                 maxTokens = maxTokens,
+                options = options,
               )
             if (res.isSuccess) {
+              val completion = res.getOrThrow()
               val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
               return@withTimeout Result.success(
                 AiGenerationResponse(
-                  text = res.getOrThrow(),
+                  text = completion.text,
                   modelUsed = config.modelName.trim(),
                   latencyMs = elapsed,
+                  finishReason = completion.finishReason,
+                  isTruncated = completion.isTruncated,
                 )
               )
             }
@@ -1005,6 +1084,8 @@ internal class AnthropicMessagesAdapter(
             )
           )
         }
+      } catch (e: TimeoutCancellationException) {
+        Result.failure(IllegalStateException("Anthropic request timed out after ${timeoutLimitMs}ms."))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1025,7 +1106,8 @@ internal class AnthropicMessagesAdapter(
     messages: List<AiChatTurn>,
     temperature: Float,
     maxTokens: Int,
-  ): Result<String> {
+    options: AiGenerationOptions = AiGenerationOptions(),
+  ): Result<RawTextCompletion> {
     val secrets = listOf(apiKey)
     val msgArr = JSONArray()
     messages.forEach { turn ->
@@ -1092,6 +1174,11 @@ internal class AnthropicMessagesAdapter(
         .put("max_tokens", maxTokens.coerceAtLeast(1))
         .put("temperature", temperature.coerceIn(0f, 1f).toDouble())
         .put("messages", msgArr)
+    options.topP?.let { payload.put("top_p", it.coerceIn(0f, 1f).toDouble()) }
+    options.topK?.let { if (it > 0) payload.put("top_k", it) }
+    if (options.stopSequences.isNotEmpty()) {
+      payload.put("stop_sequences", JSONArray(options.stopSequences.take(4)))
+    }
     if (systemPrompt.isNotBlank()) {
       payload.put("system", systemPrompt)
     }
@@ -1118,11 +1205,11 @@ internal class AnthropicMessagesAdapter(
         extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
           return Result.failure(HttpStatusException(resp.code, embeddedErr))
         }
-        val text = parseAnthropicText(rawBody)
-        if (text.isEmpty()) {
+        val completion = parseAnthropicCompletion(rawBody)
+        if (completion.text.isEmpty()) {
           Result.failure(IllegalStateException("Anthropic returned HTTP ${resp.code} without a valid model response."))
         } else {
-          Result.success(text)
+          Result.success(completion)
         }
       }
     } catch (e: IOException) {
@@ -1134,18 +1221,26 @@ internal class AnthropicMessagesAdapter(
     }
   }
 
-  private fun parseAnthropicText(rawBody: String): String =
+  private fun parseAnthropicCompletion(rawBody: String): RawTextCompletion =
     runCatching {
-      val contentArr = JSONObject(rawBody).optJSONArray("content") ?: return ""
-      buildString {
-        for (i in 0 until contentArr.length()) {
-          val block = contentArr.optJSONObject(i) ?: continue
-          if (block.optString("type") == "text") {
-            append(block.optString("text"))
+      val root = JSONObject(rawBody)
+      val stopReason = root.optString("stop_reason").trim()
+      val contentArr = root.optJSONArray("content") ?: return RawTextCompletion("", stopReason, stopReason.equals("max_tokens", ignoreCase = true))
+      val text =
+        buildString {
+          for (i in 0 until contentArr.length()) {
+            val block = contentArr.optJSONObject(i) ?: continue
+            if (block.optString("type") == "text") {
+              append(block.optString("text"))
+            }
           }
-        }
-      }.trim()
-    }.getOrDefault("")
+        }.trim()
+      RawTextCompletion(
+        text = text,
+        finishReason = stopReason,
+        isTruncated = stopReason.equals("max_tokens", ignoreCase = true),
+      )
+    }.getOrDefault(RawTextCompletion(""))
 
   companion object {
     private const val ANTHROPIC_VERSION = "2023-06-01"
@@ -1158,7 +1253,8 @@ internal class GoogleGeminiRestAdapter(
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
   /**
-   * Validates via actual generateContent inference — never marks Connected solely from GET /models metadata.
+   * Validates using an API method supported by the model's metadata and official Gemini docs.
+   * Never marks Connected solely from /models discovery and never assumes every model supports generateContent.
    */
   override suspend fun testConnection(
     config: AiModelConfig,
@@ -1170,26 +1266,72 @@ internal class GoogleGeminiRestAdapter(
       val secrets = listOf(apiKey)
       try {
         withTimeout(25_000L) {
-          val ping =
-            when {
-              config.capabilities == setOf(AiCapability.EMBEDDING) ||
-                (!config.isChatCapable && config.supports(AiCapability.EMBEDDING)) ->
-                executeEmbedContentPing(config, endpointBaseUrl, config.modelName.trim(), apiKey)
-              !config.isChatCapable && (config.supports(AiCapability.VIDEO) || config.supports(AiCapability.IMAGE)) ->
-                executeGoogleModelMetadataVerification(config, endpointBaseUrl, config.modelName.trim(), apiKey)
-              else ->
-                executeGenerateContent(
-                  config = config,
-                  endpointBaseUrl = endpointBaseUrl,
-                  modelName = config.modelName.trim(),
-                  apiKey = apiKey,
-                  systemPrompt = "",
-                  messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
-                  temperature = 0f,
-                  maxTokens = 32,
-                  expectJson = false,
-                )
+          val cleanModelId = normalizeGoogleModelId(config.modelName)
+          val methodsLower = config.supportedMethods.map { it.lowercase() }.toSet()
+
+          if (AiModelDiscoveryClient.GOOGLE_NONE_SUPPORTED_MARKER.lowercase() in methodsLower) {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            return@withTimeout AiConnectionTestResult(
+              ok = false,
+              httpStatusCode = 0,
+              responseTimeMs = elapsed,
+              testedAtEpochMs = System.currentTimeMillis(),
+              errorMessage = "Model '$cleanModelId' reports no supported generation methods and may be deprecated or unavailable.",
+            )
+          }
+
+          val ping: Result<*> =
+            if (methodsLower.isNotEmpty()) {
+              when {
+                "generatecontent" in methodsLower || "streamgeneratecontent" in methodsLower ->
+                  executeGenerateContent(
+                    config = config,
+                    endpointBaseUrl = endpointBaseUrl,
+                    modelName = cleanModelId,
+                    apiKey = apiKey,
+                    systemPrompt = "",
+                    messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
+                    temperature = 0f,
+                    maxTokens = 32,
+                    expectJson = false,
+                  )
+                "embedcontent" in methodsLower || "batchembedcontents" in methodsLower ->
+                  executeEmbedContentPing(config, endpointBaseUrl, cleanModelId, apiKey)
+                "predict" in methodsLower ||
+                  "predictlongrunning" in methodsLower ||
+                  "bidigeneratecontent" in methodsLower ||
+                  "generateanswer" in methodsLower ->
+                  executeGoogleModelMetadataVerification(config, endpointBaseUrl, cleanModelId, apiKey)
+                else ->
+                  Result.failure(
+                    IllegalStateException(
+                      "Model '$cleanModelId' does not support generateContent or compatible Gemini inference methods (supported: ${config.supportedMethods.joinToString()})."
+                    )
+                  )
+              }
+            } else {
+              when {
+                config.capabilities == setOf(AiCapability.EMBEDDING) ||
+                  (!config.isChatCapable && config.supports(AiCapability.EMBEDDING)) ->
+                  executeEmbedContentPing(config, endpointBaseUrl, cleanModelId, apiKey)
+                !config.isChatCapable &&
+                  (config.supports(AiCapability.VIDEO) || config.supports(AiCapability.IMAGE) || config.supports(AiCapability.AUDIO)) ->
+                  executeGoogleModelMetadataVerification(config, endpointBaseUrl, cleanModelId, apiKey)
+                else ->
+                  executeGenerateContent(
+                    config = config,
+                    endpointBaseUrl = endpointBaseUrl,
+                    modelName = cleanModelId,
+                    apiKey = apiKey,
+                    systemPrompt = "",
+                    messages = listOf(AiChatTurn(isUser = true, text = "Reply with OK.")),
+                    temperature = 0f,
+                    maxTokens = 32,
+                    expectJson = false,
+                  )
+              }
             }
+
           val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
           if (ping.isSuccess) {
             AiConnectionTestResult(
@@ -1209,6 +1351,15 @@ internal class GoogleGeminiRestAdapter(
             )
           }
         }
+      } catch (e: TimeoutCancellationException) {
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        AiConnectionTestResult(
+          ok = false,
+          httpStatusCode = 0,
+          responseTimeMs = elapsed,
+          testedAtEpochMs = System.currentTimeMillis(),
+          errorMessage = "Connection test timed out waiting for Gemini API response.",
+        )
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1232,38 +1383,72 @@ internal class GoogleGeminiRestAdapter(
     temperature: Float,
     maxTokens: Int,
     expectJson: Boolean,
+    responseJsonSchema: JSONObject?,
+    options: AiGenerationOptions,
   ): Result<AiGenerationResponse> =
     withContext(Dispatchers.IO) {
       val startedAt = System.currentTimeMillis()
       val secrets = listOf(apiKey)
+      val cleanModelId = normalizeGoogleModelId(config.modelName)
+      val methodsLower = config.supportedMethods.map { it.lowercase() }.toSet()
+      if (methodsLower.isNotEmpty() &&
+        "generatecontent" !in methodsLower &&
+        "streamgeneratecontent" !in methodsLower
+      ) {
+        return@withContext Result.failure(
+          IllegalStateException(
+            "Model '$cleanModelId' does not support generateContent (supported: ${config.supportedMethods.joinToString()})."
+          )
+        )
+      }
+      var useJsonMime = expectJson
+      var useSchema = expectJson && responseJsonSchema != null
       var lastError: Throwable? = null
+      val timeoutLimitMs = options.timeoutMs?.toLong()?.coerceIn(1_000L, 180_000L) ?: 65_000L
       try {
-        withTimeout(65_000L) {
+        withTimeout(timeoutLimitMs) {
           for (attempt in 1..3) {
             val res =
               executeGenerateContent(
                 config = config,
                 endpointBaseUrl = endpointBaseUrl,
-                modelName = config.modelName.trim(),
+                modelName = cleanModelId,
                 apiKey = apiKey,
                 systemPrompt = systemPrompt,
                 messages = messages,
                 temperature = temperature,
                 maxTokens = maxTokens,
-                expectJson = expectJson,
+                expectJson = useJsonMime,
+                responseJsonSchema = if (useSchema) responseJsonSchema else null,
+                options = options,
               )
             if (res.isSuccess) {
+              val completion = res.getOrThrow()
               val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
               return@withTimeout Result.success(
                 AiGenerationResponse(
-                  text = res.getOrThrow(),
-                  modelUsed = config.modelName.trim(),
+                  text = completion.text,
+                  modelUsed = cleanModelId,
                   latencyMs = elapsed,
+                  finishReason = completion.finishReason,
+                  isTruncated = completion.isTruncated,
                 )
               )
             }
             val err = res.exceptionOrNull()
             lastError = err
+            if (err is HttpStatusException && err.statusCode == 400) {
+              val msgLower = err.message.orEmpty().lowercase()
+              if (useSchema && (msgLower.contains("responseschema") || msgLower.contains("response_schema") || msgLower.contains("schema"))) {
+                useSchema = false
+                continue
+              }
+              if (useJsonMime && (msgLower.contains("responsemimetype") || msgLower.contains("response_mime_type"))) {
+                useJsonMime = false
+                useSchema = false
+                continue
+              }
+            }
             val retryable =
               (err is HttpStatusException && err.statusCode in setOf(429, 502, 503, 504)) ||
                 err is IOException
@@ -1282,6 +1467,8 @@ internal class GoogleGeminiRestAdapter(
             )
           )
         }
+      } catch (e: TimeoutCancellationException) {
+        Result.failure(IllegalStateException("Gemini request timed out after ${timeoutLimitMs}ms."))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1293,6 +1480,15 @@ internal class GoogleGeminiRestAdapter(
       }
     }
 
+  private fun normalizeGoogleModelId(raw: String): String {
+    val trimmed = raw.trim()
+    return if (trimmed.startsWith("models/", ignoreCase = true) || trimmed.contains("/models/", ignoreCase = true)) {
+      trimmed.substringAfterLast('/').trim()
+    } else {
+      trimmed
+    }
+  }
+
   private fun executeGenerateContent(
     config: AiModelConfig,
     endpointBaseUrl: String,
@@ -1303,7 +1499,9 @@ internal class GoogleGeminiRestAdapter(
     temperature: Float,
     maxTokens: Int,
     expectJson: Boolean,
-  ): Result<String> {
+    responseJsonSchema: JSONObject? = null,
+    options: AiGenerationOptions = AiGenerationOptions(),
+  ): Result<RawTextCompletion> {
     val secrets = listOf(apiKey)
     val contents = JSONArray()
     messages.forEach { turn ->
@@ -1338,8 +1536,17 @@ internal class GoogleGeminiRestAdapter(
       JSONObject()
         .put("temperature", temperature.coerceIn(0f, 2f).toDouble())
         .put("maxOutputTokens", maxTokens.coerceAtLeast(1))
+    options.topP?.let { genConfig.put("topP", it.coerceIn(0f, 1f).toDouble()) }
+    options.topK?.let { if (it > 0) genConfig.put("topK", it) }
+    if (options.stopSequences.isNotEmpty()) {
+      genConfig.put("stopSequences", JSONArray(options.stopSequences.take(5)))
+    }
+    options.seed?.let { genConfig.put("seed", it) }
     if (expectJson) {
       genConfig.put("responseMimeType", "application/json")
+      if (responseJsonSchema != null) {
+        genConfig.put("responseSchema", responseJsonSchema)
+      }
     }
     val payload =
       JSONObject()
@@ -1373,11 +1580,11 @@ internal class GoogleGeminiRestAdapter(
         extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
           return Result.failure(HttpStatusException(resp.code, embeddedErr))
         }
-        val text = parseGeminiText(rawBody)
-        if (text.isEmpty()) {
+        val completion = parseGeminiCompletion(rawBody)
+        if (completion.text.isEmpty()) {
           Result.failure(IllegalStateException("Gemini returned HTTP ${resp.code} with no text candidates."))
         } else {
-          Result.success(text)
+          Result.success(completion)
         }
       }
     } catch (e: IOException) {
@@ -1389,18 +1596,23 @@ internal class GoogleGeminiRestAdapter(
     }
   }
 
-  private fun parseGeminiText(rawBody: String): String =
+  private fun parseGeminiCompletion(rawBody: String): RawTextCompletion =
     runCatching {
       val root = JSONObject(rawBody)
-      val candidates = root.optJSONArray("candidates") ?: return ""
-      if (candidates.length() == 0) return ""
-      val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return ""
-      buildString {
-        for (i in 0 until parts.length()) {
-          append(parts.optJSONObject(i)?.optString("text").orEmpty())
-        }
-      }.trim()
-    }.getOrDefault("")
+      val candidates = root.optJSONArray("candidates") ?: return RawTextCompletion("")
+      if (candidates.length() == 0) return RawTextCompletion("")
+      val firstCandidate = candidates.optJSONObject(0) ?: return RawTextCompletion("")
+      val finishReason = firstCandidate.optString("finishReason").trim()
+      val truncated = finishReason.equals("MAX_TOKENS", ignoreCase = true)
+      val parts = firstCandidate.optJSONObject("content")?.optJSONArray("parts") ?: return RawTextCompletion("", finishReason, truncated)
+      val text =
+        buildString {
+          for (i in 0 until parts.length()) {
+            append(parts.optJSONObject(i)?.optString("text").orEmpty())
+          }
+        }.trim()
+      RawTextCompletion(text = text, finishReason = finishReason, isTruncated = truncated)
+    }.getOrDefault(RawTextCompletion(""))
 
   private fun executeEmbedContentPing(
     config: AiModelConfig,
@@ -1422,18 +1634,29 @@ internal class GoogleGeminiRestAdapter(
         .header("x-goog-api-key", apiKey)
         .applyExtraHeaders(effectiveHeadersFor(config))
         .build()
-    return httpClient.newCall(req).execute().use { resp ->
-      val raw = resp.body?.string().orEmpty()
-      if (!resp.isSuccessful) {
-        Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
-      } else {
-        val values = JSONObject(raw).optJSONObject("embedding")?.optJSONArray("values")
-        if (values == null || values.length() == 0) {
-          Result.failure(IllegalStateException("Gemini embedding returned empty vector."))
+    return try {
+      httpClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
         } else {
-          Result.success("embed_ok:${values.length()}")
+          extractEmbeddedJsonError(raw, secrets)?.let { embeddedErr ->
+            return Result.failure(HttpStatusException(resp.code, embeddedErr))
+          }
+          val values = JSONObject(raw).optJSONObject("embedding")?.optJSONArray("values")
+          if (values == null || values.length() == 0) {
+            Result.failure(IllegalStateException("Gemini embedding returned empty vector."))
+          } else {
+            Result.success("embed_ok:${values.length()}")
+          }
         }
       }
+    } catch (e: IOException) {
+      Result.failure(e)
+    } catch (e: Exception) {
+      Result.failure(
+        IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Invalid Gemini embedding response", secrets))
+      )
     }
   }
 
@@ -1444,8 +1667,7 @@ internal class GoogleGeminiRestAdapter(
     apiKey: String,
   ): Result<String> {
     val secrets = listOf(apiKey)
-    val cleanModel = modelName.trim().removePrefix("models/")
-    val encodedModel = URLEncoder.encode(cleanModel, Charsets.UTF_8.name())
+    val encodedModel = URLEncoder.encode(modelName, Charsets.UTF_8.name())
     val req =
       Request.Builder()
         .url("$endpointBaseUrl/models/$encodedModel")
@@ -1454,36 +1676,36 @@ internal class GoogleGeminiRestAdapter(
         .header("x-goog-api-key", apiKey)
         .applyExtraHeaders(effectiveHeadersFor(config))
         .build()
-    return httpClient.newCall(req).execute().use { resp ->
-      val raw = resp.body?.string().orEmpty()
-      if (!resp.isSuccessful) {
-        val msg =
-          if (resp.code == 404) "Model '$cleanModel' not found or deprecated (HTTP 404)."
-          else extractHttpErrorMessage(resp.code, raw, secrets)
-        Result.failure(HttpStatusException(resp.code, msg))
-      } else {
-        val obj = runCatching { JSONObject(raw) }.getOrNull()
-        val methodsArr = obj?.optJSONArray("supportedGenerationMethods")
-        val methods =
-          buildList {
-            if (methodsArr != null) {
-              for (i in 0 until methodsArr.length()) {
-                methodsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-              }
-            }
+    return try {
+      httpClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          Result.failure(HttpStatusException(resp.code, extractHttpErrorMessage(resp.code, raw, secrets)))
+        } else {
+          extractEmbeddedJsonError(raw, secrets)?.let { embeddedErr ->
+            return Result.failure(HttpStatusException(resp.code, embeddedErr))
           }
-        if (obj == null || obj.optString("name").isBlank() || methods.isEmpty()) {
-          return@use Result.failure(
-            IllegalStateException("Model '$cleanModel' is unavailable for generation (no supported methods).")
-          )
-        }
-        when {
-          "generateContent" in methods -> Result.success("google_model_verified (generateContent)")
-          "embedContent" in methods -> Result.success("google_model_verified (embedContent)")
-          "predict" in methods -> Result.success("google_model_verified (predict)")
-          else -> Result.success("google_model_verified (${methods.first()})")
+          val obj = runCatching { JSONObject(raw) }.getOrNull()
+          val methods =
+            obj?.optJSONArray("supportedGenerationMethods")
+              ?: obj?.optJSONArray("supportedActions")
+          if (obj != null && obj.optString("name").isNotBlank() && methods != null && methods.length() > 0) {
+            Result.success("google_model_verified")
+          } else {
+            Result.failure(
+              IllegalStateException(
+                "Model '$modelName' returned HTTP ${resp.code} without active supported generation methods and may be deprecated or unavailable."
+              )
+            )
+          }
         }
       }
+    } catch (e: IOException) {
+      Result.failure(e)
+    } catch (e: Exception) {
+      Result.failure(
+        IllegalStateException(AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed verifying Gemini model metadata", secrets))
+      )
     }
   }
 
@@ -1500,10 +1722,20 @@ internal class GoogleGeminiRestAdapter(
       val secrets = listOf(apiKey)
       try {
         withTimeout(90_000L) {
+          val cleanCandidate = normalizeGoogleModelId(modelName)
           val resolvedModel =
-            when {
-              modelName.contains("image", ignoreCase = true) || modelName.contains("imagen", ignoreCase = true) -> modelName
-              else -> "gemini-2.0-flash-preview-image-generation"
+            if (cleanCandidate.isNotBlank() &&
+              (config.supports(AiCapability.IMAGE) ||
+                cleanCandidate.contains("image", ignoreCase = true) ||
+                cleanCandidate.contains("imagen", ignoreCase = true))
+            ) {
+              cleanCandidate
+            } else {
+              return@withTimeout Result.failure(
+                IllegalStateException(
+                  "Selected model '${config.effectiveDisplayName}' does not advertise image generation. Connect and select an image-capable model from the live model list."
+                )
+              )
             }
           val encodedModel = URLEncoder.encode(resolvedModel, Charsets.UTF_8.name())
           val isImagen = resolvedModel.contains("imagen", ignoreCase = true)
@@ -1618,7 +1850,12 @@ internal class GoogleGeminiRestAdapter(
       val secrets = listOf(apiKey)
       try {
         withTimeout(60_000L) {
-          val resolvedModel = modelName.ifBlank { "veo-2.0-generate-001" }
+          val resolvedModel = normalizeGoogleModelId(modelName)
+          if (resolvedModel.isBlank()) {
+            return@withTimeout Result.failure(
+              IllegalStateException("Select a video-capable model from the live model catalog before starting video generation.")
+            )
+          }
           val encodedModel = URLEncoder.encode(resolvedModel, Charsets.UTF_8.name())
           val payload =
             JSONObject()
@@ -1749,7 +1986,7 @@ internal class CohereChatAdapter(
       val secrets = listOf(apiKey)
       try {
         withTimeout(25_000L) {
-          val ping =
+          val ping: Result<*> =
             when {
               !config.isChatCapable && config.supports(AiCapability.EMBEDDING) ->
                 executeCohereEmbedPing(config, endpointBaseUrl, config.modelName.trim(), apiKey)
@@ -1809,13 +2046,16 @@ internal class CohereChatAdapter(
     temperature: Float,
     maxTokens: Int,
     expectJson: Boolean,
+    responseJsonSchema: JSONObject?,
+    options: AiGenerationOptions,
   ): Result<AiGenerationResponse> =
     withContext(Dispatchers.IO) {
       val startedAt = System.currentTimeMillis()
       val secrets = listOf(apiKey)
       var lastError: Throwable? = null
+      val timeoutLimitMs = options.timeoutMs?.toLong()?.coerceIn(1_000L, 180_000L) ?: 65_000L
       try {
-        withTimeout(65_000L) {
+        withTimeout(timeoutLimitMs) {
           for (attempt in 1..3) {
             val res =
               executeCohereChat(
@@ -1827,14 +2067,18 @@ internal class CohereChatAdapter(
                 messages = messages,
                 temperature = temperature,
                 maxTokens = maxTokens,
+                options = options,
               )
             if (res.isSuccess) {
+              val completion = res.getOrThrow()
               val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
               return@withTimeout Result.success(
                 AiGenerationResponse(
-                  text = res.getOrThrow(),
+                  text = completion.text,
                   modelUsed = config.modelName.trim(),
                   latencyMs = elapsed,
+                  finishReason = completion.finishReason,
+                  isTruncated = completion.isTruncated,
                 )
               )
             }
@@ -1858,6 +2102,8 @@ internal class CohereChatAdapter(
             )
           )
         }
+      } catch (e: TimeoutCancellationException) {
+        Result.failure(IllegalStateException("Cohere request timed out after ${timeoutLimitMs}ms."))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1878,7 +2124,8 @@ internal class CohereChatAdapter(
     messages: List<AiChatTurn>,
     temperature: Float,
     maxTokens: Int,
-  ): Result<String> {
+    options: AiGenerationOptions = AiGenerationOptions(),
+  ): Result<RawTextCompletion> {
     val secrets = listOf(apiKey)
     val msgArr = JSONArray()
     if (systemPrompt.isNotBlank()) {
@@ -1909,6 +2156,14 @@ internal class CohereChatAdapter(
         .put("messages", msgArr)
         .put("temperature", temperature.coerceIn(0f, 1f).toDouble())
         .put("max_tokens", maxTokens.coerceAtLeast(1))
+    options.topP?.let { payload.put("p", it.coerceIn(0f, 1f).toDouble()) }
+    options.topK?.let { if (it > 0) payload.put("k", it) }
+    options.frequencyPenalty?.let { payload.put("frequency_penalty", it.coerceIn(0f, 1f).toDouble()) }
+    options.presencePenalty?.let { payload.put("presence_penalty", it.coerceIn(0f, 1f).toDouble()) }
+    if (options.stopSequences.isNotEmpty()) {
+      payload.put("stop_sequences", JSONArray(options.stopSequences.take(5)))
+    }
+    options.seed?.let { payload.put("seed", it) }
 
     val req =
       Request.Builder()
@@ -1931,11 +2186,11 @@ internal class CohereChatAdapter(
         extractEmbeddedJsonError(rawBody, secrets)?.let { embeddedErr ->
           return Result.failure(HttpStatusException(resp.code, embeddedErr))
         }
-        val text = parseCohereText(rawBody)
-        if (text.isEmpty()) {
+        val completion = parseCohereCompletion(rawBody)
+        if (completion.text.isEmpty()) {
           Result.failure(IllegalStateException("Cohere returned HTTP ${resp.code} without a valid model response."))
         } else {
-          Result.success(text)
+          Result.success(completion)
         }
       }
     } catch (e: IOException) {
@@ -1947,9 +2202,13 @@ internal class CohereChatAdapter(
     }
   }
 
-  private fun parseCohereText(rawBody: String): String =
+  private fun parseCohereCompletion(rawBody: String): RawTextCompletion =
     runCatching {
       val root = JSONObject(rawBody)
+      val finishReason = root.optString("finish_reason").trim()
+      val truncated =
+        finishReason.equals("MAX_TOKENS", ignoreCase = true) ||
+          finishReason.equals("length", ignoreCase = true)
       val message = root.optJSONObject("message")
       if (message != null) {
         val contentArr = message.optJSONArray("content")
@@ -1961,13 +2220,17 @@ internal class CohereChatAdapter(
                 append(block.optString("text"))
               }
             }.trim()
-          if (joined.isNotEmpty()) return joined
+          if (joined.isNotEmpty()) {
+            return RawTextCompletion(joined, finishReason, truncated)
+          }
         }
         val directStr = message.optString("text").trim()
-        if (directStr.isNotEmpty()) return directStr
+        if (directStr.isNotEmpty()) {
+          return RawTextCompletion(directStr, finishReason, truncated)
+        }
       }
-      root.optString("text").trim()
-    }.getOrDefault("")
+      RawTextCompletion(root.optString("text").trim(), finishReason, truncated)
+    }.getOrDefault(RawTextCompletion(""))
 
   private fun executeCohereEmbedPing(
     config: AiModelConfig,
@@ -2105,13 +2368,16 @@ internal class CustomRestAdapter(
     temperature: Float,
     maxTokens: Int,
     expectJson: Boolean,
+    responseJsonSchema: JSONObject?,
+    options: AiGenerationOptions,
   ): Result<AiGenerationResponse> =
     withContext(Dispatchers.IO) {
       val startedAt = System.currentTimeMillis()
       val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
       var lastError: Throwable? = null
+      val timeoutLimitMs = options.timeoutMs?.toLong()?.coerceIn(1_000L, 180_000L) ?: 65_000L
       try {
-        withTimeout(65_000L) {
+        withTimeout(timeoutLimitMs) {
           for (attempt in 1..3) {
             val res =
               executeCustomRestCall(
@@ -2123,6 +2389,7 @@ internal class CustomRestAdapter(
                 messages = messages,
                 temperature = temperature,
                 maxTokens = maxTokens,
+                options = options,
               )
             if (res.isSuccess) {
               val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
@@ -2154,6 +2421,8 @@ internal class CustomRestAdapter(
             )
           )
         }
+      } catch (e: TimeoutCancellationException) {
+        Result.failure(IllegalStateException("Custom REST request timed out after ${timeoutLimitMs}ms."))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -2174,6 +2443,7 @@ internal class CustomRestAdapter(
     messages: List<AiChatTurn>,
     temperature: Float,
     maxTokens: Int,
+    options: AiGenerationOptions = AiGenerationOptions(),
   ): Result<String> {
     val secrets = listOfNotNull(apiKey.takeIf { it.isNotBlank() })
     val msgArr = JSONArray()
@@ -2212,6 +2482,11 @@ internal class CustomRestAdapter(
         .put("prompt", combinedPrompt)
         .put("max_tokens", maxTokens.coerceAtLeast(1))
         .put("temperature", temperature.coerceIn(0f, 2f).toDouble())
+    options.topP?.let { payload.put("top_p", it.coerceIn(0f, 1f).toDouble()) }
+    if (options.stopSequences.isNotEmpty()) {
+      payload.put("stop", JSONArray(options.stopSequences.take(4)))
+    }
+    options.seed?.let { payload.put("seed", it) }
 
     val extraHeaders = effectiveHeadersFor(config)
     val builder =

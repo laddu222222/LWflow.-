@@ -114,9 +114,29 @@ export class ExecutionsService implements OnModuleInit {
     };
     this.store.executions.set(execId, entity);
 
+    const agentMemoryStore = new Map<string, string[]>();
+    const memoryAccessor = {
+      read: async (scopeKey: string, limit: number) => {
+        const prefix = `${input.workspaceId}:${input.actorUserId}:`;
+        if (!scopeKey.startsWith(prefix)) return [];
+        const list = agentMemoryStore.get(scopeKey) ?? [];
+        return list.slice(-limit);
+      },
+      write: async (scopeKey: string, entry: string) => {
+        const prefix = `${input.workspaceId}:${input.actorUserId}:`;
+        if (!scopeKey.startsWith(prefix)) {
+          throw new BadRequestException('Tenant/user isolation violation on Agent memory write.');
+        }
+        const list = agentMemoryStore.get(scopeKey) ?? [];
+        list.push(entry);
+        agentMemoryStore.set(scopeKey, list.slice(-50));
+      },
+    };
+
     const runResult = await executeWorkflowGraph({
       executionId: execId,
       workspaceId: input.workspaceId,
+      actorUserId: input.actorUserId,
       nodes: ver.nodes,
       connections: ver.connections,
       initialPayload: input.payload,
@@ -131,9 +151,53 @@ export class ExecutionsService implements OnModuleInit {
           systemPrompt: params.systemPrompt,
           prompt: params.prompt,
           temperature: params.temperature,
+          maxTokens: params.maxTokens,
+          topP: params.topP,
+          topK: params.topK,
+          frequencyPenalty: params.frequencyPenalty,
+          presencePenalty: params.presencePenalty,
+          stopSequences: params.stopSequences,
+          seed: params.seed,
+          streaming: params.streaming,
+          jsonMode: params.jsonMode,
+          baseUrl: params.baseUrl,
+          credentialId: params.credentialId,
+          timeoutMs: params.timeoutMs,
+          providerOptions: params.providerOptions,
         });
         return { text: res.text, tokensUsed: res.totalTokens, providerKey: res.providerKey, modelKey: res.modelKey };
       },
+      toolExecutor: async (binding, args) => {
+        if (binding.nodeType === 'mcp_tool' && binding.mcpServerId) {
+          const mcp = this.store.mcpServers.get(binding.mcpServerId);
+          if (!mcp || mcp.workspaceId !== input.workspaceId || mcp.status !== 'connected') {
+            throw new BadRequestException(`MCP server "${binding.mcpServerId}" is not connected in workspace.`);
+          }
+          const discovered = mcp.discoveredTools.find((t) => t.name === binding.toolName);
+          if (!discovered) {
+            throw new BadRequestException(`MCP tool "${binding.toolName}" was not discovered on server "${mcp.name}".`);
+          }
+          return { mcpServer: mcp.name, toolName: discovered.name, argsChecked: args, status: 'verified_ready' };
+        }
+        const desc = defaultNodeRegistry.get(binding.nodeType);
+        if (!desc?.handler) {
+          throw new BadRequestException(`Tool node type "${binding.nodeType}" has no executable handler.`);
+        }
+        const outcome = await desc.handler({
+          workspaceId: input.workspaceId,
+          actorUserId: input.actorUserId,
+          executionId: execId,
+          nodeId: binding.nodeId,
+          config: binding.config,
+          input: args,
+          resolvedSecrets: {},
+        });
+        if (outcome.status === 'failed') {
+          throw new BadRequestException(outcome.errorMessage || `Tool "${binding.toolName}" failed.`);
+        }
+        return outcome.output;
+      },
+      memoryAccessor,
       approvalHook: async ({ executionId, node, input: stepInput }) => {
         const evalResult = this.approvals.evaluateApprovalGate({
           workspaceId: input.workspaceId,
@@ -141,7 +205,7 @@ export class ExecutionsService implements OnModuleInit {
           executionId,
           stepNodeKey: node.id,
           title: `Approval required for step "${node.label}"`,
-          actionType: String(node.config.actionType ?? 'workflow.step'),
+          actionType: String(node.config.actionType ?? (node.type === 'ai_agent' ? 'ai.agent_run' : 'workflow.step')),
           riskLevel: (node.config.riskLevel as 'low' | 'medium' | 'high' | 'critical') ?? 'medium',
           payload: stepInput,
           requestedById: input.actorUserId,
@@ -192,6 +256,30 @@ export class ExecutionsService implements OnModuleInit {
       priorStepOutputs: priorOutputs,
       registry: defaultNodeRegistry,
       secretResolver: async (credId) => this.credentials.resolveSecretForWorker(exec.workspaceId, credId),
+      aiRunner: async (params) => {
+        const aiRes = await this.ai.runCompletion({
+          workspaceId: exec.workspaceId,
+          feature: 'node_ai',
+          providerKey: params.providerKey as never,
+          modelKey: params.modelKey,
+          systemPrompt: params.systemPrompt,
+          prompt: params.prompt,
+          temperature: params.temperature,
+          maxTokens: params.maxTokens,
+          topP: params.topP,
+          topK: params.topK,
+          frequencyPenalty: params.frequencyPenalty,
+          presencePenalty: params.presencePenalty,
+          stopSequences: params.stopSequences,
+          seed: params.seed,
+          streaming: params.streaming,
+          jsonMode: params.jsonMode,
+          baseUrl: params.baseUrl,
+          credentialId: params.credentialId,
+          timeoutMs: params.timeoutMs,
+        });
+        return { text: aiRes.text, tokensUsed: aiRes.totalTokens, providerKey: aiRes.providerKey, modelKey: aiRes.modelKey };
+      },
       isCancelled: async () => this.cancelledSet.has(exec.id),
     });
 

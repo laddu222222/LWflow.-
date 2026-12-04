@@ -269,11 +269,12 @@ object NodeCategoryCatalog {
         id = "cat7_memory_buffer",
         categoryNumber = 7,
         categoryTitle = "Prompt & Memory Nodes",
-        name = "Conversation Memory Window",
-        description = "Persistent multi-turn session memory store (requires backend worker).",
-        nodeType = WorkflowNodeType.DATA_TRANSFORM,
-        status = NodeImplementationStatus.PLANNED,
-        defaultConfigSummary = "Planned: window memory store (k=10)",
+        name = "Conversation Memory Buffer",
+        description = "Tenant- and user-isolated conversation & context memory attached to AI Agent nodes.",
+        nodeType = WorkflowNodeType.MEMORY,
+        status = NodeImplementationStatus.IMPLEMENTED,
+        defaultConfigSummary = "Session memory buffer (read_write, k=10)",
+        defaultEndpoint = "default",
       ),
       // 8. MCP & Tool Nodes
       NodeCatalogItem(
@@ -412,11 +413,19 @@ object NodeCategoryCatalog {
       WorkflowNodeType.AI_MODEL,
       WorkflowNodeType.AI_AGENT ->
         NodeHelpGuide(
-          purpose = "Invokes Google Gemini via Firebase AI Logic with workspace prompt & safety guardrails.",
-          inputs = "System instructions / prompt + upstream JSON context.",
-          outputs = "{ \"text\": \"...\", \"model\": \"gemini-3.8-flash\" }",
-          exampleConfig = "Prompt: Summarize the incoming webhook payload into 3 priority bullets.",
-          commonErrors = "Requires internet connectivity and valid Firebase AI Logic configuration.",
+          purpose = "Connects one or more configured AI models (with optional fallback), tools, MCP servers, and memory nodes.",
+          inputs = "Upstream JSON flow plus typed AI_MODEL, AI_TOOL, MCP_TOOL, and AI_MEMORY connections.",
+          outputs = "{ \"text\": \"...\", \"model\": \"...\", \"fallbackUsed\": false }",
+          exampleConfig = "Link Primary and Fallback AI Model nodes to the AI Agent and set execution guardrails.",
+          commonErrors = "Ensure at least one connected AI Model is verified in AI Models and enabled.",
+        )
+      WorkflowNodeType.MEMORY ->
+        NodeHelpGuide(
+          purpose = "Stores and retrieves workspace- and user-isolated conversational or structured context for AI Agents.",
+          inputs = "Memory key/namespace (endpoint field) and retrieval/mode settings.",
+          outputs = "Attaches to an AI Agent node's AI Memory port (read_only or read_write).",
+          exampleConfig = "Namespace: support_triage • Attach via AI Memory port to an AI Agent.",
+          commonErrors = "Connect outgoing Memory port directly to an AI Agent node.",
         )
       WorkflowNodeType.ERROR_HANDLER ->
         NodeHelpGuide(

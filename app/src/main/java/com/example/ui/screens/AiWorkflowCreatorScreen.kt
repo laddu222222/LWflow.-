@@ -205,7 +205,6 @@ fun AiWorkflowCreatorScreen(
   val chatCapableModels =
     remember(aiModels) {
       aiModels.filter { it.isUsableForInference && it.isChatCapable }
-        .ifEmpty { aiModels.filter { it.isUsableForInference } }
         .distinctBy { it.modelName.lowercase() }
     }
   val defaultOrFirst =
@@ -939,27 +938,52 @@ private fun AiMessageRow(
     Column(modifier = Modifier.widthIn(max = 580.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Card(
         shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors =
+          CardDefaults.cardColors(
+            containerColor =
+              if (msg.isError) MaterialTheme.colorScheme.errorContainer
+              else MaterialTheme.colorScheme.surfaceVariant,
+          ),
       ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            Icon(
+              imageVector = if (msg.isError) Icons.Default.Warning else Icons.Default.AutoAwesome,
+              contentDescription = null,
+              tint = if (msg.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
             Spacer(Modifier.width(6.dp))
-            Text("LWflow AI Generator", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(
+              text = if (msg.isError) "Workflow Generation Issue" else "LWflow AI Generator",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color =
+                if (msg.isError) MaterialTheme.colorScheme.onErrorContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
-          Text(msg.text, style = MaterialTheme.typography.bodyMedium)
+          Text(
+            text = msg.text,
+            style = MaterialTheme.typography.bodyMedium,
+            color =
+              if (msg.isError) MaterialTheme.colorScheme.onErrorContainer
+              else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
       }
 
-      msg.proposal?.let { prop ->
-        GeneratedWorkflowProposalCard(
-          proposal = prop,
-          connections = connections,
-          onSaveDraft = { onSaveDraft(prop) },
-          onApproveAndActivate = { onApproveAndActivate(prop) },
-          onOpenEditor = { onOpenEditor(prop) },
-          onOpenIntegrations = onOpenIntegrations,
-        )
+      if (!msg.isError) {
+        msg.proposal?.let { prop ->
+          GeneratedWorkflowProposalCard(
+            proposal = prop,
+            connections = connections,
+            onSaveDraft = { onSaveDraft(prop) },
+            onApproveAndActivate = { onApproveAndActivate(prop) },
+            onOpenEditor = { onOpenEditor(prop) },
+            onOpenIntegrations = onOpenIntegrations,
+          )
+        }
       }
     }
   }

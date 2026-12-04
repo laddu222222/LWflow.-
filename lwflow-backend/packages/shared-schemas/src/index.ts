@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { AI_PROVIDER_KEYS, SOCIAL_PLATFORMS, SYSTEM_ROLES, WORKFLOW_STATUSES } from '@lwflow/shared-types';
+import {
+  AI_MODEL_ROLES,
+  AI_PROVIDER_KEYS,
+  SOCIAL_PLATFORMS,
+  SYSTEM_ROLES,
+  WORKFLOW_CONNECTION_TYPES,
+  WORKFLOW_STATUSES,
+} from '@lwflow/shared-types';
 
 export const RegisterSchema = z.object({
   email: z.string().email().max(180),
@@ -40,39 +47,82 @@ export const WorkspaceInviteSchema = z.object({
   customRoleId: z.string().optional(),
 });
 
-export const WorkflowNodeDtoSchema = z.object({
-  id: z.string().min(1).max(64),
-  type: z.string().min(1).max(80),
-  version: z.string().default('1.0.0'),
-  category: z.string().default('utility_nodes'),
-  label: z.string().min(1).max(120),
-  config: z.record(z.unknown()).default({}),
-  inputPorts: z.array(z.string()).default(['main']),
-  outputPorts: z.array(z.string()).default(['main']),
-  posX: z.number().default(80),
-  posY: z.number().default(80),
-  credentialId: z.string().nullable().optional(),
-  enabled: z.boolean().default(true),
-  executionSettings: z
-    .object({
-      timeoutMs: z.number().int().min(500).max(300000).default(30000),
-      maxRetries: z.number().int().min(0).max(5).default(2),
-      continueOnFail: z.boolean().default(false),
-    })
-    .default({ timeoutMs: 30000, maxRetries: 2, continueOnFail: false }),
-});
+export const WorkflowNodeDtoSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    type: z.string().min(1).max(80),
+    version: z.string().default('1.0.0'),
+    category: z.string().default('utility_nodes'),
+    label: z.string().min(1).max(120),
+    config: z.record(z.unknown()).default({}),
+    inputPorts: z.array(z.string()).default(['main']),
+    outputPorts: z.array(z.string()).default(['main']),
+    posX: z.number().default(80),
+    posY: z.number().default(80),
+    credentialId: z.string().nullable().optional(),
+    enabled: z.boolean().default(true),
+    executionSettings: z
+      .object({
+        timeoutMs: z.number().int().min(500).max(300000).default(30000),
+        maxRetries: z.number().int().min(0).max(5).default(2),
+        continueOnFail: z.boolean().default(false),
+      })
+      .passthrough()
+      .default({ timeoutMs: 30000, maxRetries: 2, continueOnFail: false }),
+  })
+  .passthrough();
 
-export const WorkflowConnectionDtoSchema = z.object({
-  id: z.string().min(1).max(64),
-  sourceId: z.string().min(1).max(64),
-  targetId: z.string().min(1).max(64),
-  sourceOutputPort: z.string().default('main'),
-  targetInputPort: z.string().default('main'),
-  connectionType: z
-    .enum(['sequential', 'branch', 'error', 'loop', 'ai_model', 'ai_tool', 'ai_memory', 'ai_knowledge'])
-    .default('sequential'),
-  dataMapping: z.record(z.string()).default({}),
-});
+export const AiModelParametersSchema = z
+  .object({
+    temperature: z.number().min(0).max(2).optional(),
+    maxTokens: z.number().int().min(1).max(200000).optional(),
+    topP: z.number().min(0).max(1).optional(),
+    topK: z.number().int().min(1).max(500).optional(),
+    frequencyPenalty: z.number().min(-2).max(2).optional(),
+    presencePenalty: z.number().min(-2).max(2).optional(),
+    stopSequences: z.array(z.string().max(128)).max(16).optional(),
+    seed: z.number().int().optional(),
+    streaming: z.boolean().optional(),
+    jsonMode: z.boolean().optional(),
+    providerOptions: z.record(z.unknown()).optional(),
+  })
+  .passthrough();
+
+export const WorkflowConnectionSettingsSchema = z
+  .object({
+    role: z.enum(AI_MODEL_ROLES).optional(),
+    priority: z.number().int().min(0).optional(),
+    timeoutMs: z.number().int().min(500).max(300000).optional(),
+    requiresApproval: z.boolean().optional(),
+    permissionScope: z.string().max(120).optional(),
+    parameterOverrides: AiModelParametersSchema.optional(),
+    memoryMode: z.enum(['read_only', 'read_write']).optional(),
+    memoryNamespace: z.string().max(120).optional(),
+    retrievalLimit: z.number().int().min(1).max(100).optional(),
+    retentionDays: z.number().int().min(1).max(3650).optional(),
+    custom: z.record(z.unknown()).optional(),
+  })
+  .passthrough();
+
+export const WorkflowConnectionDtoSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    workflowId: z.string().max(64).optional(),
+    sourceId: z.string().min(1).max(64),
+    targetId: z.string().min(1).max(64),
+    sourceOutputPort: z.string().default('main'),
+    targetInputPort: z.string().default('main'),
+    sourcePortId: z.string().optional(),
+    targetPortId: z.string().optional(),
+    connectionType: z.enum(WORKFLOW_CONNECTION_TYPES).default('sequential'),
+    displayOrder: z.number().int().min(0).default(0),
+    enabled: z.boolean().default(true),
+    settings: WorkflowConnectionSettingsSchema.default({}),
+    dataMapping: z.record(z.string()).default({}),
+    createdAt: z.string().optional(),
+    updatedAt: z.string().optional(),
+  })
+  .passthrough();
 
 export const WorkflowCreateSchema = z.object({
   name: z.string().min(1).max(120),
@@ -80,8 +130,8 @@ export const WorkflowCreateSchema = z.object({
   folderId: z.string().nullable().optional(),
   status: z.enum(WORKFLOW_STATUSES).default('draft'),
   tags: z.array(z.string().max(40)).max(20).default([]),
-  nodes: z.array(WorkflowNodeDtoSchema).max(200).default([]),
-  connections: z.array(WorkflowConnectionDtoSchema).max(400).default([]),
+  nodes: z.array(WorkflowNodeDtoSchema).default([]),
+  connections: z.array(WorkflowConnectionDtoSchema).default([]),
 });
 
 export const WorkflowUpdateSchema = WorkflowCreateSchema.partial().extend({

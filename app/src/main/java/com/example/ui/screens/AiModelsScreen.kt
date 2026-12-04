@@ -733,8 +733,10 @@ fun AiModelsScreen(
                 fontWeight = FontWeight.Bold,
               )
               StatusPill(
-                label = "${directApiState.availableModels.size} available",
-                tone = PillTone.PRIMARY,
+                label =
+                  if (directApiState.isPartialResult) "${directApiState.availableModels.size} partial"
+                  else "${directApiState.availableModels.size} available",
+                tone = if (directApiState.isPartialResult) PillTone.WARNING else PillTone.PRIMARY,
                 modifier = Modifier.testTag("ai_available_models_count"),
               )
             }

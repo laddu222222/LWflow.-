@@ -132,8 +132,8 @@ fun findAncestorIdsForRoute(
 
 /**
  * Exact 24 non-duplicate left drawer items per Android Master Prompt Section 5.3 with
- * rich 2-4 level nested hierarchies. Never duplicates the 5 bottom navigation tabs
- * (Home, Workflows, AI, Chrome, App Integration Hub).
+ * rich 2-4 level nested hierarchies. Never duplicates the 6 bottom navigation tabs
+ * (Home, Workflows, AI, App Integration, Chrome, Terminal).
  */
 fun getExactDrawerMenuTree(): List<DrawerMenuItem> =
   listOf(
@@ -260,7 +260,6 @@ fun getExactDrawerMenuTree(): List<DrawerMenuItem> =
       children =
         listOf(
           DrawerMenuItem("api_overview", "API Overview", Icons.Filled.Api, LwflowRoutes.DEVELOPER_TOOLS),
-          DrawerMenuItem("api_terminal", "Linux Sandbox Terminal", Icons.Filled.Terminal, LwflowRoutes.TERMINAL),
           DrawerMenuItem("api_keys", "API Keys", Icons.Filled.Key, LwflowRoutes.DEVELOPER_TOOLS),
           DrawerMenuItem("api_docs", "API Documentation", Icons.Filled.Description, LwflowRoutes.DEVELOPER_TOOLS),
         ),

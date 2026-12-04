@@ -120,6 +120,7 @@ internal fun ChromeAutomationModeContent(
   onCopied: () -> Unit,
   onNavigateTargetUrl: (String) -> Unit = {},
   onDispatchCloudBrowserPlan: () -> Unit = {},
+  onNotifyUser: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val isHomePage = activeTab.url == CHROME_HOME_URL
@@ -264,30 +265,41 @@ internal fun ChromeAutomationModeContent(
                           ) { raw ->
                             extractedDomJson = raw ?: "{\"status\":\"evaluated\"}"
                           }
+                          onMarkTaskStepDone(step.id)
                         } else {
-                          extractedDomJson =
-                            JSONObject()
-                              .put("targetUrl", plan.targetUrl)
-                              .put("status", "step_executed_on_tab")
-                              .toString(2)
+                          onNotifyUser("Load '${plan.targetUrl}' in Browser mode first, or run this plan on Cloud Playwright Server.")
                         }
-                        onMarkTaskStepDone(step.id)
                       }
                       step.id == "step_snap" || step.action.contains("Snapshot", ignoreCase = true) -> {
                         if (wv != null && wv.width > 0 && wv.height > 0 && !isHomePage) {
                           val bmp = Bitmap.createBitmap(wv.width.coerceAtMost(1080), wv.height.coerceAtMost(1440), Bitmap.Config.ARGB_8888)
                           wv.draw(Canvas(bmp))
                           capturedBitmap = bmp
+                          onMarkTaskStepDone(step.id)
+                        } else {
+                          onNotifyUser("Open a live webpage in Browser mode before capturing a snapshot.")
                         }
-                        onMarkTaskStepDone(step.id)
                       }
                       else -> {
                         if (wv != null && !isHomePage) {
-                          wv.evaluateJavascript("document.title + ' @ ' + window.location.href") { raw ->
-                            extractedDomJson = raw
+                          wv.evaluateJavascript(
+                            """
+                            (function(){
+                              return JSON.stringify({
+                                title: document.title || '',
+                                url: window.location.href || '',
+                                headingsCount: document.querySelectorAll('h1,h2,h3').length,
+                                interactiveCount: document.querySelectorAll('button,a,input,form').length
+                              });
+                            })();
+                            """.trimIndent()
+                          ) { raw ->
+                            extractedDomJson = raw ?: "{\"status\":\"inspected\"}"
                           }
+                          onMarkTaskStepDone(step.id)
+                        } else {
+                          onNotifyUser("Open a live webpage in Browser mode first (or run on Cloud Playwright Server).")
                         }
-                        onMarkTaskStepDone(step.id)
                       }
                     }
                   }
@@ -611,9 +623,25 @@ internal fun ChromeAutomationModeContent(
           onClick = {
             val wv = webViewRef
             if (wv != null && !isHomePage) {
-              wv.evaluateJavascript("document.title") { }
+              wv.evaluateJavascript(
+                """
+                (function(){
+                  return JSON.stringify({
+                    approvedStep: ${JSONObject.quote(step.action)},
+                    url: window.location.href || '',
+                    title: document.title || '',
+                    formsCount: document.querySelectorAll('form').length,
+                    buttonsCount: document.querySelectorAll('button,input[type="submit"]').length
+                  });
+                })();
+                """.trimIndent()
+              ) { raw ->
+                extractedDomJson = raw ?: "{\"approvedStep\":${JSONObject.quote(step.action)}}"
+              }
+              onMarkTaskStepDone(step.id)
+            } else {
+              onNotifyUser("Load a live webpage in Browser mode before approving page actions, or use Cloud Playwright Server.")
             }
-            onMarkTaskStepDone(step.id)
             pendingGuardrailStep = null
           }
         ) { Text("Approve Step") }

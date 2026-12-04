@@ -2,11 +2,11 @@ package com.example.domain.engine
 
 import android.util.Log
 import com.example.data.remote.ai.AiAttachmentPayload
+import com.example.data.remote.ai.AiCatalogModel
 import com.example.data.remote.ai.AiChatTurn
 import com.example.data.remote.ai.AiModelService
-import com.example.data.remote.ai.AiProviderRegistry
-import com.example.data.remote.ai.NoConnectedAiModelException
 import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiProtocol
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowDocument
@@ -237,18 +237,17 @@ data class AiWorkflowEditResult(
 object AiWorkflowGenerator {
   private const val TAG = "AiWorkflowGenerator"
 
-  private fun extractJsonObject(raw: String): JSONObject {
-    val trimmed = raw.trim()
-      .removePrefix("```json")
-      .removePrefix("```JSON")
-      .removePrefix("```")
-      .removeSuffix("```")
-      .trim()
-    val start = trimmed.indexOf('{')
-    val end = trimmed.lastIndexOf('}')
-    val slice = if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
-    return JSONObject(slice)
-  }
+  private fun extractJsonObject(raw: String): JSONObject =
+    when (val inspection = WorkflowJsonValidation.inspectJsonObject(raw)) {
+      is JsonObjectInspection.Complete -> inspection.json
+      is JsonObjectInspection.Truncated ->
+        throw SafeWorkflowAiException(
+          userMessage = "The AI response was cut off before completing the workflow JSON. Please try again.",
+          diagnosticReason = "Truncated JSON: ${inspection.reason}",
+        )
+      is JsonObjectInspection.Invalid ->
+        throw SafeWorkflowAiException(inspection.reason)
+    }
 
   suspend fun enhancePromptWithAi(
     aiModelService: AiModelService,
@@ -256,13 +255,24 @@ object AiWorkflowGenerator {
     input: String,
     preferredModel: String? = null,
     privacyRedactionEnabled: Boolean = true,
+    liveCatalog: List<AiCatalogModel> = emptyList(),
+    liveCatalogBaseUrl: String = "",
+    liveCatalogProtocol: AiProtocol? = null,
   ): Result<EnhancedPromptResult> {
     val clean = sanitizePromptText(input.trim(), privacyRedactionEnabled)
     if (clean.isEmpty()) {
       return Result.failure(IllegalArgumentException("Enter a prompt draft before enhancing."))
     }
     val resolvedModel =
-      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
+      WorkflowJsonValidation.verifyChatModelForWorkflow(
+        aiModelService = aiModelService,
+        models = models,
+        preferredModel = preferredModel,
+        liveCatalog = liveCatalog,
+        liveCatalogBaseUrl = liveCatalogBaseUrl,
+        liveCatalogProtocol = liveCatalogProtocol,
+      ).getOrElse { return Result.failure(it) }
+
     val systemPrompt =
       """
       You are LWflow's AI Prompt Enhancer. Rewrite the user's automation idea into a clear, safe, structured workflow specification.
@@ -278,32 +288,27 @@ object AiWorkflowGenerator {
       """.trimIndent()
 
     return try {
-      val response =
-        aiModelService.generateWithConfiguredModel(
+      val (modelUsed, enhanced) =
+        WorkflowJsonValidation.generateValidatedJsonWithRecovery(
+          aiModelService = aiModelService,
           models = models,
-          preferredIdOrName = resolvedModel.id,
+          resolvedModel = resolvedModel,
           systemPrompt = systemPrompt,
-          messages =
-            listOf(
-              AiChatTurn(
-                isUser = true,
-                text = "Rewrite and structure this workflow request without deleting user intent:\n\"\"\"$clean\"\"\"",
-              )
-            ),
+          userPrompt = "Rewrite and structure this workflow request without deleting user intent:\n\"\"\"$clean\"\"\"",
+          responseJsonSchema = WorkflowJsonValidation.promptEnhanceResponseSchema(),
+          initialMaxTokens = 1800,
           temperature = 0.2f,
-          maxTokens = 1400,
-          expectJson = true,
-        ).getOrElse { return Result.failure(it) }
+        ) { jsonSlice ->
+          parseEnhancedPromptJson(clean, jsonSlice, resolvedModel.modelName)
+        }.getOrElse { return Result.failure(it) }
 
-      Result.success(parseEnhancedPromptJson(clean, response.text, response.modelUsed))
+      Result.success(enhanced.copy(sourceNote = "Enhanced by $modelUsed"))
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       Log.e(TAG, "Prompt enhancement failed for ${resolvedModel.modelName}", e)
       Result.failure(
-        IllegalStateException(
-          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed enhancing prompt.")
-        )
+        SafeWorkflowAiException(WorkflowJsonValidation.formatSafeUserError(e), e.localizedMessage.orEmpty(), e)
       )
     }
   }
@@ -316,14 +321,27 @@ object AiWorkflowGenerator {
     connectedAccounts: List<ConnectedAccount>,
     attachments: List<String> = emptyList(),
     privacyRedactionEnabled: Boolean = true,
+    liveCatalog: List<AiCatalogModel> = emptyList(),
+    liveCatalogBaseUrl: String = "",
+    liveCatalogProtocol: AiProtocol? = null,
   ): Result<GeneratedWorkflowProposal> {
     val clean = sanitizePromptText(prompt.trim(), privacyRedactionEnabled)
     if (clean.isEmpty()) {
       return Result.failure(IllegalArgumentException("Describe a workflow first."))
     }
     val resolvedModel =
-      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
+      WorkflowJsonValidation.verifyChatModelForWorkflow(
+        aiModelService = aiModelService,
+        models = models,
+        preferredModel = preferredModel,
+        liveCatalog = liveCatalog,
+        liveCatalogBaseUrl = liveCatalogBaseUrl,
+        liveCatalogProtocol = liveCatalogProtocol,
+      ).getOrElse { return Result.failure(it) }
+
     val connectedIds = connectedAccounts.map { it.integrationId }.distinct().joinToString(", ").ifBlank { "none" }
+    val supportedIntegrationIds =
+      WorkflowJsonValidation.supportedIntegrationIds(connectedAccounts).sorted().joinToString(", ")
     val attachContext =
       if (attachments.isNotEmpty()) "\nAttached references: ${attachments.joinToString(", ")}" else ""
     val allowedNodeTypes = WorkflowNodeType.entries.joinToString(", ") { it.wireValue }
@@ -332,7 +350,8 @@ object AiWorkflowGenerator {
       You are LWflow's AI Workflow Architect. Convert natural-language requests into a valid directed automation pipeline JSON.
       Always start step 1 with a trigger_* type. Keep endpoint URLs HTTPS-only and never fabricate secret tokens.
       Allowed nodeType values: $allowedNodeTypes
-      Return ONLY valid JSON with keys:
+      Supported integrationId values (or "" for built-in logic/transform/trigger steps): $supportedIntegrationIds
+      Return ONLY one complete, valid JSON object matching:
       {
         "title": "string",
         "description": "string",
@@ -342,7 +361,7 @@ object AiWorkflowGenerator {
             "id": "node_1",
             "label": "string",
             "nodeType": "trigger_manual",
-            "integrationId": "string",
+            "integrationId": "",
             "configSummary": "string",
             "endpointOrExpression": "string",
             "payloadTemplate": "{}"
@@ -354,29 +373,29 @@ object AiWorkflowGenerator {
       """.trimIndent()
 
     return try {
-      val response =
-        aiModelService.generateWithConfiguredModel(
+      val (modelUsed, parsedProposal) =
+        WorkflowJsonValidation.generateValidatedJsonWithRecovery(
+          aiModelService = aiModelService,
           models = models,
-          preferredIdOrName = resolvedModel.id,
+          resolvedModel = resolvedModel,
           systemPrompt = systemPrompt,
-          messages =
-            listOf(
-              AiChatTurn(
-                isUser = true,
-                text = "User goal: $clean$attachContext\nConnected workspace apps: $connectedIds\nReturn an executable multi-step LWflow pipeline JSON.",
-              )
-            ),
+          userPrompt = "User goal: $clean$attachContext\nConnected workspace apps: $connectedIds\nReturn an executable multi-step LWflow pipeline JSON.",
+          responseJsonSchema = WorkflowJsonValidation.workflowProposalResponseSchema(),
+          initialMaxTokens = 4096,
           temperature = 0.2f,
-          maxTokens = 2400,
-          expectJson = true,
-        ).getOrElse { return Result.failure(it) }
+        ) { jsonSlice ->
+          parseWorkflowProposalJson(
+            originalPrompt = clean,
+            modelId = resolvedModel.modelName,
+            jsonRaw = jsonSlice,
+            connectedAccounts = connectedAccounts,
+          )
+        }.getOrElse { return Result.failure(it) }
 
       Result.success(
-        parseWorkflowProposalJson(
-          originalPrompt = clean,
-          modelId = response.modelUsed,
-          jsonRaw = response.text,
-          connectedAccounts = connectedAccounts,
+        parsedProposal.copy(
+          modelUsed = modelUsed,
+          sourceNote = "Generated by $modelUsed",
         )
       )
     } catch (e: CancellationException) {
@@ -384,9 +403,7 @@ object AiWorkflowGenerator {
     } catch (e: Exception) {
       Log.e(TAG, "Workflow generation failed for ${resolvedModel.modelName}", e)
       Result.failure(
-        IllegalStateException(
-          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed generating workflow proposal.")
-        )
+        SafeWorkflowAiException(WorkflowJsonValidation.formatSafeUserError(e), e.localizedMessage.orEmpty(), e)
       )
     }
   }
@@ -398,9 +415,19 @@ object AiWorkflowGenerator {
     workflow: WorkflowDocument?,
     preferredModel: String? = null,
     privacyRedactionEnabled: Boolean = true,
+    liveCatalog: List<AiCatalogModel> = emptyList(),
+    liveCatalogBaseUrl: String = "",
+    liveCatalogProtocol: AiProtocol? = null,
   ): Result<AiErrorDiagnosis> {
     val resolvedModel =
-      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
+      WorkflowJsonValidation.verifyChatModelForWorkflow(
+        aiModelService = aiModelService,
+        models = models,
+        preferredModel = preferredModel,
+        liveCatalog = liveCatalog,
+        liveCatalogBaseUrl = liveCatalogBaseUrl,
+        liveCatalogProtocol = liveCatalogProtocol,
+      ).getOrElse { return Result.failure(it) }
     val stepsSummary =
       execution.parsedNodeResults().joinToString("\n") { step ->
         val err = sanitizePromptText(step.errorMessage ?: "none", privacyRedactionEnabled)
@@ -427,39 +454,34 @@ object AiWorkflowGenerator {
       """.trimIndent()
 
     return try {
-      val response =
-        aiModelService.generateWithConfiguredModel(
+      val (_, diagnosis) =
+        WorkflowJsonValidation.generateValidatedJsonWithRecovery(
+          aiModelService = aiModelService,
           models = models,
-          preferredIdOrName = resolvedModel.id,
+          resolvedModel = resolvedModel,
           systemPrompt = systemPrompt,
-          messages =
-            listOf(
-              AiChatTurn(
-                isUser = true,
-                text =
-                  """
-                  Workflow: ${execution.workflowName} (id=${execution.workflowId}, version=${workflow?.version ?: 1})
-                  Execution Status: ${execution.status}
-                  Error Summary: $errSummary
-                  Steps:
-                  $stepsSummary
-                  """.trimIndent(),
-              )
-            ),
+          userPrompt =
+            """
+            Workflow: ${execution.workflowName} (id=${execution.workflowId}, version=${workflow?.version ?: 1})
+            Execution Status: ${execution.status}
+            Error Summary: $errSummary
+            Steps:
+            $stepsSummary
+            """.trimIndent(),
+          responseJsonSchema = WorkflowJsonValidation.errorDiagnosisResponseSchema(),
+          initialMaxTokens = 1800,
           temperature = 0.1f,
-          maxTokens = 1400,
-          expectJson = true,
-        ).getOrElse { return Result.failure(it) }
+        ) { jsonSlice ->
+          parseErrorDiagnosisJson(execution, jsonSlice)
+        }.getOrElse { return Result.failure(it) }
 
-      Result.success(parseErrorDiagnosisJson(execution, response.text))
+      Result.success(diagnosis)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       Log.e(TAG, "AI error diagnosis failed for ${resolvedModel.modelName}", e)
       Result.failure(
-        IllegalStateException(
-          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed diagnosing execution.")
-        )
+        SafeWorkflowAiException(WorkflowJsonValidation.formatSafeUserError(e), e.localizedMessage.orEmpty(), e)
       )
     }
   }
@@ -502,13 +524,19 @@ object AiWorkflowGenerator {
     val json = extractJsonObject(jsonRaw)
     val title = json.optString("title").trim().ifBlank { "AI Automation Draft" }
     val description = json.optString("description").trim().ifBlank { originalPrompt }
+    val supportedIntegrations = WorkflowJsonValidation.supportedIntegrationIds(connectedAccounts)
     val reqAppsArr = json.optJSONArray("requiredAppIds")
     val requiredApps =
       buildList {
         if (reqAppsArr != null) {
           for (i in 0 until reqAppsArr.length()) {
-            val id = reqAppsArr.optString(i).trim().lowercase()
-            if (id.isNotEmpty()) add(id)
+            val normalized =
+              WorkflowJsonValidation.normalizeAndValidateIntegrationId(
+                rawIntegrationId = reqAppsArr.optString(i),
+                supportedIds = supportedIntegrations,
+                contextLabel = "requiredAppIds",
+              )
+            if (normalized.isNotEmpty()) add(normalized)
           }
         }
       }.distinct()
@@ -526,22 +554,33 @@ object AiWorkflowGenerator {
 
     val stepsArr = json.optJSONArray("steps")
     val nodes = mutableListOf<WorkflowNode>()
+    val seenNodeIds = mutableSetOf<String>()
     if (stepsArr != null) {
       for (i in 0 until stepsArr.length().coerceAtMost(20)) {
         val obj = stepsArr.optJSONObject(i) ?: continue
-        val rawType = obj.optString("nodeType")
-        var type = WorkflowNodeType.fromWire(rawType)
+        var type =
+          WorkflowJsonValidation.resolveRegisteredNodeType(
+            rawNodeType = obj.optString("nodeType"),
+            rawCatalogId = obj.optString("catalogId"),
+          )
         if (i == 0 && !type.isTrigger) {
           type = WorkflowNodeType.TRIGGER_MANUAL
         }
-        val id = obj.optString("id").trim().ifBlank { "node_${i + 1}" }
+        val baseId = obj.optString("id").trim().ifBlank { "node_${i + 1}" }
+        val id = if (seenNodeIds.add(baseId)) baseId else "${baseId}_${i + 1}".also { seenNodeIds.add(it) }
         val label = obj.optString("label").trim().ifBlank { type.label }
+        val integrationId =
+          WorkflowJsonValidation.normalizeAndValidateIntegrationId(
+            rawIntegrationId = obj.optString("integrationId"),
+            supportedIds = supportedIntegrations,
+            contextLabel = "step '$label'",
+          )
         nodes +=
           WorkflowNode(
             id = id,
             type = type,
             label = label,
-            integrationId = obj.optString("integrationId").trim(),
+            integrationId = integrationId,
             configSummary = obj.optString("configSummary").trim(),
             endpointOrExpression = obj.optString("endpointOrExpression").trim(),
             payloadTemplate = obj.optString("payloadTemplate").trim().ifBlank { "{}" },
@@ -552,7 +591,7 @@ object AiWorkflowGenerator {
     }
 
     if (nodes.isEmpty()) {
-      throw IllegalStateException("AI model returned a workflow without valid steps.")
+      throw SafeWorkflowAiException("The AI model returned a workflow without valid executable steps. Please try again.")
     }
 
     val edges =
@@ -1002,13 +1041,24 @@ object AiWorkflowGenerator {
     currentConnections: List<WorkflowConnection>,
     preferredModel: String? = null,
     privacyRedactionEnabled: Boolean = true,
+    connectedAccounts: List<ConnectedAccount> = emptyList(),
+    liveCatalog: List<AiCatalogModel> = emptyList(),
+    liveCatalogBaseUrl: String = "",
+    liveCatalogProtocol: AiProtocol? = null,
   ): Result<AiWorkflowEditResult> {
     val cleanInstruction = sanitizePromptText(instruction.trim(), privacyRedactionEnabled)
     if (cleanInstruction.isEmpty()) {
       return Result.failure(IllegalArgumentException("Describe how you want to modify this workflow."))
     }
     val resolved =
-      aiModelService.resolveUsableModel(models, preferredModel).getOrElse { return Result.failure(it) }
+      WorkflowJsonValidation.verifyChatModelForWorkflow(
+        aiModelService = aiModelService,
+        models = models,
+        preferredModel = preferredModel,
+        liveCatalog = liveCatalog,
+        liveCatalogBaseUrl = liveCatalogBaseUrl,
+        liveCatalogProtocol = liveCatalogProtocol,
+      ).getOrElse { return Result.failure(it) }
 
     val nodesJson =
       JSONArray().apply {
@@ -1038,13 +1088,16 @@ object AiWorkflowGenerator {
         }
       }
     val allowedNodeTypes = WorkflowNodeType.entries.joinToString(", ") { it.wireValue }
+    val supportedIntegrationIds =
+      WorkflowJsonValidation.supportedIntegrationIds(connectedAccounts).sorted().joinToString(", ")
     val systemPrompt =
       """
       You edit an existing LWflow workflow graph safely according to user instructions.
       Preserve existing node IDs and working nodes unless asked to remove or replace them.
       Node 1 MUST remain or start with a trigger_* nodeType. Never invent secrets; keep URLs HTTPS-only.
       Allowed nodeType values: $allowedNodeTypes
-      Return ONLY valid JSON:
+      Supported integrationId values (or "" for built-in logic/transform/trigger nodes): $supportedIntegrationIds
+      Return ONLY one valid JSON object:
       {
         "summary": "Brief description of changes applied",
         "nodes": [
@@ -1052,52 +1105,45 @@ object AiWorkflowGenerator {
             "id": "node_1",
             "label": "string",
             "nodeType": "trigger_manual",
-            "integrationId": "string",
+            "integrationId": "",
             "configSummary": "string",
             "endpointOrExpression": "string",
             "payloadTemplate": "{}"
           }
         ],
         "connections": [
-          { "id": "edge_1_2", "sourceId": "node_1", "targetId": "node_2", "conditionLabel": "" }
+          { "id": "edge_1_2", "sourceId": "node_1", "targetId": "node_2", "branchLabel": "main" }
         ]
       }
       """.trimIndent()
 
     return try {
-      val response =
-        aiModelService.generateWithConfiguredModel(
+      val (modelUsed, editResult) =
+        WorkflowJsonValidation.generateValidatedJsonWithRecovery(
+          aiModelService = aiModelService,
           models = models,
-          preferredIdOrName = resolved.id,
+          resolvedModel = resolved,
           systemPrompt = systemPrompt,
-          messages =
-            listOf(
-              AiChatTurn(
-                isUser = true,
-                text =
-                  "Instruction: $cleanInstruction\n\nCurrent nodes JSON:\n$nodesJson\n\nCurrent connections JSON:\n$edgesJson",
-              )
-            ),
+          userPrompt = "Instruction: $cleanInstruction\n\nCurrent nodes JSON:\n$nodesJson\n\nCurrent connections JSON:\n$edgesJson",
+          responseJsonSchema = WorkflowJsonValidation.workflowEditResponseSchema(),
+          initialMaxTokens = 4096,
           temperature = 0.2f,
-          maxTokens = 2800,
-          expectJson = true,
-        ).getOrElse { return Result.failure(it) }
+        ) { jsonSlice ->
+          parseEditedWorkflowJson(
+            jsonRaw = jsonSlice,
+            modelId = resolved.modelName,
+            existingNodes = currentNodes,
+            connectedAccounts = connectedAccounts,
+          )
+        }.getOrElse { return Result.failure(it) }
 
-      Result.success(
-        parseEditedWorkflowJson(
-          jsonRaw = response.text,
-          modelId = response.modelUsed,
-          existingNodes = currentNodes,
-        )
-      )
+      Result.success(editResult.copy(modelUsed = modelUsed))
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       Log.e(TAG, "AI workflow edit failed for ${resolved.modelName}", e)
       Result.failure(
-        IllegalStateException(
-          AiProviderRegistry.sanitizeErrorForUi(e.localizedMessage ?: "Failed editing workflow with AI.")
-        )
+        SafeWorkflowAiException(WorkflowJsonValidation.formatSafeUserError(e), e.localizedMessage.orEmpty(), e)
       )
     }
   }
@@ -1106,27 +1152,42 @@ object AiWorkflowGenerator {
     jsonRaw: String,
     modelId: String,
     existingNodes: List<WorkflowNode>,
+    connectedAccounts: List<ConnectedAccount> = emptyList(),
   ): AiWorkflowEditResult {
     val json = extractJsonObject(jsonRaw)
     val summary = json.optString("summary").trim().ifBlank { "Workflow updated by $modelId" }
-    val rawNodes = json.optJSONArray("nodes") ?: throw IllegalStateException("AI response did not include nodes.")
+    val rawNodes =
+      json.optJSONArray("nodes")
+        ?: throw SafeWorkflowAiException("The AI workflow edit response did not include workflow nodes. Please try again.")
     val existingById = existingNodes.associateBy { it.id }
+    val supportedIntegrations = WorkflowJsonValidation.supportedIntegrationIds(connectedAccounts)
 
     val updatedNodes = mutableListOf<WorkflowNode>()
     for (i in 0 until rawNodes.length().coerceAtMost(24)) {
       val obj = rawNodes.optJSONObject(i) ?: continue
       val id = obj.optString("id").trim().ifBlank { "node_${i + 1}" }
       val prev = existingById[id]
-      var type = WorkflowNodeType.fromWire(obj.optString("nodeType"))
+      var type =
+        WorkflowJsonValidation.resolveRegisteredNodeType(
+          rawNodeType = obj.optString("nodeType"),
+          rawCatalogId = obj.optString("catalogId"),
+        )
       if (i == 0 && !type.isTrigger) {
-        type = WorkflowNodeType.TRIGGER_MANUAL
+        type = if (prev?.type?.isTrigger == true) prev.type else WorkflowNodeType.TRIGGER_MANUAL
       }
+      val label = obj.optString("label").trim().ifBlank { prev?.label ?: type.label }
+      val integrationId =
+        WorkflowJsonValidation.normalizeAndValidateIntegrationId(
+          rawIntegrationId = obj.optString("integrationId"),
+          supportedIds = supportedIntegrations,
+          contextLabel = "node '$label'",
+        )
       updatedNodes +=
         WorkflowNode(
           id = id,
           type = type,
-          label = obj.optString("label").trim().ifBlank { prev?.label ?: type.label },
-          integrationId = obj.optString("integrationId").trim(),
+          label = label,
+          integrationId = integrationId,
           configSummary = obj.optString("configSummary").trim(),
           endpointOrExpression = obj.optString("endpointOrExpression").trim(),
           payloadTemplate = obj.optString("payloadTemplate").trim().ifBlank { "{}" },
@@ -1135,7 +1196,7 @@ object AiWorkflowGenerator {
         )
     }
     if (updatedNodes.isEmpty()) {
-      throw IllegalStateException("AI edit returned an empty workflow.")
+      throw SafeWorkflowAiException("The AI workflow edit returned an empty graph. Your existing workflow was kept unchanged.")
     }
 
     val validNodeIds = updatedNodes.map { it.id }.toSet()
@@ -1192,11 +1253,23 @@ object AiWorkflowGenerator {
     preferredModel: String? = null,
     privacyRedactionEnabled: Boolean = true,
     attachments: List<AiAttachmentPayload> = emptyList(),
+    liveCatalog: List<AiCatalogModel> = emptyList(),
+    liveCatalogBaseUrl: String = "",
+    liveCatalogProtocol: AiProtocol? = null,
   ): Result<String> {
     val clean = sanitizePromptText(userPrompt.trim(), privacyRedactionEnabled)
     if (clean.isEmpty() && attachments.isEmpty()) {
       return Result.failure(IllegalArgumentException("Enter a message or attach a file first."))
     }
+    val verified =
+      WorkflowJsonValidation.verifyChatModelForWorkflow(
+        aiModelService = aiModelService,
+        models = models,
+        preferredModel = preferredModel,
+        liveCatalog = liveCatalog,
+        liveCatalogBaseUrl = liveCatalogBaseUrl,
+        liveCatalogProtocol = liveCatalogProtocol,
+      ).getOrElse { return Result.failure(it) }
     val effectivePrompt = clean.ifBlank { "Please inspect the attached file(s) and summarize or help based on their contents." }
 
     val validHistory =
@@ -1213,11 +1286,12 @@ object AiWorkflowGenerator {
 
     return aiModelService.generateWithConfiguredModel(
       models = models,
-      preferredIdOrName = preferredModel,
+      preferredIdOrName = verified.id,
       systemPrompt = GENERAL_CHAT_SYSTEM_PROMPT,
       messages = validHistory + AiChatTurn(isUser = true, text = effectivePrompt, attachments = attachments),
       temperature = 0.7f,
       maxTokens = 2048,
+      strictModelMatch = true,
     ).map { it.text }
   }
 }

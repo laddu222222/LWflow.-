@@ -38,15 +38,7 @@ object WorkflowEngine {
       issues += WorkflowValidationIssue(null, "Workflow needs at least one Trigger node.", isBlocking = true)
     }
 
-    val nodeIds = nodes.map { it.id }.toSet()
-    connections.forEach { edge ->
-      if (edge.sourceId == edge.targetId) {
-        issues += WorkflowValidationIssue(edge.sourceId, "Self-loop connection detected on node.", isBlocking = true)
-      }
-      if (edge.sourceId !in nodeIds || edge.targetId !in nodeIds) {
-        issues += WorkflowValidationIssue(null, "Broken connection references a deleted node.", isBlocking = true)
-      }
-    }
+    issues += WorkflowGraphValidator.validateGraph(nodes, connections)
 
     // Reachability / orphan check when graph has more than 1 node
     if (nodes.size > 1) {
@@ -94,7 +86,6 @@ object WorkflowEngine {
               )
           }
         }
-        WorkflowNodeType.AI_MODEL,
         WorkflowNodeType.AI_AGENT -> {
           if (node.configSummary.isBlank() && node.payloadTemplate.isBlank()) {
             issues +=
@@ -105,27 +96,21 @@ object WorkflowEngine {
               )
           }
         }
+        WorkflowNodeType.AI_MODEL -> {
+          val cfgId =
+            if (node.configJson.isBlank() || node.configJson.trim() == "{}") ""
+            else runCatching { node.parsedConfigObject().optString("aiModelConfigId") }.getOrDefault("")
+          if (node.endpointOrExpression.isBlank() && cfgId.isBlank()) {
+            issues +=
+              WorkflowValidationIssue(
+                node.id,
+                "'${node.label}' should select a connected AI model.",
+                isBlocking = false,
+              )
+          }
+        }
         else -> Unit
       }
-    }
-
-    // Simple cycle detection (DFS)
-    val adjacency = connections.groupBy { it.sourceId }.mapValues { entry -> entry.value.map { it.targetId } }
-    val visiting = mutableSetOf<String>()
-    val visited = mutableSetOf<String>()
-    fun hasCycle(current: String): Boolean {
-      if (current in visiting) return true
-      if (current in visited) return false
-      visiting += current
-      for (next in adjacency[current].orEmpty()) {
-        if (hasCycle(next)) return true
-      }
-      visiting -= current
-      visited += current
-      return false
-    }
-    if (nodes.any { hasCycle(it.id) }) {
-      issues += WorkflowValidationIssue(null, "Workflow graph contains a cycle; use a Loop node instead of cyclic edges.", isBlocking = true)
     }
 
     return WorkflowValidationResult(issues)
@@ -139,13 +124,26 @@ object WorkflowEngine {
     val byId = nodes.associateBy { it.id }
     val inDegree = nodes.associate { it.id to 0 }.toMutableMap()
     val outgoing = mutableMapOf<String, MutableList<String>>()
-    for (edge in connections) {
+    val flowEdges = connections.filter { !it.parsedConnectionType().isAiResource && it.enabled }
+    for (edge in flowEdges) {
       if (edge.sourceId in byId && edge.targetId in byId && edge.sourceId != edge.targetId) {
         outgoing.getOrPut(edge.sourceId) { mutableListOf() }.add(edge.targetId)
         inDegree[edge.targetId] = (inDegree[edge.targetId] ?: 0) + 1
       }
     }
-    val queue = ArrayDeque(nodes.filter { (inDegree[it.id] ?: 0) == 0 }.sortedBy { if (it.type.isTrigger) 0 else 1 }.map { it.id })
+    val queue =
+      ArrayDeque(
+        nodes
+          .filter { (inDegree[it.id] ?: 0) == 0 }
+          .sortedBy {
+            when {
+              it.type.isTrigger -> 0
+              it.type.isAiResourceNode -> 2
+              else -> 1
+            }
+          }
+          .map { it.id }
+      )
     val ordered = mutableListOf<WorkflowNode>()
     val seen = mutableSetOf<String>()
     while (queue.isNotEmpty()) {
@@ -172,22 +170,35 @@ object WorkflowEngine {
     connections: List<WorkflowConnection>,
   ): List<WorkflowNode> {
     if (nodes.isEmpty()) return emptyList()
-    val ordered = topologicalOrder(nodes, connections)
+    val flowEdges = connections.filter { !it.parsedConnectionType().isAiResource }
+    val resourceEdges = connections.filter { it.parsedConnectionType().isAiResource }
+    val ordered = topologicalOrder(nodes, flowEdges)
     val layerById = mutableMapOf<String, Int>()
-    val incomingByTarget = connections.groupBy { it.targetId }.mapValues { entry -> entry.value.map { it.sourceId } }
+    val incomingFlowByTarget = flowEdges.groupBy { it.targetId }.mapValues { entry -> entry.value.map { it.sourceId } }
+    val outgoingResourceBySource = resourceEdges.groupBy { it.sourceId }.mapValues { entry -> entry.value.map { it.targetId } }
+
     for (node in ordered) {
-      val parents = incomingByTarget[node.id].orEmpty()
-      val layer = if (parents.isEmpty()) 0 else (parents.maxOfOrNull { layerById[it] ?: 0 } ?: 0) + 1
-      layerById[node.id] = layer
+      val flowParents = incomingFlowByTarget[node.id].orEmpty()
+      if (flowParents.isNotEmpty()) {
+        layerById[node.id] = (flowParents.maxOfOrNull { layerById[it] ?: 0 } ?: 0) + 1
+      } else if (!node.type.isAiResourceNode) {
+        layerById[node.id] = 0
+      }
     }
+    // Position AI resource nodes one column left of or directly in column 0 next to their consumer Agent
+    nodes.filter { it.id !in layerById }.forEach { resNode ->
+      val consumerLayer = outgoingResourceBySource[resNode.id].orEmpty().mapNotNull { layerById[it] }.minOrNull()
+      layerById[resNode.id] = (consumerLayer ?: 1).coerceAtLeast(1) - 1
+    }
+
     val rowCounterByLayer = mutableMapOf<Int, Int>()
     return nodes.map { node ->
       val layer = layerById[node.id] ?: 0
       val row = rowCounterByLayer[layer] ?: 0
       rowCounterByLayer[layer] = row + 1
       node.copy(
-        posX = 72f + layer * 230f,
-        posY = 96f + row * 165f,
+        posX = 72f + layer * 235f,
+        posY = 96f + row * 175f,
       )
     }
   }
