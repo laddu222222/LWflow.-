@@ -76,6 +76,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import com.example.domain.model.McpToolSummary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -486,7 +492,7 @@ private fun McpServerCard(
               Text("${result.durationMs}ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
               if (result.isError) {
                 OutlinedButton(
-                  onClick = { mcpTestResult = null },
+                  onClick = { onStartToolTest("") },
                   modifier = Modifier.defaultMinSize(minHeight = 32.dp),
                 ) {
                   Text("Dismiss", style = MaterialTheme.typography.labelSmall)
@@ -538,7 +544,7 @@ private fun McpToolDetailDialog(
     text = {
       Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(tool.description.ifBlank { "No description provided." }, style = MaterialTheme.typography.bodyMedium)
-        Divider()
+        HorizontalDivider()
         Text("Input Schema (JSON)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Surface(
           color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
