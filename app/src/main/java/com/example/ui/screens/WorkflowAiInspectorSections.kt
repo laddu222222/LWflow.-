@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 11590)
-Total output lines: 1080
-
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
@@ -369,7 +366,323 @@ fun AiAgentInspectorSetupSection(
               enabled = idx > 0,
               modifier = Modifier.size(48.dp).testTag("agent_model_up_${edge.id}"),
             ) {
-              Icon(Icons.Default.ArrowUpward, contentDescrip…3590 tokens truncated…     )
+              Icon(Icons.Default.ArrowUpward, contentDescription = "Move model up")
+            }
+            IconButton(
+              onClick = { onReorderConnection(edge.id, 1) },
+              enabled = idx < modelConnections.lastIndex,
+              modifier = Modifier.size(48.dp).testTag("agent_model_down_${edge.id}"),
+            ) {
+              Icon(Icons.Default.ArrowDownward, contentDescription = "Move model down")
+            }
+            OutlinedButton(
+              onClick = { onEditConnectionOverrides(edge) },
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_model_overrides_${edge.id}"),
+            ) {
+              Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(if (edge.settings.parameterOverrides != null) "Overrides *" else "Overrides")
+            }
+            if (modelNode != null) {
+              OutlinedButton(
+                onClick = { onOpenNode(modelNode) },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_model_open_${edge.id}"),
+              ) {
+                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Open")
+              }
+            }
+            IconButton(
+              onClick = { onRemoveConnection(edge.id) },
+              modifier = Modifier.size(48.dp).testTag("agent_model_disconnect_${edge.id}"),
+            ) {
+              Icon(Icons.Default.LinkOff, contentDescription = "Disconnect model", tint = MaterialTheme.colorScheme.error)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  FlowRow(
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    if (existingUnlinkedModelNodes.isNotEmpty()) {
+      OutlinedButton(
+        onClick = { showAddExistingModel = !showAddExistingModel },
+        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_link_existing_model_button"),
+      ) {
+        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("Link Existing Model Node")
+      }
+    }
+    OutlinedButton(
+      onClick = { showCreateNewModelNode = !showCreateNewModelNode },
+      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_create_model_node_button"),
+    ) {
+      Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+      Spacer(Modifier.width(4.dp))
+      Text("Create & Connect Model Node")
+    }
+  }
+
+  AnimatedVisibility(visible = showAddExistingModel && existingUnlinkedModelNodes.isNotEmpty()) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      existingUnlinkedModelNodes.forEach { mNode ->
+        OutlinedButton(
+          onClick = {
+            val nextRole = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
+            onAddTypedConnection(
+              mNode.id,
+              "ai_model",
+              agentNode.id,
+              "ai_model",
+              AiModelConnectionSettings(role = nextRole),
+            )
+            showAddExistingModel = false
+          },
+          modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_pick_model_${mNode.id}"),
+        ) {
+          Text("Connect ${mNode.label} (${mNode.endpointOrExpression.ifBlank { "AI Model" }})")
+        }
+      }
+    }
+  }
+
+  AnimatedVisibility(visible = showCreateNewModelNode) {
+    val usable = remember(aiModels) { aiModels.filter { it.isUsableForInference }.ifEmpty { aiModels } }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Text("Select a Provider Model for the New Node:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+      if (usable.isEmpty()) {
+        OutlinedButton(
+          onClick = {
+            val role = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
+            onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.AI_MODEL, null, role, null)
+            showCreateNewModelNode = false
+          },
+          modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+        ) {
+          Text("Create Blank AI Model Node & Connect")
+        }
+      } else {
+        usable.forEach { cfg ->
+          OutlinedButton(
+            onClick = {
+              val role = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
+              onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.AI_MODEL, cfg, role, null)
+              showCreateNewModelNode = false
+            },
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_create_from_cfg_${cfg.id}"),
+          ) {
+            Text("+ ${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})")
+          }
+        }
+      }
+    }
+  }
+
+  // ---- Connected Tools & MCP Tools ----
+  Text(
+    text = "Connected Tools & MCP Tools (${toolConnections.size})",
+    style = MaterialTheme.typography.titleSmall,
+    fontWeight = FontWeight.Bold,
+  )
+  toolConnections.forEach { edge ->
+    val srcNode = byId[edge.sourceId]
+    val isMcp = srcNode?.type == WorkflowNodeType.MCP_TOOL || edge.parsedConnectionType() == WorkflowConnectionType.MCP_TOOL
+    LwflowGlassCard(modifier = Modifier.fillMaxWidth().testTag("agent_tool_binding_${edge.id}")) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            StatusPill(
+              label = if (isMcp) "MCP" else "Tool",
+              tone = if (edge.enabled) PillTone.PRIMARY else PillTone.NEUTRAL,
+            )
+            Text(srcNode?.label ?: edge.sourceId, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+          Text(
+            text = "Scope: ${edge.settings.permissionScope} • ${if (edge.settings.requiresApproval) "Approval Required" else "Auto-allowed"}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(checked = edge.enabled, onCheckedChange = { onToggleConnectionEnabled(edge.id) })
+        IconButton(onClick = { onEditConnectionOverrides(edge) }, modifier = Modifier.size(48.dp)) {
+          Icon(Icons.Default.Tune, contentDescription = "Tool connection settings")
+        }
+        IconButton(onClick = { onRemoveConnection(edge.id) }, modifier = Modifier.size(48.dp)) {
+          Icon(Icons.Default.LinkOff, contentDescription = "Disconnect tool", tint = MaterialTheme.colorScheme.error)
+        }
+      }
+    }
+  }
+
+  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    OutlinedButton(
+      onClick = { showAddToolOrMcp = !showAddToolOrMcp },
+      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_add_tool_button"),
+    ) {
+      Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+      Spacer(Modifier.width(4.dp))
+      Text(if (showAddToolOrMcp) "Hide Tool Sources" else "Attach Tool / MCP")
+    }
+  }
+
+  AnimatedVisibility(visible = showAddToolOrMcp) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      existingUnlinkedToolNodes.forEach { tNode ->
+        OutlinedButton(
+          onClick = {
+            val isMcp = tNode.type == WorkflowNodeType.MCP_TOOL
+            onAddTypedConnection(
+              tNode.id,
+              if (isMcp) "mcp_tool" else "ai_tool",
+              agentNode.id,
+              if (isMcp) "mcp_tool" else "ai_tool",
+              AiModelConnectionSettings(requiresApproval = true),
+            )
+            showAddToolOrMcp = false
+          },
+          modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+        ) {
+          Text("Link ${tNode.label} (${tNode.type.label})")
+        }
+      }
+      val connectedMcp = mcpServers.filter { it.parsedStatus() == McpServerStatus.CONNECTED }
+      connectedMcp.forEach { srv ->
+        val enabledCount =
+          srv.parsedTools().count { selectedMcpToolIds.isEmpty() || "${srv.serverId}::${it.name}" in selectedMcpToolIds }
+        OutlinedButton(
+          onClick = {
+            onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MCP_TOOL, null, AiModelRole.PRIMARY, srv)
+            showAddToolOrMcp = false
+          },
+          modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_attach_mcp_${srv.serverId}"),
+        ) {
+          Text("+ Create MCP Node: ${srv.name} ($enabledCount tools ready)")
+        }
+      }
+    }
+  }
+
+  // ---- Connected Memory Nodes ----
+  Text(
+    text = "Connected Memory (${memoryConnections.size})",
+    style = MaterialTheme.typography.titleSmall,
+    fontWeight = FontWeight.Bold,
+  )
+  memoryConnections.forEach { edge ->
+    val memNode = byId[edge.sourceId]
+    LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(memNode?.label ?: edge.sourceId, style = MaterialTheme.typography.titleSmall)
+          Text(
+            text = "Namespace: ${edge.settings.memoryNamespace} • Mode: ${edge.settings.memoryMode} • Limit: ${edge.settings.retrievalLimit}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(checked = edge.enabled, onCheckedChange = { onToggleConnectionEnabled(edge.id) })
+        if (memNode != null) {
+          IconButton(onClick = { onOpenNode(memNode) }, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Default.OpenInNew, contentDescription = "Open memory node")
+          }
+        }
+        IconButton(onClick = { onRemoveConnection(edge.id) }, modifier = Modifier.size(48.dp)) {
+          Icon(Icons.Default.DeleteOutline, contentDescription = "Disconnect memory", tint = MaterialTheme.colorScheme.error)
+        }
+      }
+    }
+  }
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    existingUnlinkedMemoryNodes.forEach { memNode ->
+      OutlinedButton(
+        onClick = {
+          onAddTypedConnection(memNode.id, "ai_memory", agentNode.id, "ai_memory", AiModelConnectionSettings())
+        },
+        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+      ) {
+        Text("Link ${memNode.label}")
+      }
+    }
+    OutlinedButton(
+      onClick = {
+        onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MEMORY, null, AiModelRole.PRIMARY, null)
+      },
+      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_create_memory_node_button"),
+    ) {
+      Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+      Spacer(Modifier.width(4.dp))
+      Text("Create & Connect Memory Node")
+    }
+  }
+
+  // ---- Collapsible Advanced Routing & Guardrails ----
+  OutlinedButton(
+    onClick = { showAdvanced = !showAdvanced },
+    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_advanced_toggle"),
+  ) {
+    Icon(if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+    Spacer(Modifier.width(6.dp))
+    Text(if (showAdvanced) "Hide Advanced Routing & Guardrails" else "Advanced Routing, Fallback & Safety Limits")
+  }
+
+  AnimatedVisibility(visible = showAdvanced) {
+    LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Fallback on Retryable Errors", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Switches to next enabled model on timeout, rate-limit, or 5xx errors.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          Switch(
+            checked = routingPolicy.fallbackEnabled,
+            onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(fallbackEnabled = it)) },
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Opt-in Auto-Select Best Model", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Prioritizes role/capability matches (Vision, JSON, Fast) over manual order.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          Switch(
+            checked = routingPolicy.autoSelectModel,
+            onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(autoSelectModel = it)) },
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Structured JSON Output", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Instructs compatible models to emit strict JSON.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          Switch(
+            checked = routingPolicy.structuredOutput,
+            onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(structuredOutput = it)) },
+          )
         }
         Row(
           modifier = Modifier.fillMaxWidth(),
