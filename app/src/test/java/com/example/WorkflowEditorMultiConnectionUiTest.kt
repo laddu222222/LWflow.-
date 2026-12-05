@@ -1,9 +1,11 @@
 package com.example
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -13,11 +15,14 @@ import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionSettings
 import com.example.domain.model.AiModelConnectionStatus
+import com.example.domain.engine.NodeConfigurationEngine
+import com.example.domain.engine.WorkflowGraphValidator
 import com.example.domain.model.AiModelRole
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
 import com.example.ui.screens.WorkflowEditorScreen
+import com.example.ui.screens.NodeInspectorSheet
 import com.example.ui.theme.LWflowTheme
 import com.example.ui.viewmodel.WorkflowEditorState
 import org.junit.Assert.assertTrue
@@ -98,6 +103,96 @@ class WorkflowEditorMultiConnectionUiTest {
       connections = conns,
       selectedNodeId = "ag1",
     )
+  }
+
+  @Test
+  fun aiNodeSchemasExposePromptEnhancementAndAgentIdentityFields() {
+    val modelFields = NodeConfigurationEngine.schemaFor(WorkflowNodeType.AI_MODEL).parameters.associateBy { it.key }
+    val agentFields = NodeConfigurationEngine.schemaFor(WorkflowNodeType.AI_AGENT).parameters.associateBy { it.key }
+
+    assertTrue(modelFields.getValue("prompt").aiAssistField != null)
+    assertTrue(modelFields.getValue("systemPrompt").aiAssistField != null)
+    assertTrue(agentFields.getValue("systemMessage").aiAssistField != null)
+    assertTrue(agentFields.getValue("prompt").required)
+    assertTrue(agentFields.getValue("agentDescription").required.not())
+    assertTrue(agentFields.getValue("agentRole").required.not())
+  }
+
+  @Test
+  fun aiAgentRejectsMoreThanOnePrimaryModel() {
+    val agent = WorkflowNode("agent", WorkflowNodeType.AI_AGENT, "Agent")
+    val first = WorkflowNode("model1", WorkflowNodeType.AI_MODEL, "Primary 1")
+    val second = WorkflowNode("model2", WorkflowNodeType.AI_MODEL, "Primary 2")
+    val edges = listOf("model1", "model2").mapIndexed { index, sourceId ->
+      WorkflowConnection(
+        id = "edge$index",
+        sourceId = sourceId,
+        targetId = agent.id,
+        branchLabel = "ai_model",
+        sourcePortId = "ai_model",
+        targetPortId = "ai_model",
+        connectionType = "ai_model",
+        settings = AiModelConnectionSettings(role = AiModelRole.PRIMARY),
+      )
+    }
+
+    val issues = WorkflowGraphValidator.validateGraph(listOf(agent, first, second), edges)
+
+    assertTrue(issues.any { it.nodeId == agent.id && it.message.contains("only one enabled Primary model") })
+  }
+
+  @Test
+  fun everyNodeTypeUsesTheSameInspectorShell() {
+    val activeType = mutableStateOf(WorkflowNodeType.TRIGGER_MANUAL)
+    composeRule.setContent {
+      LWflowTheme {
+        val node = WorkflowNode(id = "inspected_${activeType.value.wireValue}", type = activeType.value, label = activeType.value.label)
+        NodeInspectorSheet(
+          node = node,
+          allNodes = listOf(node),
+          connections = emptyList(),
+          onDismiss = {},
+          onSaveNode = {},
+          onDeleteNode = {},
+          onAddConnection = { _, _, _ -> },
+          onRemoveConnection = {},
+        )
+      }
+    }
+
+    val sharedControls = listOf(
+      "inspector_tab_setup",
+      "inspector_tab_options",
+      "inspector_tab_test",
+      "inspector_tab_results",
+      "inspector_tab_help",
+      "inspector_header_execute_button",
+      "inspector_duplicate_button",
+      "inspector_delete_icon_button",
+      "inspector_close_button",
+      "inspector_reset_button",
+      "inspector_connect_node_button",
+      "inspector_apply_button",
+    )
+    WorkflowNodeType.entries.forEach { type ->
+      composeRule.runOnIdle { activeType.value = type }
+      composeRule.waitForIdle()
+      sharedControls.forEach { tag ->
+        assertTrue("Missing shared inspector control $tag for $type", composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty())
+      }
+    }
+    composeRule.runOnIdle { activeType.value = WorkflowNodeType.AI_AGENT }
+    composeRule.waitForIdle()
+    listOf(
+      "inspector_agent_identity_section",
+      "inspector_agent_instructions_section",
+      "agent_model_section",
+      "agent_tools_section",
+      "agent_memory_section",
+      "agent_execution_section",
+    ).forEach { tag ->
+      assertTrue("Missing AI Agent section $tag", composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty())
+    }
   }
 
   private fun sampleModels(): List<AiModelConfig> =

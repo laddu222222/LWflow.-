@@ -86,6 +86,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -229,6 +230,7 @@ fun WorkflowEditorScreen(
     Result.failure(IllegalStateException("Unsupported"))
   },
   onCreateConnectedResourceNode: (consumerNodeId: String, resourceType: WorkflowNodeType, aiModelConfig: AiModelConfig?, role: AiModelRole, mcpServer: McpServerConnection?) -> Unit = { _, _, _, _, _ -> },
+  onQuickAddAgentAttachment: (consumerNodeId: String, resourceType: WorkflowNodeType, role: AiModelRole) -> String? = { _, _, _ -> null },
   initialCanvasMode: Boolean = false,
   onAddCatalogItemWithOptions: ((NodeCatalogItem, connectFromSelected: Boolean) -> Unit)? = null,
   onToggleFavoriteCatalog: (String) -> Unit = {},
@@ -289,6 +291,17 @@ fun WorkflowEditorScreen(
   var pendingSourcePortTap by remember { mutableStateOf<Pair<String, String>?>(null) }
   var reconnectingEdgeId by remember { mutableStateOf<String?>(null) }
   var dropFeedbackMessage by remember { mutableStateOf<String?>(null) }
+  var pendingQuickAddedNodeId by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(editorState.nodes, pendingQuickAddedNodeId) {
+    val createdId = pendingQuickAddedNodeId
+    val createdNode = createdId?.let { id -> editorState.nodes.firstOrNull { it.id == id } }
+    if (createdNode != null) {
+      onSelectNode(createdNode.id)
+      inspectedNode = createdNode
+      pendingQuickAddedNodeId = null
+    }
+  }
 
   val selectedPrimaryNode =
     remember(editorState.nodes, editorState.selectedNodeId) {
@@ -587,21 +600,37 @@ fun WorkflowEditorScreen(
 
       editorState.validationResult?.let { validation ->
         if (validation.issues.isNotEmpty()) {
+          val hasBlockingIssues = validation.issues.any { it.isBlocking }
+          val bannerColor =
+            if (hasBlockingIssues) MaterialTheme.colorScheme.errorContainer
+            else MaterialTheme.colorScheme.secondaryContainer
+          val bannerContentColor =
+            if (hasBlockingIssues) MaterialTheme.colorScheme.onErrorContainer
+            else MaterialTheme.colorScheme.onSecondaryContainer
           Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            color =
-              if (validation.passed) MaterialTheme.colorScheme.tertiaryContainer
-              else MaterialTheme.colorScheme.errorContainer,
+            color = bannerColor,
+            contentColor = bannerContentColor,
             shape = MaterialTheme.shapes.small,
           ) {
             Column(modifier = Modifier.padding(10.dp)) {
+              Text(
+                text = if (hasBlockingIssues) "Cannot run yet" else "Needs attention",
+                style = MaterialTheme.typography.labelLarge,
+                color = bannerContentColor,
+              )
               validation.issues.take(3).forEach { issue ->
                 Text(
                   text = "• ${issue.message}",
                   style = MaterialTheme.typography.bodySmall,
-                  color =
-                    if (validation.passed) MaterialTheme.colorScheme.onTertiaryContainer
-                    else MaterialTheme.colorScheme.onErrorContainer,
+                  color = bannerContentColor,
+                )
+              }
+              if (validation.issues.size > 3) {
+                Text(
+                  text = "And ${validation.issues.size - 3} more",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = bannerContentColor,
                 )
               }
             }
@@ -636,6 +665,12 @@ fun WorkflowEditorScreen(
             // Center Interactive Visual Canvas
             val density = LocalDensity.current
             val byId = remember(editorState.nodes) { editorState.nodes.associateBy { it.id } }
+          val validationIssuesByNodeId =
+            remember(editorState.validationResult) {
+              editorState.validationResult?.issues.orEmpty()
+                .mapNotNull { issue -> issue.nodeId?.let { nodeId -> nodeId to issue } }
+                .groupBy({ it.first }, { it.second })
+            }
 
             fun screenPosForPort(node: WorkflowNode, portId: String, direction: PortDirection): Offset {
               val allPorts = WorkflowGraphValidator.portsForNode(node)
@@ -964,6 +999,11 @@ fun WorkflowEditorScreen(
                   panOffset = panOffset,
                   dragDeltaPx = dragDelta,
                   runtimeSnap = editorState.nodeRuntimeStates[node.id],
+                  validationIssues = validationIssuesByNodeId[node.id].orEmpty(),
+                  onQuickAddAgentAttachment = { consumerId, resourceType, role ->
+                    onQuickAddAgentAttachment(consumerId, resourceType, role)
+                      ?.also { createdId -> pendingQuickAddedNodeId = createdId }
+                  },
                   connectedOutPorts = connectedOut,
                   connectedInPorts = connectedIn,
                   hoveredInputTarget = hoveredInputTarget,

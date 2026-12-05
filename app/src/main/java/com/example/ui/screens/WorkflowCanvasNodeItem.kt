@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,6 +62,8 @@ import com.example.domain.model.NodePortSpec
 import com.example.domain.model.PortDirection
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
+import com.example.domain.model.AiModelRole
+import com.example.domain.model.WorkflowValidationIssue
 import com.example.domain.model.WorkflowPortType
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
@@ -120,7 +123,7 @@ fun n8nNodeMetrics(
 ): N8nNodeMetrics {
   return when (node.type.n8nArchetype()) {
     N8nNodeArchetype.TRIGGER -> N8nNodeMetrics(widthDp = 166f, bodyHeightDp = 84f, totalHeightDp = 84f)
-    N8nNodeArchetype.AI_AGENT -> N8nNodeMetrics(widthDp = 212f, bodyHeightDp = 92f, totalHeightDp = 106f)
+    N8nNodeArchetype.AI_AGENT -> N8nNodeMetrics(widthDp = 212f, bodyHeightDp = 92f, totalHeightDp = 124f)
     N8nNodeArchetype.AI_SUB_NODE -> N8nNodeMetrics(widthDp = 148f, bodyHeightDp = 72f, totalHeightDp = 108f)
     N8nNodeArchetype.LOGIC_BRANCH,
     N8nNodeArchetype.ERROR_HANDLER,
@@ -252,6 +255,8 @@ fun N8nCanvasNodeItem(
   panOffset: Offset,
   dragDeltaPx: Offset,
   runtimeSnap: NodeExecutionDebugSnapshot?,
+  validationIssues: List<WorkflowValidationIssue> = emptyList(),
+  onQuickAddAgentAttachment: (String, WorkflowNodeType, AiModelRole) -> String? = { _, _, _ -> null },
   connectedOutPorts: Set<String>,
   connectedInPorts: Set<String>,
   hoveredInputTarget: Pair<WorkflowNode, NodePortSpec>?,
@@ -308,6 +313,8 @@ fun N8nCanvasNodeItem(
   val borderColor =
     when {
       runtimeSnap?.status == CanvasNodeRuntimeStatus.FAILED -> MaterialTheme.colorScheme.error
+      validationIssues.any { it.isBlocking } -> MaterialTheme.colorScheme.error
+      validationIssues.isNotEmpty() -> MaterialTheme.colorScheme.secondary
       runtimeSnap?.status == CanvasNodeRuntimeStatus.RUNNING -> Color(0xFF06B6D4)
       runtimeSnap?.status == CanvasNodeRuntimeStatus.SUCCEEDED -> Color(0xFF22C55E)
       !node.enabled -> MaterialTheme.colorScheme.outlineVariant
@@ -436,6 +443,7 @@ fun N8nCanvasNodeItem(
               snapshot = runtimeSnap,
               nodeEnabled = node.enabled,
               modifier = Modifier.align(Alignment.TopEnd),
+              validationIssues = validationIssues,
             )
           }
         }
@@ -498,7 +506,7 @@ fun N8nCanvasNodeItem(
                   overflow = TextOverflow.Ellipsis,
                 )
               }
-              NodeRuntimeCornerIndicator(snapshot = runtimeSnap, nodeEnabled = node.enabled)
+              NodeRuntimeCornerIndicator(snapshot = runtimeSnap, nodeEnabled = node.enabled, validationIssues = validationIssues)
             }
 
             // Bottom n8n sub-node dock labels aligned over the 5 diamond ports
@@ -524,6 +532,54 @@ fun N8nCanvasNodeItem(
                   color = if (isLinked) tint else MaterialTheme.colorScheme.onSurfaceVariant,
                   textAlign = TextAlign.Center,
                   modifier = Modifier.width(34.dp),
+                )
+              }
+            }
+          }
+
+          // N8n-style quick-add controls sit just below each AI Agent sub-node socket.
+          aiAgentBottomPortOrder.forEachIndexed { index, portId ->
+            val resourceType =
+              when (portId) {
+                "ai_model" -> WorkflowNodeType.AI_MODEL
+                "ai_tool" -> WorkflowNodeType.ACTION_HTTP
+                "mcp_tool" -> WorkflowNodeType.MCP_TOOL
+                "ai_memory" -> WorkflowNodeType.MEMORY
+                else -> null
+              }
+            if (resourceType != null) {
+              val portTint =
+                when (portId) {
+                  "ai_model" -> Color(0xFFA855F7)
+                  "ai_tool" -> Color(0xFFF59E0B)
+                  "mcp_tool" -> Color(0xFF06B6D4)
+                  else -> Color(0xFF10B981)
+                }
+              val resourceLabel =
+                when (resourceType) {
+                  WorkflowNodeType.AI_MODEL -> "AI Model"
+                  WorkflowNodeType.ACTION_HTTP -> "Tool"
+                  WorkflowNodeType.MCP_TOOL -> "MCP Tool"
+                  else -> "Memory"
+                }
+              Box(
+                modifier =
+                  Modifier.offset(x = (28f + index * 39f - 11f).dp, y = (metrics.bodyHeightDp + 5f).dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(surfaceBg)
+                    .border(1.dp, portTint, CircleShape)
+                    .clickable(enabled = node.enabled) {
+                      onQuickAddAgentAttachment(node.id, resourceType, AiModelRole.PRIMARY)
+                    }
+                    .testTag("agent_quick_add_${node.id}_$portId"),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Add,
+                  contentDescription = "Add $resourceLabel node",
+                  tint = portTint,
+                  modifier = Modifier.size(14.dp),
                 )
               }
             }
@@ -569,6 +625,7 @@ fun N8nCanvasNodeItem(
               snapshot = runtimeSnap,
               nodeEnabled = node.enabled,
               modifier = Modifier.align(Alignment.BottomEnd),
+              validationIssues = validationIssues,
             )
           }
 
@@ -667,7 +724,7 @@ fun N8nCanvasNodeItem(
                     overflow = TextOverflow.Ellipsis,
                   )
                 }
-                NodeRuntimeCornerIndicator(snapshot = runtimeSnap, nodeEnabled = node.enabled)
+                NodeRuntimeCornerIndicator(snapshot = runtimeSnap, nodeEnabled = node.enabled, validationIssues = validationIssues)
               }
 
               // Inline right-aligned branch/port mini-labels for multi-output nodes (True/False, Done/Each, Tool, Err)
@@ -901,13 +958,25 @@ private fun NodeRuntimeCornerIndicator(
   snapshot: NodeExecutionDebugSnapshot?,
   nodeEnabled: Boolean,
   modifier: Modifier = Modifier,
+  validationIssues: List<WorkflowValidationIssue> = emptyList(),
 ) {
   val status =
     when {
       !nodeEnabled -> CanvasNodeRuntimeStatus.DISABLED
       snapshot != null -> snapshot.status
-      else -> return
+      else -> CanvasNodeRuntimeStatus.IDLE
     }
+
+  if (validationIssues.isNotEmpty() && status != CanvasNodeRuntimeStatus.FAILED) {
+    val isBlocking = validationIssues.any { it.isBlocking }
+    Icon(
+      imageVector = Icons.Default.WarningAmber,
+      contentDescription = "${validationIssues.size} configuration issues",
+      tint = if (isBlocking) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
+      modifier = modifier.size(16.dp),
+    )
+    return
+  }
   if (status == CanvasNodeRuntimeStatus.IDLE) return
 
   when (status) {

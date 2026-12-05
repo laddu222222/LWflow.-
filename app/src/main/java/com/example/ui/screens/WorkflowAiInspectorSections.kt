@@ -92,6 +92,8 @@ fun AiAgentInspectorSetupSection(
   var showAddExistingModel by remember { mutableStateOf(false) }
   var showCreateNewModelNode by remember { mutableStateOf(false) }
   var showAddToolOrMcp by remember { mutableStateOf(false) }
+  var showMemoryPicker by remember { mutableStateOf(false) }
+  var showKnowledgeUnavailable by remember { mutableStateOf(false) }
   var showAdvanced by remember { mutableStateOf(false) }
 
   val byId = remember(allNodes) { allNodes.associateBy { it.id } }
@@ -157,7 +159,96 @@ fun AiAgentInspectorSetupSection(
         memoryConnections.none { it.sourceId == candidate.id }
     }
 
-  // ---- Connected AI Models (1 Agent -> Unlimited AI Models) ----
+  // One horizontal resource launcher keeps the AI Agent's attach actions together.
+  Text("Create & Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+  Text(
+    "Attach compatible resources to this agent. Swipe horizontally to see every resource type on narrow screens.",
+    style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+  )
+  LazyRow(
+    modifier = Modifier.fillMaxWidth().testTag("agent_create_connect_row"),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    items(
+      listOf("AI Model", "Tool", "Memory", "MCP Tool", "Knowledge", "Others"),
+    ) { resource ->
+      val selected =
+        when (resource) {
+          "AI Model" -> showAddExistingModel || showCreateNewModelNode
+          "Tool", "MCP Tool", "Others" -> showAddToolOrMcp
+          "Memory" -> showMemoryPicker
+          else -> showKnowledgeUnavailable
+        }
+      Surface(
+        onClick = {
+          when (resource) {
+            "AI Model" -> showCreateNewModelNode = !showCreateNewModelNode
+            "Tool", "MCP Tool", "Others" -> showAddToolOrMcp = !showAddToolOrMcp
+            "Memory" -> showMemoryPicker = !showMemoryPicker
+            "Knowledge" -> showKnowledgeUnavailable = !showKnowledgeUnavailable
+          }
+        },
+        shape = MaterialTheme.shapes.medium,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.width(112.dp).height(68.dp).testTag("agent_resource_shortcut_${resource.lowercase().replace(' ', '_')}"),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+          Text(resource, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+      }
+    }
+  }
+
+  AnimatedVisibility(visible = showKnowledgeUnavailable) {
+    Surface(
+      color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+      shape = MaterialTheme.shapes.small,
+      modifier = Modifier.fillMaxWidth().testTag("agent_knowledge_unavailable"),
+    ) {
+      Text(
+        "Knowledge has an input port, but this app has no compatible Knowledge node or retrieval backend yet.",
+        modifier = Modifier.padding(12.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+
+  AnimatedVisibility(visible = showMemoryPicker) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      existingUnlinkedMemoryNodes.forEach { memNode ->
+        OutlinedButton(
+          onClick = {
+            onAddTypedConnection(memNode.id, "ai_memory", agentNode.id, "ai_memory", AiModelConnectionSettings())
+            showMemoryPicker = false
+          },
+          modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+        ) { Text("Connect ${memNode.label}") }
+      }
+      OutlinedButton(
+        onClick = {
+          onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MEMORY, null, AiModelRole.PRIMARY, null)
+          showMemoryPicker = false
+        },
+        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+      ) { Text("Create & Connect Memory Node") }
+    }
+  }
+
+  ExpandableInspectorSection(
+    title = "Model",
+    description = "Set the primary model and any supported fallback or specialized model connections.",
+    initiallyExpanded = true,
+    testTag = "agent_model_section",
+  ) {
+  // ---- Connected AI Models (one primary, optional fallbacks) ----
   Row(
     modifier = Modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.SpaceBetween,
@@ -170,7 +261,7 @@ fun AiAgentInspectorSetupSection(
         fontWeight = FontWeight.Bold,
       )
       Text(
-        text = "Ordered by priority. Attach any number of primary, fallback, reasoning, or vision models.",
+        text = "Choose one primary model. Additional connected models can act as fallbacks.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -254,6 +345,15 @@ fun AiAgentInspectorSetupSection(
               FilterChip(
                 selected = edge.settings.role == role,
                 onClick = {
+                  if (role == AiModelRole.PRIMARY) {
+                    modelConnections
+                      .filter { it.id != edge.id && it.settings.role == AiModelRole.PRIMARY }
+                      .forEach { previousPrimary ->
+                        onUpdateConnection(previousPrimary.id) { current ->
+                          current.copy(settings = current.settings.copy(role = AiModelRole.FALLBACK))
+                        }
+                      }
+                  }
                   onUpdateConnection(edge.id) { cur ->
                     cur.copy(settings = cur.settings.copy(role = role))
                   }
@@ -389,7 +489,14 @@ fun AiAgentInspectorSetupSection(
       }
     }
   }
+  }
 
+  ExpandableInspectorSection(
+    title = "Tools",
+    description = "Connect flow nodes or MCP tools and review their permission scopes.",
+    initiallyExpanded = false,
+    testTag = "agent_tools_section",
+  ) {
   // ---- Connected Tools & MCP Tools ----
   Text(
     text = "Connected Tools & MCP Tools (${toolConnections.size})",
@@ -477,7 +584,14 @@ fun AiAgentInspectorSetupSection(
       }
     }
   }
+  }
 
+  ExpandableInspectorSection(
+    title = "Memory",
+    description = "Connect memory stores used by this agent during execution.",
+    initiallyExpanded = false,
+    testTag = "agent_memory_section",
+  ) {
   // ---- Connected Memory Nodes ----
   Text(
     text = "Connected Memory (${memoryConnections.size})",
@@ -534,7 +648,14 @@ fun AiAgentInspectorSetupSection(
       Text("Create & Connect Memory Node")
     }
   }
+  }
 
+  ExpandableInspectorSection(
+    title = "Execution",
+    description = "Configure model routing, safety limits, structured output, and human approval.",
+    initiallyExpanded = false,
+    testTag = "agent_execution_section",
+  ) {
   // ---- Collapsible Advanced Routing & Guardrails ----
   OutlinedButton(
     onClick = { showAdvanced = !showAdvanced },
@@ -626,6 +747,7 @@ fun AiAgentInspectorSetupSection(
         }
       }
     }
+  }
   }
 }
 
@@ -768,83 +890,103 @@ fun ModelParametersEditorBlock(
   params: AiModelParameters,
   onChange: (AiModelParameters) -> Unit,
 ) {
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
   Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     if (support.temperature) {
       OutlinedTextField(
         value = params.temperature?.toString() ?: "",
         onValueChange = { onChange(params.copy(temperature = it.toFloatOrNull()?.coerceIn(0f, 2f))) },
-        label = { Text("Temperature") },
+        label = { Text("Temperature (Optional)") },
         placeholder = { Text("0.3") },
         singleLine = true,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.fillMaxWidth(),
       )
     }
     if (support.maxTokens) {
       OutlinedTextField(
         value = params.maxTokens?.toString() ?: "",
         onValueChange = { onChange(params.copy(maxTokens = it.filter(Char::isDigit).toIntOrNull())) },
-        label = { Text("Max Tokens") },
+        label = { Text("Max Tokens (Optional)") },
         placeholder = { Text("1400") },
         singleLine = true,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.fillMaxWidth(),
       )
     }
-  }
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     if (support.topP) {
       OutlinedTextField(
         value = params.topP?.toString() ?: "",
         onValueChange = { onChange(params.copy(topP = it.toFloatOrNull()?.coerceIn(0f, 1f))) },
-        label = { Text("Top P") },
+        label = { Text("Top P (Optional)") },
         singleLine = true,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.fillMaxWidth(),
       )
     }
     if (support.topK) {
       OutlinedTextField(
         value = params.topK?.toString() ?: "",
         onValueChange = { onChange(params.copy(topK = it.filter(Char::isDigit).toIntOrNull())) },
-        label = { Text("Top K") },
+        label = { Text("Top K (Optional)") },
         singleLine = true,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.fillMaxWidth(),
       )
     }
-  }
-  if (support.frequencyPenalty || support.presencePenalty) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      if (support.frequencyPenalty) {
+    if (support.frequencyPenalty) {
         OutlinedTextField(
           value = params.frequencyPenalty?.toString() ?: "",
           onValueChange = { onChange(params.copy(frequencyPenalty = it.toFloatOrNull()?.coerceIn(-2f, 2f))) },
-          label = { Text("Freq Penalty") },
+          label = { Text("Frequency Penalty (Optional)") },
           singleLine = true,
-          modifier = Modifier.weight(1f),
+          modifier = Modifier.fillMaxWidth(),
         )
-      }
-      if (support.presencePenalty) {
+    }
+    if (support.presencePenalty) {
         OutlinedTextField(
           value = params.presencePenalty?.toString() ?: "",
           onValueChange = { onChange(params.copy(presencePenalty = it.toFloatOrNull()?.coerceIn(-2f, 2f))) },
-          label = { Text("Pres Penalty") },
+          label = { Text("Presence Penalty (Optional)") },
           singleLine = true,
-          modifier = Modifier.weight(1f),
+          modifier = Modifier.fillMaxWidth(),
         )
+    }
+    if (support.stopSequences) {
+      OutlinedTextField(
+        value = params.stopSequences.joinToString("\n"),
+        onValueChange = { raw -> onChange(params.copy(stopSequences = raw.lines().map { it.trim() }.filter { it.isNotEmpty() })) },
+        label = { Text("Stop Sequences (Optional)") },
+        placeholder = { Text("One stop sequence per line") },
+        minLines = 2,
+        maxLines = 4,
+        modifier = Modifier.fillMaxWidth().testTag("model_param_stop_sequences"),
+      )
+    }
+    if (support.seed) {
+      OutlinedTextField(
+        value = params.seed?.toString().orEmpty(),
+        onValueChange = { onChange(params.copy(seed = it.filter(Char::isDigit).toIntOrNull())) },
+        label = { Text("Seed (Optional)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("model_param_seed"),
+      )
+    }
+    if (support.streaming) {
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Streaming (Optional)", style = MaterialTheme.typography.bodySmall)
+        Switch(checked = params.streaming == true, onCheckedChange = { onChange(params.copy(streaming = it)) })
       }
     }
-  }
   if (support.jsonMode) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text("JSON Response Mode", style = MaterialTheme.typography.bodySmall)
+      Text("JSON Response Mode (Optional)", style = MaterialTheme.typography.bodySmall)
       Switch(
         checked = params.jsonMode == true,
         onCheckedChange = { onChange(params.copy(jsonMode = it)) },
       )
     }
+  }
   }
 }
 
@@ -935,6 +1077,9 @@ fun ConnectionOverridesDialog(
               params.topK != null ||
               params.frequencyPenalty != null ||
               params.presencePenalty != null ||
+              params.stopSequences.isNotEmpty() ||
+              params.seed != null ||
+              params.streaming != null ||
               params.jsonMode != null
           onSave(
             connection.copy(

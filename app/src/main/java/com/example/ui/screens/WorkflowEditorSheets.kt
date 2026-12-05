@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -40,6 +42,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -90,6 +94,7 @@ import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
 import com.example.ui.viewmodel.NodeExecutionDebugSnapshot
+import com.example.ui.viewmodel.CanvasNodeRuntimeStatus
 import org.json.JSONObject
 
 private enum class NodePaletteFilter(val label: String) {
@@ -500,6 +505,7 @@ fun NodeInspectorContent(
   var loadingAiField by remember { mutableStateOf<String?>(null) }
   var pendingSuggestion by remember { mutableStateOf<AiWorkflowGenerator.AiFieldSuggestion?>(null) }
   var editableSuggestionValue by remember { mutableStateOf("") }
+  var originalSuggestionValue by remember { mutableStateOf("") }
   var localTestResult by remember(node.id) { mutableStateOf<AutomationRepository.SingleNodeTestResult?>(null) }
 
   fun buildDraftNode(): WorkflowNode {
@@ -546,6 +552,7 @@ fun NodeInspectorContent(
 
   fun triggerFieldSuggestion(fieldKey: String, currentVal: String) {
     loadingAiField = fieldKey
+    originalSuggestionValue = currentVal
     onSuggestNodeField(buildDraftNode(), fieldKey, currentVal) { suggestion ->
       loadingAiField = null
       pendingSuggestion = suggestion
@@ -559,6 +566,7 @@ fun NodeInspectorContent(
   val availableTargets =
     allNodes.filter { candidate ->
       candidate.id != node.id &&
+        WorkflowGraphValidator.arePortsCompatible(node, "main", candidate, "main").compatible &&
         visibleExistingOutgoing.none { it.targetId == candidate.id } &&
         stagedAddedConnections.none { it.first == candidate.id }
     }
@@ -601,6 +609,25 @@ fun NodeInspectorContent(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
+            StatusPill(
+              label =
+                when {
+                  isRunningThis -> "Running"
+                  liveValidationErrors.any { it.isBlocking } -> "Needs attention"
+                  !runtimeSettings.enabled -> "Disabled"
+                  debugSnapshot != null -> debugSnapshot.status.label
+                  else -> "Ready"
+                },
+              tone =
+                when {
+                  isRunningThis -> PillTone.PRIMARY
+                  liveValidationErrors.any { it.isBlocking } -> PillTone.ERROR
+                  !runtimeSettings.enabled -> PillTone.WARNING
+                  debugSnapshot?.status == CanvasNodeRuntimeStatus.SUCCEEDED -> PillTone.SUCCESS
+                  debugSnapshot?.status == CanvasNodeRuntimeStatus.FAILED -> PillTone.ERROR
+                  else -> PillTone.NEUTRAL
+                },
+            )
           }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -611,7 +638,7 @@ fun NodeInspectorContent(
                 selectedTab = 3
               }
             },
-            enabled = !isRunningThis,
+            enabled = !isRunningThis && liveValidationErrors.none { it.isBlocking },
             colors =
               ButtonDefaults.buttonColors(
                 containerColor = androidx.compose.ui.graphics.Color(0xFFFF6D5A),
@@ -642,6 +669,9 @@ fun NodeInspectorContent(
             modifier = Modifier.testTag("inspector_delete_icon_button"),
           ) {
             Icon(Icons.Default.DeleteOutline, contentDescription = "Delete node", tint = MaterialTheme.colorScheme.error)
+          }
+          IconButton(onClick = onDismiss, modifier = Modifier.testTag("inspector_close_button")) {
+            Icon(Icons.Default.Close, contentDescription = "Close inspector")
           }
         }
       }
@@ -691,6 +721,18 @@ fun NodeInspectorContent(
                 }
               }
               Text(suggestion.rationale, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+              Text("Original", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+              Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth().testTag("ai_field_original_preview"),
+              ) {
+                Text(
+                  originalSuggestionValue.ifBlank { "No prompt text yet." },
+                  modifier = Modifier.padding(10.dp),
+                  style = MaterialTheme.typography.bodySmall,
+                )
+              }
               OutlinedTextField(
                 value = editableSuggestionValue,
                 onValueChange = { editableSuggestionValue = it },
@@ -721,10 +763,14 @@ fun NodeInspectorContent(
                   Text("Accept")
                 }
                 OutlinedButton(
-                  onClick = { pendingSuggestion = null },
+                  onClick = {
+                    pendingSuggestion = null
+                    editableSuggestionValue = ""
+                    originalSuggestionValue = ""
+                  },
                   modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_field_reject_button"),
                 ) {
-                  Text("Reject")
+                  Text("Cancel")
                 }
               }
             }
@@ -811,6 +857,72 @@ fun NodeInspectorContent(
                 )
               }
             },
+            aiAgentSubAgentsContent = {
+              val childEdges = connections.filter {
+                it.targetId == node.id && it.enabled &&
+                  WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) == "ai_agent" &&
+                  allNodes.firstOrNull { candidate -> candidate.id == it.sourceId }?.type == WorkflowNodeType.AI_AGENT
+              }
+              val childIds = childEdges.map { it.sourceId }.toSet()
+              val childNodes = childEdges.mapNotNull { edge -> allNodes.firstOrNull { it.id == edge.sourceId }?.let { edge to it } }
+              childNodes.forEach { (edge, child) ->
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(Modifier.weight(1f)) {
+                    Text(child.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Independent agent • ${child.parsedConfigObject().optString("agentRole").ifBlank { "Role not set" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  }
+                  IconButton(onClick = { onRemoveConnection(edge.id) }) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove sub-agent")
+                  }
+                  IconButton(onClick = { onSaveNode(buildDraftNode()); onOpenNode(child) }) {
+                    Icon(Icons.Default.Edit, contentDescription = "Configure sub-agent")
+                  }
+                }
+              }
+              val compatibleAgents = allNodes.filter { candidate ->
+                candidate.type == WorkflowNodeType.AI_AGENT && candidate.id !in childIds &&
+                  WorkflowGraphValidator.canAddConnection(
+                    nodes = allNodes,
+                    existingConnections = connections,
+                    sourceId = candidate.id,
+                    sourcePortId = "ai_agent",
+                    targetId = node.id,
+                    targetPortId = "ai_agent",
+                  ).isSuccess
+              }
+              if (compatibleAgents.isNotEmpty()) {
+                var selectedSubAgent by remember(node.id) { mutableStateOf(compatibleAgents.first().id) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  var expanded by remember(node.id) { mutableStateOf(false) }
+                  Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                      Text(compatibleAgents.firstOrNull { it.id == selectedSubAgent }?.label ?: "Select AI Agent")
+                    }
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                      compatibleAgents.forEach { option ->
+                        DropdownMenuItem(text = { Text(option.label) }, onClick = { selectedSubAgent = option.id; expanded = false })
+                      }
+                    }
+                  }
+                  Button(onClick = {
+                    onAddTypedConnection(selectedSubAgent, "ai_agent", node.id, "ai_agent", AiModelConnectionSettings())
+                  }) { Text("Connect") }
+                }
+              }
+              OutlinedButton(
+                onClick = { onCreateConnectedResourceNode(node.id, WorkflowNodeType.AI_AGENT, null, AiModelRole.FALLBACK, null) },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Create Sub AI Agent")
+              }
+              if (childNodes.isEmpty()) Text("No sub-agents connected yet. Each connected agent keeps its own model, instructions, memory, and tools.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            },
           )
 
           // Incoming & Outgoing Connections
@@ -868,7 +980,7 @@ fun NodeInspectorContent(
             }
           }
 
-          if (availableTargets.isNotEmpty()) {
+          if (allNodes.any { it.id != node.id }) {
             OutlinedButton(
               onClick = { showTargetPicker = !showTargetPicker },
               modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
@@ -898,6 +1010,14 @@ fun NodeInspectorContent(
                   Text("Link -> ${target.label} ($selectedBranch)")
                 }
               }
+              if (availableTargets.isEmpty()) {
+                Text(
+                  "No unconnected nodes have a compatible input for this node's default output. Add a compatible node or connect it from the canvas.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.testTag("inspector_no_compatible_connection_targets"),
+                )
+              }
             }
           }
         }
@@ -912,11 +1032,34 @@ fun NodeInspectorContent(
         }
 
         2 -> {
-          // ---- TAB 3: TEST ----
+          // ---- TAB 3: INPUT ----
           val isRunningThis = testingNodeId == node.id
-          Text("Single-Node Live Test", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+          Text("Incoming Data", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+          when {
+            debugSnapshot != null && debugSnapshot.inputPreview.isNotBlank() ->
+              JsonCodeBlock(title = "LATEST EXECUTION INPUT", code = debugSnapshot.inputPreview, onCopied = {})
+            incomingEdges.isEmpty() && node.type.isTrigger ->
+              Text("This trigger is the workflow entry point and has no upstream input node.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            incomingEdges.isEmpty() ->
+              Text("No incoming connections are configured.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else ->
+              incomingEdges.forEach { edge ->
+                val source = allNodes.firstOrNull { it.id == edge.sourceId }
+                LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(source?.label ?: edge.sourceId, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    when {
+                      !source?.lastTestError.isNullOrBlank() -> ErrorStateCard(message = source?.lastTestError.orEmpty())
+                      !source?.lastTestOutput.isNullOrBlank() -> JsonCodeBlock(title = "LAST CAPTURED UPSTREAM OUTPUT", code = source?.lastTestOutput.orEmpty(), onCopied = {})
+                      else -> Text("No execution data captured from this upstream node yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                  }
+                }
+              }
+          }
+          Text("Test Input", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
           Text(
-            text = "Executes this node independently with your sample JSON input without saving unfinished edits.",
+            text = "Run this node with sample JSON and its current draft parameters. The result appears in Output.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -981,7 +1124,7 @@ fun NodeInspectorContent(
             JsonCodeBlock(title = "NODE OUTPUT PREVIEW", code = displayOutput, onCopied = {})
           } else if (displayError == null && debugSnapshot == null) {
             Text(
-              text = "No test output captured yet for this node. Open the Test tab and tap 'Run Node Test'.",
+            text = "No test output captured yet for this node. Use Execute step or provide input on the Input tab.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1045,7 +1188,7 @@ fun NodeInspectorContent(
         }
       }
 
-      // Shared Footer: Reset & Apply Changes
+      // Shared Footer: Connect, Reset & Apply Changes
       Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
           onClick = {
@@ -1059,11 +1202,21 @@ fun NodeInspectorContent(
             stagedRemovedEdgeIds = emptySet()
             stagedAddedConnections = emptyList()
           },
-          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("inspector_reset_button"),
+          modifier = Modifier.weight(0.85f).defaultMinSize(minHeight = 48.dp).testTag("inspector_reset_button"),
         ) {
           Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
           Text("Reset")
+        }
+        OutlinedButton(
+          onClick = {
+            selectedTab = 0
+            showTargetPicker = true
+          },
+          enabled = availableTargets.isNotEmpty(),
+          modifier = Modifier.weight(1.05f).defaultMinSize(minHeight = 48.dp).testTag("inspector_connect_node_button"),
+        ) {
+          Icon(Icons.Default.AddLink, contentDescription = "Connect to another node", modifier = Modifier.size(16.dp))
+          Text("Connect")
         }
         Button(
           onClick = {
@@ -1074,7 +1227,8 @@ fun NodeInspectorContent(
             }
             onDismiss()
           },
-          modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("inspector_apply_button"),
+          enabled = liveValidationErrors.none { it.isBlocking },
+          modifier = Modifier.weight(1.35f).defaultMinSize(minHeight = 48.dp).testTag("inspector_apply_button"),
         ) {
           Text("Apply Changes")
         }

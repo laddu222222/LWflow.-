@@ -968,7 +968,9 @@ object NodeConfigurationEngine {
               type = NodeParameterType.MULTILINE,
               required = false,
               placeholder = "You are a concise automation assistant.",
+              helperText = "Optional instructions that define the model's behavior for this step.",
               supportsExpressions = true,
+              aiAssistField = "model_system_prompt",
               isAdvanced = true,
             ),
             NodeParameterSpec(
@@ -1005,6 +1007,20 @@ object NodeConfigurationEngine {
         parameters =
           listOf(
             NodeParameterSpec(
+              key = "agentDescription",
+              label = "Agent Description",
+              type = NodeParameterType.MULTILINE,
+              placeholder = "Handles incoming support requests and prepares a response.",
+              helperText = "Optional description to help collaborators understand this agent.",
+            ),
+            NodeParameterSpec(
+              key = "agentRole",
+              label = "Agent Role",
+              type = NodeParameterType.TEXT,
+              placeholder = "Support triage assistant",
+              helperText = "Optional role context included in the agent's system instructions.",
+            ),
+            NodeParameterSpec(
               key = "promptSource",
               label = "Source for Prompt (User Message)",
               type = NodeParameterType.SELECT,
@@ -1018,10 +1034,12 @@ object NodeConfigurationEngine {
             ),
             NodeParameterSpec(
               key = "systemMessage",
-              label = "System Message",
+              label = "System Instructions",
               type = NodeParameterType.MULTILINE,
               placeholder = "You are a helpful assistant...",
+              helperText = "Optional behavior and safety instructions for the connected model.",
               supportsExpressions = true,
+              aiAssistField = "agent_system_instructions",
               testTagOverride = "agent_system_message_input",
             ),
             NodeParameterSpec(
@@ -1031,9 +1049,10 @@ object NodeConfigurationEngine {
               required = true,
               placeholder = "Triage request and prepare safe structured response.",
               supportsExpressions = true,
+              helperText = "Describe the task this agent should perform. Expressions can reference workflow input.",
               validationRule = NodeValidationRule.NON_EMPTY,
               legacyTarget = NodeLegacyTarget.CONFIG_SUMMARY,
-              aiAssistField = "config",
+              aiAssistField = "agent_prompt",
               visibleWhen = NodeVisibilityCondition("promptSource", notEqualsValues = setOf("trigger")),
             ),
             NodeParameterSpec(

@@ -222,7 +222,17 @@ class AiAgentModelMultiConnectionTest {
     extraModels.forEachIndexed { idx, m ->
       val check = WorkflowGraphValidator.canAddConnection(nodes, conns, m.id, "ai_model", agent1.id, "ai_model")
       assertTrue("Expected no arbitrary cap on index $idx: ${check.exceptionOrNull()?.message}", check.isSuccess)
-      conns += WorkflowConnection("em_$idx", m.id, agent1.id, "ai_model", sourcePortId = "ai_model", targetPortId = "ai_model", connectionType = "ai_model", displayOrder = idx + 1)
+      conns += WorkflowConnection(
+        "em_$idx",
+        m.id,
+        agent1.id,
+        "ai_model",
+        sourcePortId = "ai_model",
+        targetPortId = "ai_model",
+        connectionType = "ai_model",
+        displayOrder = idx + 1,
+        settings = AiModelConnectionSettings(role = AiModelRole.FALLBACK, priority = idx + 1),
+      )
     }
 
     val validation = WorkflowEngine.validateWorkflow(nodes, conns)
@@ -266,6 +276,66 @@ class AiAgentModelMultiConnectionTest {
     assertFalse(remNodes.any { it.id == "m1" })
     val m2Edge = remConns.first { it.sourceId == "m2" && it.targetId == "ag1" }
     assertEquals(0, m2Edge.displayOrder)
+  }
+
+  @Test
+  fun subAgentTypedEdgeCanConnectAndAgentDelegationUsesChildModel() = runTest {
+    val parent = WorkflowNode("parent", WorkflowNodeType.AI_AGENT, "Coordinator", configSummary = "Delegate this task")
+    val child = WorkflowNode("child", WorkflowNodeType.AI_AGENT, "Researcher", configSummary = "Independent task")
+    val parentModel = WorkflowNode("pm", WorkflowNodeType.AI_MODEL, "Coordinator Model", configJson = """{"aiModelConfigId":"cfg_parent"}""")
+    val childModel = WorkflowNode("cm", WorkflowNodeType.AI_MODEL, "Research Model", configJson = """{"aiModelConfigId":"cfg_child"}""")
+    val subAgentCompatibility = WorkflowGraphValidator.canAddConnection(
+      nodes = listOf(parent, child, parentModel, childModel),
+      existingConnections = emptyList(),
+      sourceId = child.id,
+      sourcePortId = "ai_agent",
+      targetId = parent.id,
+      targetPortId = "ai_agent",
+    )
+    assertTrue(subAgentCompatibility.exceptionOrNull()?.message.orEmpty(), subAgentCompatibility.isSuccess)
+    val edges = listOf(
+      WorkflowConnection("pm-edge", parentModel.id, parent.id, "ai_model", sourcePortId = "ai_model", targetPortId = "ai_model", connectionType = "ai_model"),
+      WorkflowConnection("cm-edge", childModel.id, child.id, "ai_model", sourcePortId = "ai_model", targetPortId = "ai_model", connectionType = "ai_model"),
+      WorkflowConnection("agent-edge", child.id, parent.id, "ai_agent", sourcePortId = "ai_agent", targetPortId = "ai_agent", connectionType = "ai_agent"),
+    )
+    val models = listOf(
+      AiModelConfig(id = "cfg_parent", mode = AiConnectionMode.CUSTOM, providerId = "openai", modelName = "parent-model", hasKey = true, status = AiModelConnectionStatus.CONNECTED),
+      AiModelConfig(id = "cfg_child", mode = AiConnectionMode.CUSTOM, providerId = "openai", modelName = "child-model", hasKey = true, status = AiModelConnectionStatus.CONNECTED),
+    )
+    var parentDelegated = false
+    val delegate = FakeModelDelegate { cfg, _, _, _, _ ->
+      Result.success(AiGenerationResponse(
+        text = when (cfg.id) {
+          "cfg_child" -> "Research complete"
+          "cfg_parent" -> if (!parentDelegated) {
+            parentDelegated = true
+            """{"agentCall":{"name":"Researcher","task":"Find the key facts"}}"""
+          } else "Coordinator complete"
+          else -> "Unexpected model"
+        },
+        modelUsed = cfg.modelName,
+        latencyMs = 1L,
+      ))
+    }
+    val result = AiAgentExecutionRuntime.executeAgentNode(
+      agentNode = parent,
+      nodes = listOf(parent, child, parentModel, childModel),
+      connections = edges,
+      configuredModels = models,
+      mcpServers = emptyList(),
+      selectedMcpToolIds = emptySet(),
+      workspaceId = "ws-subagent",
+      userId = "user-subagent",
+      contextValues = emptyMap(),
+      approvalPolicy = ApprovalPolicyConfig(mode = ApprovalMode.AUTO),
+      approvedNodeIds = emptySet(),
+      modelDelegate = delegate,
+      toolDelegate = FakeToolDelegate(),
+      enforceApprovalGate = false,
+    )
+    assertEquals(ExecutionStatus.SUCCEEDED, result.status)
+    assertEquals("Coordinator complete", result.outputText)
+    assertEquals(listOf("cfg_parent", "cfg_child", "cfg_parent"), delegate.recordedCalls.map { it.first.id })
   }
 
   @Test
