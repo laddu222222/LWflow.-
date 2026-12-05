@@ -965,8 +965,6 @@ private fun LwflowMainShell(
                     onUpdateNode = viewModel::updateEditorNode,
                     onDeleteNode = viewModel::deleteEditorNode,
                     onDuplicateNode = viewModel::duplicateEditorNode,
-                    onDeleteNodes = viewModel::deleteEditorNodes,
-                    onDuplicateNodes = viewModel::duplicateEditorNodes,
                     onAutoLayout = viewModel::autoLayoutEditorNodes,
                     onAddConnection = viewModel::addEditorConnection,
                     onRemoveConnection = viewModel::removeEditorConnection,
