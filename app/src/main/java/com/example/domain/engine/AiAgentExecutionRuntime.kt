@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 9468)
+Total output lines: 924
+
 package com.example.domain.engine
 
 import com.example.data.remote.McpToolCallResult
@@ -424,154 +427,7 @@ object AiAgentExecutionRuntime {
         }
 
         val requiredArgs = parseRequiredArgs(chosenSummary.inputSchemaSummary)
-        bindings +=
-          ResolvedToolBinding(
-            connection = edge,
-            sourceNode = srcNode,
-            toolName = chosenSummary.name,
-            description = chosenSummary.description,
-            isMcp = true,
-            mcpServer = server,
-            mcpToolSummary = chosenSummary,
-            requiredArgs = requiredArgs,
-            permissionScope = edge.settings.permissionScope,
-            requiresApproval = edge.settings.requiresApproval || server.requiresApproval,
-            timeoutMs = timeout,
-          )
-      } else {
-        val toolName =
-          edge.settings.customFields["toolName"].orEmpty()
-            .ifBlank { nodeCfg.optString("toolName") }
-            .ifBlank { srcNode.label.lowercase().replace(Regex("[^a-z0-9_]+"), "_").trim('_') }
-            .ifBlank { srcNode.id }
-        val reqArr = nodeCfg.optJSONArray("requiredArgs")
-        val requiredArgs =
-          buildList {
-            if (reqArr != null) {
-              for (i in 0 until reqArr.length()) {
-                val r = reqArr.optString(i).trim()
-                if (r.isNotEmpty()) add(r)
-              }
-            }
-          }
-        bindings +=
-          ResolvedToolBinding(
-            connection = edge,
-            sourceNode = srcNode,
-            toolName = toolName,
-            description = srcNode.configSummary.ifBlank { srcNode.type.label },
-            isMcp = false,
-            requiredArgs = requiredArgs,
-            permissionScope = edge.settings.permissionScope,
-            requiresApproval = edge.settings.requiresApproval || srcNode.type == WorkflowNodeType.ACTION_APP,
-            timeoutMs = timeout,
-          )
-      }
-    }
-
-    return bindings to errors
-  }
-
-  private fun parseRequiredArgs(inputSchemaSummary: String): List<String> =
-    runCatching {
-      val clean = inputSchemaSummary.trim()
-      if (!clean.startsWith("{")) return@runCatching emptyList()
-      val obj = JSONObject(clean)
-      val arr = obj.optJSONArray("required") ?: return@runCatching emptyList()
-      buildList {
-        for (i in 0 until arr.length()) {
-          val v = arr.optString(i).trim()
-          if (v.isNotEmpty()) add(v)
-        }
-      }
-    }.getOrDefault(emptyList())
-
-  suspend fun executeAgentNode(
-    agentNode: WorkflowNode,
-    nodes: List<WorkflowNode>,
-    connections: List<WorkflowConnection>,
-    configuredModels: List<AiModelConfig>,
-    mcpServers: List<McpServerConnection>,
-    selectedMcpToolIds: Set<String>,
-    workspaceId: String,
-    userId: String,
-    contextValues: Map<String, String>,
-    approvalPolicy: ApprovalPolicyConfig,
-    approvedNodeIds: Set<String>,
-    modelDelegate: AiAgentModelDelegate,
-    toolDelegate: AiAgentToolDelegate,
-    enforceApprovalGate: Boolean = true,
-    requiredCapability: AiCapability = AiCapability.CHAT,
-  ): AgentExecutionOutcome {
-    val startedAt = System.currentTimeMillis()
-    val routingPolicy = agentNode.parsedAgentRoutingPolicy()
-    val agentCfgObj = agentNode.parsedConfigObject()
-    val effectiveCap =
-      agentCfgObj.optString("requiredCapability").trim().takeIf { it.isNotEmpty() }?.let { rawCap ->
-        AiCapability.entries.firstOrNull { it.name.equals(rawCap, ignoreCase = true) || it.label.equals(rawCap, ignoreCase = true) }
-      } ?: requiredCapability
-
-    val (candidates, skippedModels) =
-      resolveModelCandidates(
-        agentNode = agentNode,
-        nodes = nodes,
-        connections = connections,
-        configuredModels = configuredModels,
-        routingPolicy = routingPolicy,
-        requiredCapability = effectiveCap,
-      )
-
-    if (candidates.isEmpty()) {
-      val detail =
-        if (skippedModels.isNotEmpty()) {
-          "All connected AI Models for '${agentNode.label}' are disabled (${skippedModels.joinToString(", ")})."
-        } else {
-          "No enabled AI Model connected to '${agentNode.label}'. Connect an AI Model node or configure a default provider."
-        }
-      return AgentExecutionOutcome(
-        status = ExecutionStatus.FAILED,
-        errorMessage = detail,
-        durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
-        skippedDisabledConnections = skippedModels,
-      )
-    }
-
-    val (tools, toolSetupErrors) =
-      resolveToolBindings(
-        agentNode = agentNode,
-        nodes = nodes,
-        connections = connections,
-        mcpServers = mcpServers,
-        selectedMcpToolIds = selectedMcpToolIds,
-      )
-    if (toolSetupErrors.isNotEmpty()) {
-      return AgentExecutionOutcome(
-        status = ExecutionStatus.FAILED,
-        errorMessage = AiProviderRegistry.sanitizeErrorForUi(toolSetupErrors.first(), modelDelegate.knownSecretsSnapshot()),
-        durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
-        skippedDisabledConnections = skippedModels,
-      )
-    }
-
-    // Approval gate: strictly un-bypassable when enforceApprovalGate is enabled
-    if (enforceApprovalGate && agentNode.id !in approvedNodeIds) {
-      val needsApproval =
-        routingPolicy.requireApproval ||
-          tools.any { it.requiresApproval } ||
-          WorkflowEngine.evaluateApprovalDecision(agentNode, approvalPolicy, contextValues) is ApprovalCheckOutcome.RequiresHumanApproval
-      if (needsApproval) {
-        val toolLabels = tools.joinToString(", ") { it.toolName }.ifBlank { "AI Agent action" }
-        return AgentExecutionOutcome(
-          status = ExecutionStatus.WAITING,
-          requiresApprovalReason = "Human approval required before executing AI Agent '${agentNode.label}' ($toolLabels).",
-          approvalSummary = "Agent: ${agentNode.label} • Tools: $toolLabels",
-          durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
-          skippedDisabledConnections = skippedModels,
-        )
-      }
-    }
-
-    // Resolve Memory bindings scoped cleanly by workspaceId + userId
+   …1468 tokens truncated…aceId + userId
     val byId = nodes.associateBy { it.id }
     val memoryEdges =
       connections.filter {
@@ -600,6 +456,12 @@ object AiAgentExecutionRuntime {
     val systemPrompt =
       buildString {
         append(agentCfgObj.optString("systemPrompt").ifBlank { "You are an LWflow workflow AI Agent." })
+        val role = WorkflowEngine.resolveExpressions(agentCfgObj.optString("agentRole"), contextValues).trim()
+        val description = WorkflowEngine.resolveExpressions(agentCfgObj.optString("agentDescription"), contextValues).trim()
+        val nodeSystemInstructions = WorkflowEngine.resolveExpressions(contextValues["agentSystemMessage"].orEmpty(), contextValues).trim()
+        if (role.isNotBlank()) append("\n\nAgent role: ").append(role)
+        if (description.isNotBlank()) append("\nAgent description: ").append(description)
+        if (nodeSystemInstructions.isNotBlank()) append("\n\nAdditional system instructions:\n").append(nodeSystemInstructions)
         if (tools.isNotEmpty()) {
           append("\n\nAvailable tools (call via JSON {\"toolCall\":{\"name\":\"...\",\"arguments\":{...}}} if needed):\n")
           tools.forEach { t ->

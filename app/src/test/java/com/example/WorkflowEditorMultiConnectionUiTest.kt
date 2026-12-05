@@ -15,6 +15,8 @@ import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionSettings
 import com.example.domain.model.AiModelConnectionStatus
+import com.example.domain.engine.NodeConfigurationEngine
+import com.example.domain.engine.WorkflowGraphValidator
 import com.example.domain.model.AiModelRole
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowNode
@@ -101,6 +103,42 @@ class WorkflowEditorMultiConnectionUiTest {
       connections = conns,
       selectedNodeId = "ag1",
     )
+  }
+
+  @Test
+  fun aiNodeSchemasExposePromptEnhancementAndAgentIdentityFields() {
+    val modelFields = NodeConfigurationEngine.schemaFor(WorkflowNodeType.AI_MODEL).parameters.associateBy { it.key }
+    val agentFields = NodeConfigurationEngine.schemaFor(WorkflowNodeType.AI_AGENT).parameters.associateBy { it.key }
+
+    assertTrue(modelFields.getValue("prompt").aiAssistField != null)
+    assertTrue(modelFields.getValue("systemPrompt").aiAssistField != null)
+    assertTrue(agentFields.getValue("systemMessage").aiAssistField != null)
+    assertTrue(agentFields.getValue("prompt").required)
+    assertTrue(agentFields.getValue("agentDescription").required.not())
+    assertTrue(agentFields.getValue("agentRole").required.not())
+  }
+
+  @Test
+  fun aiAgentRejectsMoreThanOnePrimaryModel() {
+    val agent = WorkflowNode("agent", WorkflowNodeType.AI_AGENT, "Agent")
+    val first = WorkflowNode("model1", WorkflowNodeType.AI_MODEL, "Primary 1")
+    val second = WorkflowNode("model2", WorkflowNodeType.AI_MODEL, "Primary 2")
+    val edges = listOf("model1", "model2").mapIndexed { index, sourceId ->
+      WorkflowConnection(
+        id = "edge$index",
+        sourceId = sourceId,
+        targetId = agent.id,
+        branchLabel = "ai_model",
+        sourcePortId = "ai_model",
+        targetPortId = "ai_model",
+        connectionType = "ai_model",
+        settings = AiModelConnectionSettings(role = AiModelRole.PRIMARY),
+      )
+    }
+
+    val issues = WorkflowGraphValidator.validateGraph(listOf(agent, first, second), edges)
+
+    assertTrue(issues.any { it.nodeId == agent.id && it.message.contains("only one enabled Primary model") })
   }
 
   @Test

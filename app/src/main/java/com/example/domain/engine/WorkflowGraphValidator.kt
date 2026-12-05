@@ -550,6 +550,15 @@ object WorkflowGraphValidator {
         connections.filter {
           it.targetId == agent.id && it.parsedConnectionType() == WorkflowConnectionType.AI_MODEL
         }
+      val primaryEdges = modelEdges.filter { it.enabled && byId[it.sourceId]?.enabled != false && it.settings.role == AiModelRole.PRIMARY }
+      if (primaryEdges.size > 1) {
+        issues +=
+          WorkflowValidationIssue(
+            agent.id,
+            "AI Agent '${agent.label}' can have only one enabled Primary model. Change the others to fallback or a specialized role.",
+            isBlocking = true,
+          )
+      }
       if (modelEdges.isNotEmpty() && modelEdges.none { it.enabled && (byId[it.sourceId]?.enabled != false) }) {
         issues +=
           WorkflowValidationIssue(

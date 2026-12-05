@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 9709)
+Total output lines: 943
+
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
@@ -156,7 +159,28 @@ fun UniversalNodeParametersSection(
         initiallyExpanded = true,
         testTag = "inspector_agent_category_main",
       ) {
-        basicParams.forEach { param -> renderParameter(param) }
+        val identity = basicParams.filter { it.key in setOf("agentDescription", "agentRole") }
+        val instructions = basicParams.filter { it.key in setOf("promptSource", "systemMessage", "prompt") }
+        val resources = basicParams.filter { it.type == NodeParameterType.AI_AGENT_BINDING }
+        val remaining = basicParams - identity.toSet() - instructions.toSet() - resources.toSet()
+        if (identity.isNotEmpty()) {
+          ExpandableInspectorSection(
+            title = "Identity",
+            description = "Describe the agent and the role it should take.",
+            initiallyExpanded = true,
+            testTag = "inspector_agent_identity_section",
+          ) { identity.forEach { renderParameter(it) } }
+        }
+        if (instructions.isNotEmpty()) {
+          ExpandableInspectorSection(
+            title = "Instructions",
+            description = "Set the system instructions and task prompt sent to the connected model.",
+            initiallyExpanded = true,
+            testTag = "inspector_agent_instructions_section",
+          ) { instructions.forEach { renderParameter(it) } }
+        }
+        resources.forEach { renderParameter(it) }
+        remaining.forEach { renderParameter(it) }
       }
       ExpandableInspectorSection(
         title = "Sub AI Agents",
@@ -179,7 +203,12 @@ fun UniversalNodeParametersSection(
         advancedParams.forEach { param -> renderParameter(param) }
       }
     } else {
-      basicParams.forEach { param -> renderParameter(param) }
+      ExpandableInspectorSection(
+        title = "Parameters",
+        description = schema.subtitle,
+        initiallyExpanded = true,
+        testTag = "inspector_node_parameters_section",
+      ) { basicParams.forEach { param -> renderParameter(param) } }
     }
 
     if (advancedParams.isNotEmpty() && schema.nodeType != WorkflowNodeType.AI_AGENT) {
@@ -296,12 +325,28 @@ private fun UniversalParameterField(
   aiAgentBindingContent: @Composable () -> Unit,
 ) {
   val fieldTag = spec.testTagOverride ?: "inspector_param_${spec.key}"
-  val labelText = if (spec.required) "${spec.label} *" else spec.label
+  val labelText = if (spec.required) "${spec.label} *" else "${spec.label} (Optional)"
   val isExpr = value.contains("{{")
 
   when (spec.type) {
-    NodeParameterType.AI_MODEL_BINDING -> aiModelBindingContent()
-    NodeParameterType.AI_AGENT_BINDING -> aiAgentBindingContent()
+    NodeParameterType.AI_MODEL_BINDING -> {
+      Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+      ExpandableInspectorSection(
+        title = "Model Connection",
+        description = "Choose a model connection already configured and stored securely in AI Models.",
+        initiallyExpanded = true,
+        testTag = "inspector_model_connection_section",
+      ) { aiModelBindingContent() }
+    }
+    NodeParameterType.AI_AGENT_BINDING -> {
+      Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+      ExpandableInspectorSection(
+        title = "Model, Memory & Tools",
+        description = "Connect compatible model, memory, and tool nodes to this agent.",
+        initiallyExpanded = true,
+        testTag = "inspector_agent_resources_section",
+      ) { aiAgentBindingContent() }
+    }
 
     NodeParameterType.BOOLEAN -> {
       val checked = value.equals("true", ignoreCase = true)
@@ -330,182 +375,7 @@ private fun UniversalParameterField(
               selected = value.equals(opt.value, ignoreCase = true),
               onClick = { onValueChange(opt.value) },
               label = { Text(opt.label) },
-              modifier = Modifier.testTag("${fieldTag}_${opt.value}"),
-            )
-          }
-        }
-        if (error != null) {
-          Text(
-            text = error.message,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.error,
-          )
-        } else if (spec.helperText.isNotBlank()) {
-          Text(
-            text = spec.helperText,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-    }
-
-    NodeParameterType.CREDENTIAL -> {
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Icon(
-            imageVector = Icons.Default.Lock,
-            contentDescription = "Android Keystore encrypted credential",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(16.dp),
-          )
-          Text(
-            text = labelText,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-          )
-        }
-        if (connectedAccounts.isNotEmpty()) {
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            connectedAccounts.forEach { acct ->
-              val selected = value == acct.connectionId
-              FilterChip(
-                selected = selected,
-                onClick = { onValueChange(acct.connectionId) },
-                label = {
-                  Text(
-                    "${acct.integrationName} • ${acct.accountLabel} (${acct.maskedSecretHint})",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                },
-                modifier = Modifier.testTag("inspector_cred_${acct.connectionId}"),
-              )
-            }
-          }
-        } else {
-          Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-            shape = MaterialTheme.shapes.small,
-          ) {
-            Text(
-              text = "No connected accounts yet. Add credentials in Integrations Hub (stored in Android Keystore) or enter a valid connection ID.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.fillMaxWidth().padding(10.dp),
-            )
-          }
-        }
-        OutlinedTextField(
-          value = value,
-          onValueChange = onValueChange,
-          label = { Text("Credential Connection ID") },
-          placeholder = { Text("conn_slack_ws_default") },
-          singleLine = true,
-          isError = error != null,
-          supportingText = {
-            if (error != null) {
-              Text(error.message, color = MaterialTheme.colorScheme.error)
-            } else if (spec.helperText.isNotBlank()) {
-              Text(spec.helperText)
-            }
-          },
-          modifier = Modifier.fillMaxWidth().testTag(fieldTag),
-        )
-      }
-    }
-
-    NodeParameterType.MCP_SERVER -> {
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        if (mcpServers.isNotEmpty()) {
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            mcpServers.forEach { server ->
-              FilterChip(
-                selected = value == server.serverId,
-                onClick = {
-                  onValueChange(server.serverId)
-                  val curTool = allValues["toolName"].orEmpty()
-                  val firstTool = server.parsedTools().firstOrNull()?.name.orEmpty()
-                  if (curTool.isBlank() && firstTool.isNotBlank()) {
-                    onMultiValueUpdate("toolName", firstTool)
-                  }
-                },
-                label = { Text("${server.name} (${server.parsedTools().size} tools)") },
-                modifier = Modifier.testTag("inspector_mcp_server_${server.serverId}"),
-              )
-            }
-          }
-        }
-        OutlinedTextField(
-          value = value,
-          onValueChange = onValueChange,
-          label = { Text(labelText) },
-          singleLine = true,
-          isError = error != null,
-          supportingText = error?.let { { Text(it.message, color = MaterialTheme.colorScheme.error) } },
-          modifier = Modifier.fillMaxWidth().testTag(fieldTag),
-        )
-      }
-    }
-
-    NodeParameterType.MCP_TOOL -> {
-      val selectedServerId = allValues["mcpServerId"].orEmpty()
-      val discoveredTools =
-        remember(selectedServerId, mcpServers) {
-          mcpServers.firstOrNull { it.serverId == selectedServerId }?.parsedTools().orEmpty()
-        }
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        if (discoveredTools.isNotEmpty()) {
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            discoveredTools.forEach { tool ->
-              FilterChip(
-                selected = value == tool.name,
-                onClick = { onValueChange(tool.name) },
-                label = { Text(tool.name) },
-              )
-            }
-          }
-        }
-        OutlinedTextField(
-          value = value,
-          onValueChange = onValueChange,
-          label = { Text(labelText) },
-          placeholder = { Text("search_issues") },
-          singleLine = true,
-          isError = error != null,
-          supportingText = error?.let { { Text(it.message, color = MaterialTheme.colorScheme.error) } },
-          modifier = Modifier.fillMaxWidth().testTag(fieldTag),
-        )
-      }
-    }
-
-    NodeParameterType.WORKFLOW_REF -> {
-      val candidates =
-        remember(availableWorkflows, ownerWorkflowId) {
-          availableWorkflows.filter { it.workflowId.isNotBlank() && it.workflowId != ownerWorkflowId }
-        }
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        if (candidates.isNotEmpty()) {
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            candidates.take(8).forEach { wf ->
-              FilterChip(
-                selected = value == wf.workflowId,
-                onClick = { onValueChange(wf.workflowId) },
+              modifier = Modifier.testTag("${fieldTag}_…1709 tokens truncated…nValueChange(wf.workflowId) },
                 label = { Text(wf.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 modifier = Modifier.testTag("inspector_wf_ref_${wf.workflowId}"),
               )
