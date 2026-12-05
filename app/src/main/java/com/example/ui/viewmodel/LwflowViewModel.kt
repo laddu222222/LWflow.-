@@ -1468,6 +1468,32 @@ class LwflowViewModel(
     }
   }
 
+  /** Deletes a selected canvas group as one undoable graph operation. */
+  fun deleteEditorNodes(nodeIds: Set<String>) {
+    if (nodeIds.isEmpty()) return
+    _editorState.update { state ->
+      val idsToDelete = state.nodes.asSequence().map { it.id }.filter { it in nodeIds }.toSet()
+      if (idsToDelete.isEmpty()) return@update state
+      val previous = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val remainingNodes = state.nodes.filterNot { it.id in idsToDelete }
+      val remainingConnections =
+        state.connections.filterNot { it.sourceId in idsToDelete || it.targetId in idsToDelete }
+      state.copy(
+        nodes = remainingNodes,
+        connections = remainingConnections,
+        selectedNodeId =
+          if (state.selectedNodeId in idsToDelete) remainingNodes.firstOrNull()?.id else state.selectedNodeId,
+        selectedEdgeId =
+          state.selectedEdgeId?.takeIf { edgeId -> remainingConnections.any { it.id == edgeId } },
+        validationResult = WorkflowEngine.validateWorkflow(remainingNodes, remainingConnections),
+        isDirty = true,
+        undoStack = (state.undoStack + previous).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+    _snackbarMessage.value = "Deleted selected nodes"
+  }
+
   fun addEditorConnection(sourceId: String, targetId: String, branchLabel: String = "main") {
     val state = _editorState.value
     val byId = state.nodes.associateBy { it.id }
@@ -1938,6 +1964,57 @@ class LwflowViewModel(
       )
     }
     _snackbarMessage.value = "Duplicated selected node"
+  }
+
+  /** Duplicates selected nodes and their internal typed edges as one undoable operation. */
+  fun duplicateEditorNodes(nodeIds: Set<String>) {
+    if (nodeIds.isEmpty()) return
+    _editorState.update { state ->
+      val selectedNodes = state.nodes.filter { it.id in nodeIds }
+      if (selectedNodes.isEmpty()) return@update state
+      val previous = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val newIdByOldId =
+        selectedNodes.associate { node ->
+          node.id to "node_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+        }
+      val copies =
+        selectedNodes.mapIndexed { index, node ->
+          node.copy(
+            id = newIdByOldId.getValue(node.id),
+            label = "${node.label} Copy",
+            posX = (node.posX + 48f + index * 18f).coerceIn(0f, 3000f),
+            posY = (node.posY + 72f + index * 18f).coerceIn(0f, 3000f),
+            lastTestOutput = "",
+            lastTestError = "",
+          )
+        }
+      val copiedEdges =
+        state.connections
+          .filter { it.sourceId in newIdByOldId && it.targetId in newIdByOldId }
+          .map { edge ->
+            val copiedAt = System.currentTimeMillis()
+            edge.copy(
+              id = "edge_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+              sourceId = newIdByOldId.getValue(edge.sourceId),
+              targetId = newIdByOldId.getValue(edge.targetId),
+              createdAtEpochMs = copiedAt,
+              updatedAtEpochMs = copiedAt,
+            )
+          }
+      val nextNodes = state.nodes + copies
+      val nextConnections = state.connections + copiedEdges
+      state.copy(
+        nodes = nextNodes,
+        connections = nextConnections,
+        selectedNodeId = copies.firstOrNull()?.id,
+        selectedEdgeId = null,
+        validationResult = WorkflowEngine.validateWorkflow(nextNodes, nextConnections),
+        isDirty = true,
+        undoStack = (state.undoStack + previous).takeLast(20),
+        redoStack = emptyList(),
+      )
+    }
+    _snackbarMessage.value = "Duplicated selected nodes and internal connections"
   }
 
   fun autoLayoutEditorNodes() {
