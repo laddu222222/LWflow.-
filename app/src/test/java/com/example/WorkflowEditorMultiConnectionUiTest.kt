@@ -146,7 +146,7 @@ class WorkflowEditorMultiConnectionUiTest {
     val activeType = mutableStateOf(WorkflowNodeType.TRIGGER_MANUAL)
     composeRule.setContent {
       LWflowTheme {
-        val node = WorkflowNode(id = "inspected", type = activeType.value, label = activeType.value.label)
+        val node = WorkflowNode(id = "inspected_${activeType.value.wireValue}", type = activeType.value, label = activeType.value.label)
         NodeInspectorSheet(
           node = node,
           allNodes = listOf(node),
