@@ -229,6 +229,7 @@ fun WorkflowEditorScreen(
     Result.failure(IllegalStateException("Unsupported"))
   },
   onCreateConnectedResourceNode: (consumerNodeId: String, resourceType: WorkflowNodeType, aiModelConfig: AiModelConfig?, role: AiModelRole, mcpServer: McpServerConnection?) -> Unit = { _, _, _, _, _ -> },
+  onQuickAddAgentAttachment: (consumerNodeId: String, resourceType: WorkflowNodeType, role: AiModelRole) -> String? = { _, _, _ -> null },
   initialCanvasMode: Boolean = false,
   onAddCatalogItemWithOptions: ((NodeCatalogItem, connectFromSelected: Boolean) -> Unit)? = null,
   onToggleFavoriteCatalog: (String) -> Unit = {},
@@ -289,6 +290,17 @@ fun WorkflowEditorScreen(
   var pendingSourcePortTap by remember { mutableStateOf<Pair<String, String>?>(null) }
   var reconnectingEdgeId by remember { mutableStateOf<String?>(null) }
   var dropFeedbackMessage by remember { mutableStateOf<String?>(null) }
+  var pendingQuickAddedNodeId by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(editorState.nodes, pendingQuickAddedNodeId) {
+    val createdId = pendingQuickAddedNodeId
+    val createdNode = createdId?.let { id -> editorState.nodes.firstOrNull { it.id == id } }
+    if (createdNode != null) {
+      onSelectNode(createdNode.id)
+      inspectedNode = createdNode
+      pendingQuickAddedNodeId = null
+    }
+  }
 
   val selectedPrimaryNode =
     remember(editorState.nodes, editorState.selectedNodeId) {
@@ -987,6 +999,10 @@ fun WorkflowEditorScreen(
                   dragDeltaPx = dragDelta,
                   runtimeSnap = editorState.nodeRuntimeStates[node.id],
                   validationIssues = validationIssuesByNodeId[node.id].orEmpty(),
+                  onQuickAddAgentAttachment = { consumerId, resourceType, role ->
+                    onQuickAddAgentAttachment(consumerId, resourceType, role)
+                      ?.also { createdId -> pendingQuickAddedNodeId = createdId }
+                  },
                   connectedOutPorts = connectedOut,
                   connectedInPorts = connectedIn,
                   hoveredInputTarget = hoveredInputTarget,

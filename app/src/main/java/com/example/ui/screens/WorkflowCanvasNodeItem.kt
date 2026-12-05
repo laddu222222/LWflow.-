@@ -62,6 +62,7 @@ import com.example.domain.model.NodePortSpec
 import com.example.domain.model.PortDirection
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
+import com.example.domain.model.AiModelRole
 import com.example.domain.model.WorkflowValidationIssue
 import com.example.domain.model.WorkflowPortType
 import com.example.ui.components.accentColor
@@ -122,7 +123,7 @@ fun n8nNodeMetrics(
 ): N8nNodeMetrics {
   return when (node.type.n8nArchetype()) {
     N8nNodeArchetype.TRIGGER -> N8nNodeMetrics(widthDp = 166f, bodyHeightDp = 84f, totalHeightDp = 84f)
-    N8nNodeArchetype.AI_AGENT -> N8nNodeMetrics(widthDp = 212f, bodyHeightDp = 92f, totalHeightDp = 106f)
+    N8nNodeArchetype.AI_AGENT -> N8nNodeMetrics(widthDp = 212f, bodyHeightDp = 92f, totalHeightDp = 124f)
     N8nNodeArchetype.AI_SUB_NODE -> N8nNodeMetrics(widthDp = 148f, bodyHeightDp = 72f, totalHeightDp = 108f)
     N8nNodeArchetype.LOGIC_BRANCH,
     N8nNodeArchetype.ERROR_HANDLER,
@@ -255,6 +256,7 @@ fun N8nCanvasNodeItem(
   dragDeltaPx: Offset,
   runtimeSnap: NodeExecutionDebugSnapshot?,
   validationIssues: List<WorkflowValidationIssue> = emptyList(),
+  onQuickAddAgentAttachment: (String, WorkflowNodeType, AiModelRole) -> String? = { _, _, _ -> null },
   connectedOutPorts: Set<String>,
   connectedInPorts: Set<String>,
   hoveredInputTarget: Pair<WorkflowNode, NodePortSpec>?,
@@ -530,6 +532,54 @@ fun N8nCanvasNodeItem(
                   color = if (isLinked) tint else MaterialTheme.colorScheme.onSurfaceVariant,
                   textAlign = TextAlign.Center,
                   modifier = Modifier.width(34.dp),
+                )
+              }
+            }
+          }
+
+          // N8n-style quick-add controls sit just below each AI Agent sub-node socket.
+          aiAgentBottomPortOrder.forEachIndexed { index, portId ->
+            val resourceType =
+              when (portId) {
+                "ai_model" -> WorkflowNodeType.AI_MODEL
+                "ai_tool" -> WorkflowNodeType.ACTION_HTTP
+                "mcp_tool" -> WorkflowNodeType.MCP_TOOL
+                "ai_memory" -> WorkflowNodeType.MEMORY
+                else -> null
+              }
+            if (resourceType != null) {
+              val portTint =
+                when (portId) {
+                  "ai_model" -> Color(0xFFA855F7)
+                  "ai_tool" -> Color(0xFFF59E0B)
+                  "mcp_tool" -> Color(0xFF06B6D4)
+                  else -> Color(0xFF10B981)
+                }
+              val resourceLabel =
+                when (resourceType) {
+                  WorkflowNodeType.AI_MODEL -> "AI Model"
+                  WorkflowNodeType.ACTION_HTTP -> "Tool"
+                  WorkflowNodeType.MCP_TOOL -> "MCP Tool"
+                  else -> "Memory"
+                }
+              Box(
+                modifier =
+                  Modifier.offset(x = (28f + index * 39f - 11f).dp, y = (metrics.bodyHeightDp + 5f).dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(surfaceBg)
+                    .border(1.dp, portTint, CircleShape)
+                    .clickable(enabled = node.enabled) {
+                      onQuickAddAgentAttachment(node.id, resourceType, AiModelRole.PRIMARY)
+                    }
+                    .testTag("agent_quick_add_${node.id}_$portId"),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Add,
+                  contentDescription = "Add $resourceLabel node",
+                  tint = portTint,
+                  modifier = Modifier.size(14.dp),
                 )
               }
             }

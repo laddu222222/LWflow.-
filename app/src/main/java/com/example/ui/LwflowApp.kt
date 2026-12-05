@@ -1009,6 +1009,13 @@ private fun LwflowMainShell(
                         mcpServer = mcpSrv,
                       )
                     },
+                    onQuickAddAgentAttachment = { consumerId, resourceType, role ->
+                      viewModel.createConnectedResourceNode(
+                        consumerNodeId = consumerId,
+                        resourceNodeType = resourceType,
+                        role = role,
+                      )
+                    },
                     initialCanvasMode = true,
                     onAddCatalogItemWithOptions = { item, connectFromSelected ->
                       viewModel.addEditorNode(
