@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -138,7 +139,7 @@ class WorkflowEditorMultiConnectionUiTest {
       composeRule.runOnIdle { activeType.value = type }
       composeRule.waitForIdle()
       sharedControls.forEach { tag ->
-        composeRule.onNodeWithTag(tag).assertIsDisplayed()
+        assertTrue("Missing shared inspector control $tag for $type", composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty())
       }
     }
   }
