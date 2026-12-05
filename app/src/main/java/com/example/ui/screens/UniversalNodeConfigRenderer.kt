@@ -108,6 +108,7 @@ fun UniversalNodeParametersSection(
   onTriggerAiSuggest: (aiFieldKey: String, currentValue: String) -> Unit,
   aiModelBindingContent: @Composable () -> Unit = {},
   aiAgentBindingContent: @Composable () -> Unit = {},
+  aiAgentSubAgentsContent: @Composable () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var showAdditionalOptions by remember(schema.schemaId) { mutableStateOf(false) }
@@ -181,15 +182,11 @@ fun UniversalNodeParametersSection(
       }
       ExpandableInspectorSection(
         title = "Sub AI Agents",
-        description = "Nested agent execution is not available in the current workflow runtime.",
+        description = "Connect independent AI Agent nodes for bounded delegation.",
         initiallyExpanded = false,
         testTag = "inspector_agent_category_subagents",
       ) {
-        Text(
-          "The graph can display agent nodes, but there is no runtime contract for delegating from one agent to another yet. No sub-agent controls are shown until execution and persistence support are added.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        aiAgentSubAgentsContent()
       }
       ExpandableInspectorSection(
         title = "Additional Options",

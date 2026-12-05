@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -40,6 +42,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -852,6 +856,72 @@ fun NodeInspectorContent(
                   onEditConnectionOverrides = { edge -> editingEdgeForOverrides = edge },
                 )
               }
+            },
+            aiAgentSubAgentsContent = {
+              val childEdges = connections.filter {
+                it.targetId == node.id && it.enabled &&
+                  WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) == "ai_agent" &&
+                  allNodes.firstOrNull { candidate -> candidate.id == it.sourceId }?.type == WorkflowNodeType.AI_AGENT
+              }
+              val childIds = childEdges.map { it.sourceId }.toSet()
+              val childNodes = childEdges.mapNotNull { edge -> allNodes.firstOrNull { it.id == edge.sourceId }?.let { edge to it } }
+              childNodes.forEach { (edge, child) ->
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(Modifier.weight(1f)) {
+                    Text(child.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Independent agent • ${child.parsedConfigObject().optString("agentRole").ifBlank { "Role not set" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  }
+                  IconButton(onClick = { onRemoveConnection(edge.id) }) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove sub-agent")
+                  }
+                  IconButton(onClick = { onSaveNode(buildDraftNode()); onOpenNode(child) }) {
+                    Icon(Icons.Default.Edit, contentDescription = "Configure sub-agent")
+                  }
+                }
+              }
+              val compatibleAgents = allNodes.filter { candidate ->
+                candidate.type == WorkflowNodeType.AI_AGENT && candidate.id !in childIds &&
+                  WorkflowGraphValidator.canAddConnection(
+                    nodes = allNodes,
+                    existingConnections = connections,
+                    sourceId = candidate.id,
+                    sourcePortId = "ai_agent",
+                    targetId = node.id,
+                    targetPortId = "ai_agent",
+                  ).isSuccess
+              }
+              if (compatibleAgents.isNotEmpty()) {
+                var selectedSubAgent by remember(node.id) { mutableStateOf(compatibleAgents.first().id) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  var expanded by remember(node.id) { mutableStateOf(false) }
+                  Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                      Text(compatibleAgents.firstOrNull { it.id == selectedSubAgent }?.label ?: "Select AI Agent")
+                    }
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                      compatibleAgents.forEach { option ->
+                        DropdownMenuItem(text = { Text(option.label) }, onClick = { selectedSubAgent = option.id; expanded = false })
+                      }
+                    }
+                  }
+                  Button(onClick = {
+                    onAddTypedConnection(selectedSubAgent, "ai_agent", node.id, "ai_agent", AiModelConnectionSettings())
+                  }) { Text("Connect") }
+                }
+              }
+              OutlinedButton(
+                onClick = { onCreateConnectedResourceNode(node.id, WorkflowNodeType.AI_AGENT, null, AiModelRole.FALLBACK, null) },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Create Sub AI Agent")
+              }
+              if (childNodes.isEmpty()) Text("No sub-agents connected yet. Each connected agent keeps its own model, instructions, memory, and tools.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             },
           )
 

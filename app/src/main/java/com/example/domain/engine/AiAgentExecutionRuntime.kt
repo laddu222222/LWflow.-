@@ -502,6 +502,7 @@ object AiAgentExecutionRuntime {
     toolDelegate: AiAgentToolDelegate,
     enforceApprovalGate: Boolean = true,
     requiredCapability: AiCapability = AiCapability.CHAT,
+    agentDepth: Int = 0,
   ): AgentExecutionOutcome {
     val startedAt = System.currentTimeMillis()
     val routingPolicy = agentNode.parsedAgentRoutingPolicy()
@@ -553,11 +554,27 @@ object AiAgentExecutionRuntime {
       )
     }
 
+    val byId = nodes.associateBy { it.id }
+    val subAgentEdges = connections.filter {
+      it.targetId == agentNode.id && it.enabled &&
+        WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) == "ai_agent" &&
+        byId[it.sourceId]?.type == WorkflowNodeType.AI_AGENT && byId[it.sourceId]?.enabled == true
+    }
+    val subAgents = subAgentEdges.mapNotNull { edge -> byId[edge.sourceId]?.let { edge to it } }
+    if (agentDepth >= MAX_AGENT_DEPTH && subAgents.isNotEmpty()) {
+      return AgentExecutionOutcome(
+        status = ExecutionStatus.FAILED,
+        errorMessage = "AI Agent delegation exceeded the maximum depth of $MAX_AGENT_DEPTH.",
+        durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
+      )
+    }
+
     // Approval gate: strictly un-bypassable when enforceApprovalGate is enabled
     if (enforceApprovalGate && agentNode.id !in approvedNodeIds) {
       val needsApproval =
         routingPolicy.requireApproval ||
           tools.any { it.requiresApproval } ||
+          subAgents.any { (_, child) -> child.parsedAgentRoutingPolicy().requireApproval } ||
           WorkflowEngine.evaluateApprovalDecision(agentNode, approvalPolicy, contextValues) is ApprovalCheckOutcome.RequiresHumanApproval
       if (needsApproval) {
         val toolLabels = tools.joinToString(", ") { it.toolName }.ifBlank { "AI Agent action" }
@@ -572,7 +589,6 @@ object AiAgentExecutionRuntime {
     }
 
     // Resolve Memory bindings scoped cleanly by workspaceId + userId
-    val byId = nodes.associateBy { it.id }
     val memoryEdges =
       connections.filter {
         it.targetId == agentNode.id &&
@@ -611,6 +627,15 @@ object AiAgentExecutionRuntime {
           tools.forEach { t ->
             append("- ${t.toolName}: ${t.description}")
             if (t.requiredArgs.isNotEmpty()) append(" (required: ${t.requiredArgs.joinToString(", ")})")
+            append('\n')
+          }
+        }
+        if (subAgents.isNotEmpty()) {
+          append("\n\nAvailable sub-agents (delegate via JSON {\"agentCall\":{\"name\":\"...\",\"task\":\"...\"}}):\n")
+          subAgents.forEach { (_, child) ->
+            append("- ").append(child.label)
+            child.parsedConfigObject().optString("agentDescription").takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
+            child.parsedConfigObject().optString("agentRole").takeIf { it.isNotBlank() }?.let { append(" (role: ").append(it).append(')') }
             append('\n')
           }
         }
@@ -697,6 +722,54 @@ object AiAgentExecutionRuntime {
           }
 
           val text = iterationResponse.text
+          val requestedAgentCall = parseAgentCallJson(text)
+          if (requestedAgentCall != null) {
+            if (totalToolCalls >= routingPolicy.maxToolCalls) {
+              finalAnswer = text
+              break
+            }
+            val (requestedName, task) = requestedAgentCall
+            val childBinding = subAgents.firstOrNull { (_, child) ->
+              child.id.equals(requestedName, true) || child.label.equals(requestedName, true)
+            } ?: throw IllegalStateException("Agent requested unauthorized or unconnected sub-agent '$requestedName'.")
+            totalToolCalls += 1
+            val child = childBinding.second
+            val childApprovedIds = if (agentNode.id in approvedNodeIds) approvedNodeIds + child.id else approvedNodeIds
+            val childOutcome = executeAgentNode(
+              agentNode = child.copy(configSummary = task, payloadTemplate = task),
+              nodes = nodes,
+              connections = connections,
+              configuredModels = configuredModels,
+              mcpServers = mcpServers,
+              selectedMcpToolIds = selectedMcpToolIds,
+              workspaceId = workspaceId,
+              userId = userId,
+              contextValues = contextValues + ("agentTask" to task),
+              approvalPolicy = approvalPolicy,
+              approvedNodeIds = childApprovedIds,
+              modelDelegate = modelDelegate,
+              toolDelegate = toolDelegate,
+              enforceApprovalGate = enforceApprovalGate,
+              requiredCapability = effectiveCap,
+              agentDepth = agentDepth + 1,
+            )
+            if (childOutcome.status == ExecutionStatus.WAITING) {
+              return childOutcome.copy(
+                requiresApprovalReason = "Approval required for sub-agent '${child.label}': ${childOutcome.requiresApprovalReason.orEmpty()}",
+                approvalSummary = "Coordinator: ${agentNode.label} • Sub-agent: ${child.label}",
+                durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
+              )
+            }
+            if (childOutcome.status != ExecutionStatus.SUCCEEDED) {
+              throw IllegalStateException(childOutcome.errorMessage ?: childOutcome.requiresApprovalReason ?: "Sub-agent '${child.label}' did not complete successfully.")
+            }
+            val childOutput = childOutcome.outputText.orEmpty()
+            toolTrace += "${child.label}: ${childOutput.take(140)}"
+            conversationTurns += AiChatTurn(isUser = false, text = text)
+            conversationTurns += AiChatTurn(isUser = true, text = "Sub-agent '${child.label}' result: $childOutput")
+            finalAnswer = childOutput
+            continue
+          }
           val requestedToolCall = parseToolCallJson(text)
           if (requestedToolCall == null || totalToolCalls >= routingPolicy.maxToolCalls) {
             finalAnswer = text
@@ -743,7 +816,7 @@ object AiAgentExecutionRuntime {
                 }
                 resp.responseBody
               } else {
-                "Tool '${binding.toolName}' executed (${JSONObject(toolArgs)})"
+                throw IllegalStateException("Tool '${binding.toolName}' has no supported execution handler.")
               }
             }
 
@@ -921,4 +994,19 @@ object AiAgentExecutionRuntime {
       name to map
     }.getOrNull()
   }
+
+  private fun parseAgentCallJson(text: String): Pair<String, String>? {
+    val trimmed = text.trim()
+    val start = trimmed.indexOf('{')
+    val end = trimmed.lastIndexOf('}')
+    if (start < 0 || end <= start) return null
+    return runCatching {
+      val call = JSONObject(trimmed.substring(start, end + 1)).optJSONObject("agentCall") ?: return@runCatching null
+      val name = call.optString("name").trim()
+      val task = call.optString("task").trim()
+      if (name.isBlank() || task.isBlank()) null else name to task
+    }.getOrNull()
+  }
+
+  private const val MAX_AGENT_DEPTH = 5
 }

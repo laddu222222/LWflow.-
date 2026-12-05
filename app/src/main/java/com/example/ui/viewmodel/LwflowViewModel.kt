@@ -2094,7 +2094,7 @@ class LwflowViewModel(
       state.connections.count {
         it.targetId == consumerNodeId &&
           WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) in
-            setOf("ai_model", "ai_tool", "mcp_tool", "ai_memory", "ai_knowledge")
+            setOf("ai_model", "ai_tool", "mcp_tool", "ai_memory", "ai_knowledge", "ai_agent")
       }
 
     val cfgJson =
@@ -2119,6 +2119,12 @@ class LwflowViewModel(
               put("mcpServerId", it.serverId)
               put("serverName", it.name)
             }
+          }
+          WorkflowNodeType.AI_AGENT -> {
+            put("agentDescription", "Delegated specialist agent")
+            put("agentRole", "Sub-agent")
+            put("systemPrompt", "Complete the assigned sub-task and return a concise result.")
+            put("agentDepthLimit", 5)
           }
           else -> Unit
         }
@@ -2146,6 +2152,7 @@ class LwflowViewModel(
             WorkflowNodeType.AI_MODEL -> aiModelConfig?.resolvedProviderName ?: "AI Model"
             WorkflowNodeType.MEMORY -> "Conversation Buffer Memory"
             WorkflowNodeType.MCP_TOOL -> mcpServer?.name ?: "MCP Tool"
+            WorkflowNodeType.AI_AGENT -> "Sub AI Agent"
             else -> ""
           },
         endpointOrExpression =
@@ -2159,6 +2166,7 @@ class LwflowViewModel(
     val (srcPort, dstPort) =
       when (resourceNodeType) {
         WorkflowNodeType.AI_MODEL -> "ai_model" to "ai_model"
+        WorkflowNodeType.AI_AGENT -> "ai_agent" to "ai_agent"
         WorkflowNodeType.MEMORY -> "ai_memory" to "ai_memory"
         WorkflowNodeType.MCP_TOOL -> "mcp_tool" to "mcp_tool"
         else -> "ai_tool" to "ai_tool"
