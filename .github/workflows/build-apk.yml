@@ -111,6 +111,7 @@ jobs:
           APPCHECK_DEBUG_TOKEN: ${{ secrets.APPCHECK_DEBUG_TOKEN }}
         run: |
           gradle signingReport --no-daemon
+          gradle testDebugUnitTest --no-daemon
           gradle assembleDebug --no-daemon
 
       - name: Verify Google Services output and APK signing certificate
