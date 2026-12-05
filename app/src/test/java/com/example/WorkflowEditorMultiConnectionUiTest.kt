@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -18,6 +19,7 @@ import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
 import com.example.ui.screens.WorkflowEditorScreen
+import com.example.ui.screens.NodeInspectorSheet
 import com.example.ui.theme.LWflowTheme
 import com.example.ui.viewmodel.WorkflowEditorState
 import org.junit.Assert.assertTrue
@@ -98,6 +100,47 @@ class WorkflowEditorMultiConnectionUiTest {
       connections = conns,
       selectedNodeId = "ag1",
     )
+  }
+
+  @Test
+  fun everyNodeTypeUsesTheSameInspectorShell() {
+    val activeType = mutableStateOf(WorkflowNodeType.TRIGGER_MANUAL)
+    composeRule.setContent {
+      LWflowTheme {
+        val node = WorkflowNode(id = "inspected", type = activeType.value, label = activeType.value.label)
+        NodeInspectorSheet(
+          node = node,
+          allNodes = listOf(node),
+          connections = emptyList(),
+          onDismiss = {},
+          onSaveNode = {},
+          onDeleteNode = {},
+          onAddConnection = { _, _, _ -> },
+          onRemoveConnection = {},
+        )
+      }
+    }
+
+    val sharedControls = listOf(
+      "inspector_tab_setup",
+      "inspector_tab_options",
+      "inspector_tab_test",
+      "inspector_tab_results",
+      "inspector_tab_help",
+      "inspector_header_execute_button",
+      "inspector_duplicate_button",
+      "inspector_delete_icon_button",
+      "inspector_close_button",
+      "inspector_reset_button",
+      "inspector_apply_button",
+    )
+    WorkflowNodeType.entries.forEach { type ->
+      composeRule.runOnIdle { activeType.value = type }
+      composeRule.waitForIdle()
+      sharedControls.forEach { tag ->
+        composeRule.onNodeWithTag(tag).assertExists()
+      }
+    }
   }
 
   private fun sampleModels(): List<AiModelConfig> =

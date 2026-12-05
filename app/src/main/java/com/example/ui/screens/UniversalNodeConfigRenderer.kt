@@ -49,6 +49,7 @@ import com.example.domain.model.NodeParameterSpec
 import com.example.domain.model.NodeParameterType
 import com.example.domain.model.NodeRuntimeSettingsValues
 import com.example.domain.model.NodeSchemaDefinition
+import com.example.domain.model.WorkflowNodeType
 import com.example.domain.model.WorkflowDocument
 import com.example.ui.components.LwflowGlassCard
 
@@ -115,6 +116,26 @@ fun UniversalNodeParametersSection(
   val advancedParams = remember(schema, values) { NodeConfigurationEngine.advancedParameters(schema, values) }
   val errorsByKey = remember(validationErrors) { validationErrors.associateBy { it.key } }
 
+  @Composable
+  fun renderParameter(param: NodeParameterSpec) {
+    UniversalParameterField(
+      spec = param,
+      value = values[param.key] ?: param.defaultValue,
+      allValues = values,
+      ownerWorkflowId = ownerWorkflowId,
+      error = errorsByKey[param.key],
+      connectedAccounts = connectedAccounts,
+      mcpServers = mcpServers,
+      availableWorkflows = availableWorkflows,
+      loadingAiField = loadingAiField,
+      onValueChange = { next -> onValueChange(param.key, next) },
+      onMultiValueUpdate = { key, next -> onValueChange(key, next) },
+      onTriggerAiSuggest = onTriggerAiSuggest,
+      aiModelBindingContent = aiModelBindingContent,
+      aiAgentBindingContent = aiAgentBindingContent,
+    )
+  }
+
   Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
     if (effectiveStatus == NodeImplementationStatus.PLANNED) {
       PlannedNodeStatusBanner(nodeLabel = nodeLabel)
@@ -128,26 +149,40 @@ fun UniversalNodeParametersSection(
       )
     }
 
-    basicParams.forEach { param ->
-      UniversalParameterField(
-        spec = param,
-        value = values[param.key] ?: param.defaultValue,
-        allValues = values,
-        ownerWorkflowId = ownerWorkflowId,
-        error = errorsByKey[param.key],
-        connectedAccounts = connectedAccounts,
-        mcpServers = mcpServers,
-        availableWorkflows = availableWorkflows,
-        loadingAiField = loadingAiField,
-        onValueChange = { next -> onValueChange(param.key, next) },
-        onMultiValueUpdate = { key, next -> onValueChange(key, next) },
-        onTriggerAiSuggest = onTriggerAiSuggest,
-        aiModelBindingContent = aiModelBindingContent,
-        aiAgentBindingContent = aiAgentBindingContent,
-      )
+    if (schema.nodeType == WorkflowNodeType.AI_AGENT) {
+      ExpandableInspectorSection(
+        title = "AI Agent",
+        description = "Instructions, connected resources, routing, and execution limits.",
+        initiallyExpanded = true,
+        testTag = "inspector_agent_category_main",
+      ) {
+        basicParams.forEach { param -> renderParameter(param) }
+      }
+      ExpandableInspectorSection(
+        title = "Sub AI Agents",
+        description = "Nested agent execution is not available in the current workflow runtime.",
+        initiallyExpanded = false,
+        testTag = "inspector_agent_category_subagents",
+      ) {
+        Text(
+          "The graph can display agent nodes, but there is no runtime contract for delegating from one agent to another yet. No sub-agent controls are shown until execution and persistence support are added.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      ExpandableInspectorSection(
+        title = "Additional Options",
+        description = "Advanced fields supported by this node schema.",
+        initiallyExpanded = advancedParams.any { errorsByKey.containsKey(it.key) },
+        testTag = "inspector_agent_category_additional",
+      ) {
+        advancedParams.forEach { param -> renderParameter(param) }
+      }
+    } else {
+      basicParams.forEach { param -> renderParameter(param) }
     }
 
-    if (advancedParams.isNotEmpty()) {
+    if (advancedParams.isNotEmpty() && schema.nodeType != WorkflowNodeType.AI_AGENT) {
       val advancedErrorCount = advancedParams.count { errorsByKey.containsKey(it.key) }
       LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -192,27 +227,51 @@ fun UniversalNodeParametersSection(
               modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
               verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-              advancedParams.forEach { param ->
-                UniversalParameterField(
-                  spec = param,
-                  value = values[param.key] ?: param.defaultValue,
-                  allValues = values,
-                  ownerWorkflowId = ownerWorkflowId,
-                  error = errorsByKey[param.key],
-                  connectedAccounts = connectedAccounts,
-                  mcpServers = mcpServers,
-                  availableWorkflows = availableWorkflows,
-                  loadingAiField = loadingAiField,
-                  onValueChange = { next -> onValueChange(param.key, next) },
-                  onMultiValueUpdate = { key, next -> onValueChange(key, next) },
-                  onTriggerAiSuggest = onTriggerAiSuggest,
-                  aiModelBindingContent = aiModelBindingContent,
-                  aiAgentBindingContent = aiAgentBindingContent,
-                )
-              }
+              advancedParams.forEach { param -> renderParameter(param) }
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+fun ExpandableInspectorSection(
+  title: String,
+  description: String,
+  initiallyExpanded: Boolean,
+  testTag: String,
+  content: @Composable () -> Unit,
+) {
+  var expanded by remember(testTag) { mutableStateOf(initiallyExpanded) }
+  LwflowGlassCard(modifier = Modifier.fillMaxWidth().testTag(testTag)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Surface(
+        onClick = { expanded = !expanded },
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          Icon(
+            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+          )
+        }
+      }
+      AnimatedVisibility(visible = expanded) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) { content() }
       }
     }
   }
