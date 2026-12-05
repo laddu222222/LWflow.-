@@ -222,7 +222,17 @@ class AiAgentModelMultiConnectionTest {
     extraModels.forEachIndexed { idx, m ->
       val check = WorkflowGraphValidator.canAddConnection(nodes, conns, m.id, "ai_model", agent1.id, "ai_model")
       assertTrue("Expected no arbitrary cap on index $idx: ${check.exceptionOrNull()?.message}", check.isSuccess)
-      conns += WorkflowConnection("em_$idx", m.id, agent1.id, "ai_model", sourcePortId = "ai_model", targetPortId = "ai_model", connectionType = "ai_model", displayOrder = idx + 1)
+      conns += WorkflowConnection(
+        "em_$idx",
+        m.id,
+        agent1.id,
+        "ai_model",
+        sourcePortId = "ai_model",
+        targetPortId = "ai_model",
+        connectionType = "ai_model",
+        displayOrder = idx + 1,
+        settings = AiModelConnectionSettings(role = AiModelRole.FALLBACK, priority = idx + 1),
+      )
     }
 
     val validation = WorkflowEngine.validateWorkflow(nodes, conns)
