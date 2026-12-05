@@ -69,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -168,6 +169,8 @@ fun WorkflowEditorScreen(
   onUpdateNode: (WorkflowNode) -> Unit,
   onDeleteNode: (String) -> Unit,
   onDuplicateNode: (String) -> Unit = {},
+  onDeleteNodes: (Set<String>) -> Unit = {},
+  onDuplicateNodes: (Set<String>) -> Unit = {},
   onAutoLayout: () -> Unit = {},
   onAddConnection: (sourceId: String, targetId: String, branchLabel: String) -> Unit,
   onRemoveConnection: (String) -> Unit,
@@ -206,6 +209,13 @@ fun WorkflowEditorScreen(
   var showDiscardDialog by remember { mutableStateOf(false) }
   var showAiEditDialog by remember { mutableStateOf(false) }
   var canvasMode by remember { mutableStateOf(false) }
+  var multiSelectMode by remember { mutableStateOf(false) }
+  var multiSelectedNodeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+  LaunchedEffect(editorState.nodes) {
+    val liveIds = editorState.nodes.map { it.id }.toSet()
+    multiSelectedNodeIds = multiSelectedNodeIds intersect liveIds
+  }
 
   var panOffset by remember { mutableStateOf(Offset.Zero) }
   var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -333,7 +343,11 @@ fun WorkflowEditorScreen(
         ) {
           FilterChip(
             selected = !canvasMode,
-            onClick = { canvasMode = false },
+            onClick = {
+              canvasMode = false
+              multiSelectMode = false
+              multiSelectedNodeIds = emptySet()
+            },
             label = { Text("Structured") },
             leadingIcon = { Icon(Icons.AutoMirrored.Filled.ViewList, contentDescription = null, modifier = Modifier.size(16.dp)) },
             modifier = Modifier.testTag("editor_mode_structured_chip"),
@@ -346,6 +360,39 @@ fun WorkflowEditorScreen(
             modifier = Modifier.testTag("editor_mode_canvas_chip"),
           )
           if (canvasMode) {
+            FilterChip(
+              selected = multiSelectMode,
+              onClick = {
+                multiSelectMode = !multiSelectMode
+                multiSelectedNodeIds = emptySet()
+              },
+              label = { Text(if (multiSelectMode) "Selecting ${multiSelectedNodeIds.size}" else "Multi-select") },
+              modifier = Modifier.testTag("canvas_multi_select_button"),
+            )
+            if (multiSelectedNodeIds.isNotEmpty()) {
+              OutlinedButton(
+                onClick = {
+                  onDuplicateNodes(multiSelectedNodeIds)
+                  multiSelectedNodeIds = emptySet()
+                  multiSelectMode = false
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("canvas_duplicate_selection_button"),
+              ) {
+                Text("Duplicate ${multiSelectedNodeIds.size}")
+              }
+              OutlinedButton(
+                onClick = {
+                  onDeleteNodes(multiSelectedNodeIds)
+                  multiSelectedNodeIds = emptySet()
+                  multiSelectMode = false
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("canvas_delete_selection_button"),
+              ) {
+                Text("Delete ${multiSelectedNodeIds.size}")
+              }
+            }
             FilterChip(
               selected = false,
               onClick = {
@@ -610,7 +657,7 @@ fun WorkflowEditorScreen(
 
           // Canvas Nodes + Multi-Port Handles
           editorState.nodes.forEach { node ->
-            val selected = node.id == editorState.selectedNodeId
+            val selected = node.id == editorState.selectedNodeId || node.id in multiSelectedNodeIds
             val dragDelta = if (node.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
             val screenX = with(density) { node.posX.dp.toPx() } * zoomScale + panOffset.x + dragDelta.x
             val screenY = with(density) { node.posY.dp.toPx() } * zoomScale + panOffset.y + dragDelta.y
@@ -631,8 +678,14 @@ fun WorkflowEditorScreen(
             ) {
               Card(
                 onClick = {
-                  onSelectNode(node.id)
-                  inspectedNode = node
+                  if (multiSelectMode) {
+                    multiSelectedNodeIds = if (node.id in multiSelectedNodeIds) multiSelectedNodeIds - node.id else multiSelectedNodeIds + node.id
+                    inspectedNode = null
+                  } else {
+                    multiSelectedNodeIds = emptySet()
+                    onSelectNode(node.id)
+                    inspectedNode = node
+                  }
                 },
                 modifier =
                   Modifier.fillMaxWidth()
