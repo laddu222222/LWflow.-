@@ -536,6 +536,28 @@ internal object WorkflowJsonValidation {
               ),
           )
           .put(
+            "connections",
+            JSONObject()
+              .put("type", "ARRAY")
+              .put(
+                "items",
+                JSONObject()
+                  .put("type", "OBJECT")
+                  .put(
+                    "properties",
+                    JSONObject()
+                      .put("id", JSONObject().put("type", "STRING"))
+                      .put("sourceId", JSONObject().put("type", "STRING"))
+                      .put("targetId", JSONObject().put("type", "STRING"))
+                      .put("sourcePortId", JSONObject().put("type", "STRING"))
+                      .put("targetPortId", JSONObject().put("type", "STRING"))
+                      .put("connectionType", JSONObject().put("type", "STRING"))
+                      .put("branchLabel", JSONObject().put("type", "STRING")),
+                  )
+                  .put("required", JSONArray(listOf("sourceId", "targetId"))),
+              ),
+          )
+          .put(
             "testPlan",
             JSONObject()
               .put("type", "ARRAY")
@@ -590,6 +612,9 @@ internal object WorkflowJsonValidation {
                       .put("id", JSONObject().put("type", "STRING"))
                       .put("sourceId", JSONObject().put("type", "STRING"))
                       .put("targetId", JSONObject().put("type", "STRING"))
+                      .put("sourcePortId", JSONObject().put("type", "STRING"))
+                      .put("targetPortId", JSONObject().put("type", "STRING"))
+                      .put("connectionType", JSONObject().put("type", "STRING"))
                       .put("branchLabel", JSONObject().put("type", "STRING")),
                   )
                   .put("required", JSONArray(listOf("sourceId", "targetId"))),

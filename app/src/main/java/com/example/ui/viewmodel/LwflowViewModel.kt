@@ -27,15 +27,20 @@ import com.example.data.remote.ai.SaveModelOutcome
 import com.example.data.security.AndroidKeystoreVault
 import com.example.domain.engine.AiConversationMessage
 import com.example.domain.engine.AiErrorDiagnosis
+import com.example.domain.engine.AiWorkflowEditResult
 import com.example.domain.engine.AiWorkflowGenerator
 import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
+import com.example.domain.engine.NodeConfigurationEngine
 import com.example.domain.engine.WorkflowEngine
+import com.example.domain.engine.WorkflowExplanation
 import com.example.domain.engine.WorkflowGraphValidator
 import com.example.domain.engine.WorkflowJsonValidation
+import com.example.domain.engine.WorkflowOptimizationReport
 import com.example.domain.model.AiAgentConfig
 import com.example.domain.model.AiModelConnectionSettings
 import com.example.domain.model.AiModelRole
+import com.example.domain.model.NodeCategoryCatalog
 import com.example.domain.model.SecretSanitizer
 import com.example.domain.model.WorkflowConnectionType
 import com.example.domain.model.AiAuthScheme
@@ -125,6 +130,40 @@ data class WorkflowGraphSnapshot(
   val connections: List<WorkflowConnection>,
 )
 
+enum class CanvasNodeRuntimeStatus(val label: String) {
+  IDLE("Idle"),
+  WAITING("Waiting"),
+  RUNNING("Running"),
+  SUCCEEDED("Success"),
+  FAILED("Failed"),
+  SKIPPED("Skipped"),
+  DISABLED("Disabled"),
+  APPROVAL_REQUIRED("Approval"),
+  CANCELLED("Cancelled"),
+}
+
+data class NodeExecutionDebugSnapshot(
+  val nodeId: String,
+  val status: CanvasNodeRuntimeStatus = CanvasNodeRuntimeStatus.IDLE,
+  val startedAtEpochMs: Long? = null,
+  val finishedAtEpochMs: Long? = null,
+  val durationMs: Long = 0L,
+  val retryCount: Int = 0,
+  val modelUsed: String? = null,
+  val providerUsed: String? = null,
+  val inputPreview: String = "{}",
+  val outputPreview: String = "",
+  val errorMessage: String? = null,
+  val toolTrace: List<String> = emptyList(),
+  val approvalStatus: String? = null,
+)
+
+data class PendingAiWorkflowEdit(
+  val instruction: String,
+  val result: AiWorkflowEditResult,
+  val createdAtEpochMs: Long = System.currentTimeMillis(),
+)
+
 data class WorkflowEditorState(
   val workflowId: String? = null,
   val workspaceId: String = "ws_default",
@@ -135,6 +174,7 @@ data class WorkflowEditorState(
   val nodes: List<WorkflowNode> = emptyList(),
   val connections: List<WorkflowConnection> = emptyList(),
   val selectedNodeId: String? = null,
+  val selectedNodeIds: Set<String> = emptySet(),
   val validationResult: WorkflowValidationResult? = null,
   val isDirty: Boolean = false,
   val isSaving: Boolean = false,
@@ -142,6 +182,18 @@ data class WorkflowEditorState(
   val undoStack: List<WorkflowGraphSnapshot> = emptyList(),
   val redoStack: List<WorkflowGraphSnapshot> = emptyList(),
   val selectedEdgeId: String? = null,
+  val snapToGrid: Boolean = true,
+  val autosaveEnabled: Boolean = true,
+  val lastSavedEpochMs: Long? = null,
+  val lastAutosaveError: String? = null,
+  val nodeRuntimeStates: Map<String, NodeExecutionDebugSnapshot> = emptyMap(),
+  val clipboardNodes: List<WorkflowNode> = emptyList(),
+  val clipboardConnections: List<WorkflowConnection> = emptyList(),
+  val recentCatalogIds: List<String> = emptyList(),
+  val favoriteCatalogIds: Set<String> = emptySet(),
+  val pendingAiEdit: PendingAiWorkflowEdit? = null,
+  val lastWorkflowExplanation: WorkflowExplanation? = null,
+  val lastOptimizationReport: WorkflowOptimizationReport? = null,
 )
 
 data class HttpTestUiState(
@@ -350,6 +402,10 @@ class LwflowViewModel(
   val aiMediaState: StateFlow<AiMediaStudioState> = _aiMediaState.asStateFlow()
 
   private var activeAiChatJob: Job? = null
+  private var activeTestJob: Job? = null
+  private var textUndoDebounceJob: Job? = null
+  private var autosaveDebounceJob: Job? = null
+  private var textEditUndoAnchor: WorkflowGraphSnapshot? = null
 
   private val _testingAiModelId = MutableStateFlow<String?>(null)
   val testingAiModelId: StateFlow<String?> = _testingAiModelId.asStateFlow()
@@ -1356,14 +1412,96 @@ class LwflowViewModel(
     _editorState.update { state ->
       state.copy(name = name, description = description, isDirty = true)
     }
+    scheduleAutosave()
+  }
+
+  private fun snapCoordinate(value: Float, snap: Boolean): Float {
+    val clamped = value.coerceIn(0f, 3000f)
+    if (!snap) return clamped
+    val grid = 24f
+    return (Math.round(clamped / grid) * grid).coerceIn(0f, 3000f)
+  }
+
+  private fun scheduleAutosave() {
+    autosaveDebounceJob?.cancel()
+    autosaveDebounceJob =
+      viewModelScope.launch {
+        kotlinx.coroutines.delay(2000L)
+        val cur = _editorState.value
+        if (cur.autosaveEnabled && cur.isDirty && !cur.isSaving && !cur.workflowId.isNullOrBlank() && cur.name.isNotBlank()) {
+          saveCurrentWorkflow()
+        }
+      }
+  }
+
+  fun toggleSnapToGrid() {
+    _editorState.update { it.copy(snapToGrid = !it.snapToGrid) }
+  }
+
+  fun toggleAutosave() {
+    _editorState.update { it.copy(autosaveEnabled = !it.autosaveEnabled) }
+  }
+
+  fun recordCatalogNodeUsed(catalogId: String) {
+    if (catalogId.isBlank()) return
+    _editorState.update { state ->
+      val next = (listOf(catalogId) + state.recentCatalogIds.filterNot { it == catalogId }).take(10)
+      state.copy(recentCatalogIds = next)
+    }
+  }
+
+  fun toggleFavoriteCatalogNode(catalogId: String) {
+    if (catalogId.isBlank()) return
+    _editorState.update { state ->
+      val next =
+        if (catalogId in state.favoriteCatalogIds) state.favoriteCatalogIds - catalogId
+        else state.favoriteCatalogIds + catalogId
+      state.copy(favoriteCatalogIds = next)
+    }
   }
 
   fun selectEditorNode(nodeId: String?) {
-    _editorState.update { it.copy(selectedNodeId = nodeId, selectedEdgeId = if (nodeId != null) null else it.selectedEdgeId) }
+    textEditUndoAnchor = null
+    _editorState.update {
+      it.copy(
+        selectedNodeId = nodeId,
+        selectedNodeIds = if (nodeId != null) setOf(nodeId) else emptySet(),
+        selectedEdgeId = if (nodeId != null) null else it.selectedEdgeId,
+      )
+    }
+  }
+
+  fun toggleNodeMultiSelection(nodeId: String) {
+    _editorState.update { state ->
+      val cur = state.selectedNodeIds.ifEmpty { listOfNotNull(state.selectedNodeId).toSet() }
+      val next = if (nodeId in cur) cur - nodeId else cur + nodeId
+      state.copy(
+        selectedNodeIds = next,
+        selectedNodeId = next.lastOrNull(),
+        selectedEdgeId = null,
+      )
+    }
+  }
+
+  fun setSelectedNodeIds(nodeIds: Set<String>) {
+    _editorState.update { state ->
+      val validIds = nodeIds.intersect(state.nodes.map { it.id }.toSet())
+      state.copy(
+        selectedNodeIds = validIds,
+        selectedNodeId = validIds.lastOrNull(),
+        selectedEdgeId = null,
+      )
+    }
   }
 
   fun selectEditorEdge(edgeId: String?) {
-    _editorState.update { it.copy(selectedEdgeId = edgeId, selectedNodeId = if (edgeId != null) null else it.selectedNodeId) }
+    _editorState.update {
+      it.copy(
+        selectedEdgeId = edgeId,
+        selectedNodeId = if (edgeId != null) null else it.selectedNodeId,
+        selectedNodeIds = if (edgeId != null) emptySet() else it.selectedNodeIds,
+      )
+    }
   }
 
   fun addEditorNode(
@@ -1374,34 +1512,80 @@ class LwflowViewModel(
     endpointOrExpression: String = "",
     payloadTemplate: String = "{}",
     connectFromNodeId: String? = null,
+    targetPosX: Float? = null,
+    targetPosY: Float? = null,
+    connectFromSelected: Boolean = true,
+    catalogId: String = "",
   ) {
+    if (catalogId.isNotBlank()) {
+      recordCatalogNodeUsed(catalogId)
+    }
     _editorState.update { state ->
       val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
       val idx = state.nodes.size
       val newNodeId = "node_${UUID.randomUUID().toString().replace("-", "").take(8)}"
       val col = idx % 3
       val row = idx / 3
-      val newNode =
+      val rawX = targetPosX ?: (80f + col * 240f)
+      val rawY = targetPosY ?: (120f + row * 170f)
+      val catalogItem =
+        catalogId.takeIf { it.isNotBlank() }?.let { id ->
+          NodeCategoryCatalog.items.firstOrNull { it.id == id }
+        }
+      val seedCfg =
+        JSONObject().apply {
+          if (catalogId.isNotBlank()) put("catalogId", catalogId)
+          catalogItem?.let { put("catalogStatus", it.status.name.lowercase()) }
+        }
+      val rawNewNode =
         WorkflowNode(
           id = newNodeId,
           type = type,
-          label = label.ifBlank { type.label },
-          integrationId = integrationId,
-          configSummary = configSummary,
-          endpointOrExpression = endpointOrExpression,
-          payloadTemplate = payloadTemplate.ifBlank { "{}" },
-          posX = 80f + col * 240f,
-          posY = 120f + row * 170f,
+          label = label.ifBlank { catalogItem?.name ?: type.label },
+          integrationId = integrationId.ifBlank { catalogItem?.integrationId.orEmpty() },
+          configSummary = configSummary.ifBlank { catalogItem?.defaultConfigSummary.orEmpty() },
+          endpointOrExpression = endpointOrExpression.ifBlank { catalogItem?.defaultEndpoint.orEmpty() },
+          payloadTemplate = payloadTemplate.ifBlank { catalogItem?.defaultPayload?.ifBlank { "{}" } ?: "{}" },
+          posX = snapCoordinate(rawX, state.snapToGrid),
+          posY = snapCoordinate(rawY, state.snapToGrid),
+          configJson = seedCfg.toString(),
         )
-      val sourceId = connectFromNodeId ?: state.selectedNodeId ?: state.nodes.lastOrNull()?.id
+      val initialSnap = NodeConfigurationEngine.readSnapshot(rawNewNode)
+      val newNode =
+        NodeConfigurationEngine.applyToNode(
+          baseNode = rawNewNode,
+          values = initialSnap.values,
+          settings = initialSnap.settings,
+          labelOverride = rawNewNode.label,
+          preserveExistingConfigKeys = true,
+        )
+      val sourceId =
+        if (!connectFromSelected) null
+        else connectFromNodeId ?: state.selectedNodeId ?: state.nodes.lastOrNull()?.id
+      val sourceNode = state.nodes.firstOrNull { it.id == sourceId }
       val newEdges =
-        if (sourceId != null && state.nodes.any { it.id == sourceId } && !type.isTrigger) {
+        if (sourceNode != null && !type.isTrigger) {
+          val (srcPort, dstPort) =
+            if (newNode.type.isAiResourceNode && sourceNode.type == WorkflowNodeType.AI_AGENT) {
+              WorkflowGraphValidator.inferDefaultPorts(newNode, sourceNode, "main", null)
+            } else {
+              WorkflowGraphValidator.inferDefaultPorts(sourceNode, newNode, "main", null)
+            }
+          val actualSrc = if (newNode.type.isAiResourceNode && sourceNode.type == WorkflowNodeType.AI_AGENT) newNode.id else sourceNode.id
+          val actualTgt = if (newNode.type.isAiResourceNode && sourceNode.type == WorkflowNodeType.AI_AGENT) sourceNode.id else newNode.id
+          val actualSrcNode = if (actualSrc == newNode.id) newNode else sourceNode
+          val actualTgtNode = if (actualTgt == newNode.id) newNode else sourceNode
+          val connType = WorkflowGraphValidator.inferConnectionType(actualSrcNode, actualTgtNode, srcPort, dstPort)
           state.connections +
             WorkflowConnection(
               id = "edge_${UUID.randomUUID().toString().replace("-", "").take(8)}",
-              sourceId = sourceId,
-              targetId = newNodeId,
-              branchLabel = "main",
+              sourceId = actualSrc,
+              targetId = actualTgt,
+              branchLabel = srcPort,
+              sourcePortId = srcPort,
+              targetPortId = dstPort,
+              connectionType = connType.wireValue,
+              displayOrder = state.connections.count { it.targetId == actualTgt && it.effectiveTargetPort == dstPort },
             )
         } else {
           state.connections
@@ -1411,12 +1595,14 @@ class LwflowViewModel(
         nodes = nextNodes,
         connections = newEdges,
         selectedNodeId = newNodeId,
+        selectedNodeIds = setOf(newNodeId),
         validationResult = WorkflowEngine.validateWorkflow(nextNodes, newEdges),
         isDirty = true,
-        undoStack = (state.undoStack + prev).takeLast(20),
+        undoStack = (state.undoStack + prev).takeLast(25),
         redoStack = emptyList(),
       )
     }
+    scheduleAutosave()
   }
 
   fun updateEditorNode(updated: WorkflowNode) {
@@ -1427,27 +1613,216 @@ class LwflowViewModel(
         nodes = nextNodes,
         validationResult = WorkflowEngine.validateWorkflow(nextNodes, state.connections),
         isDirty = true,
-        undoStack = (state.undoStack + prev).takeLast(20),
+        undoStack = (state.undoStack + prev).takeLast(25),
         redoStack = emptyList(),
       )
     }
+    scheduleAutosave()
+  }
+
+  /** Debounces undo stack snapshots during rapid Inspector text editing so undo reverts logical bursts cleanly. */
+  fun updateEditorNodeDebounced(updated: WorkflowNode) {
+    _editorState.update { state ->
+      if (textEditUndoAnchor == null) {
+        textEditUndoAnchor = WorkflowGraphSnapshot(state.nodes, state.connections)
+      }
+      val nextNodes = state.nodes.map { if (it.id == updated.id) updated else it }
+      state.copy(
+        nodes = nextNodes,
+        validationResult = WorkflowEngine.validateWorkflow(nextNodes, state.connections),
+        isDirty = true,
+      )
+    }
+    textUndoDebounceJob?.cancel()
+    textUndoDebounceJob =
+      viewModelScope.launch {
+        kotlinx.coroutines.delay(650L)
+        val anchor = textEditUndoAnchor ?: return@launch
+        textEditUndoAnchor = null
+        _editorState.update { state ->
+          if (anchor.nodes == state.nodes) state
+          else state.copy(undoStack = (state.undoStack + anchor).takeLast(25), redoStack = emptyList())
+        }
+        scheduleAutosave()
+      }
   }
 
   fun updateEditorNodePosition(nodeId: String, posX: Float, posY: Float) {
     _editorState.update { state ->
       val existing = state.nodes.firstOrNull { it.id == nodeId } ?: return@update state
-      val clampedX = posX.coerceIn(0f, 3000f)
-      val clampedY = posY.coerceIn(0f, 3000f)
-      if (existing.posX == clampedX && existing.posY == clampedY) return@update state
+      val snappedX = snapCoordinate(posX, state.snapToGrid)
+      val snappedY = snapCoordinate(posY, state.snapToGrid)
+      if (existing.posX == snappedX && existing.posY == snappedY) return@update state
       val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
-      val nextNodes = state.nodes.map { if (it.id == nodeId) it.copy(posX = clampedX, posY = clampedY) else it }
+      val dx = snappedX - existing.posX
+      val dy = snappedY - existing.posY
+      val movingIds =
+        if (nodeId in state.selectedNodeIds && state.selectedNodeIds.size > 1) state.selectedNodeIds
+        else setOf(nodeId)
+      val nextNodes =
+        state.nodes.map { n ->
+          if (n.id == nodeId) n.copy(posX = snappedX, posY = snappedY)
+          else if (n.id in movingIds) n.copy(posX = (n.posX + dx).coerceIn(0f, 3000f), posY = (n.posY + dy).coerceIn(0f, 3000f))
+          else n
+        }
       state.copy(
         nodes = nextNodes,
         isDirty = true,
-        undoStack = (state.undoStack + prev).takeLast(20),
+        undoStack = (state.undoStack + prev).takeLast(25),
         redoStack = emptyList(),
       )
     }
+    scheduleAutosave()
+  }
+
+  fun copySelectedNodes() {
+    val state = _editorState.value
+    val targetIds = state.selectedNodeIds.ifEmpty { listOfNotNull(state.selectedNodeId).toSet() }
+    if (targetIds.isEmpty()) return
+    val copiedNodes =
+      state.nodes
+        .filter { it.id in targetIds }
+        .map { node ->
+          val cleanCfg = runCatching { SecretSanitizer.stripSecretsFromJsonObject(node.parsedConfigObject()).toString() }.getOrDefault("{}")
+          node.copy(configJson = cleanCfg)
+        }
+    val copiedEdges =
+      state.connections
+        .filter { it.sourceId in targetIds && it.targetId in targetIds }
+    _editorState.update { it.copy(clipboardNodes = copiedNodes, clipboardConnections = copiedEdges) }
+    _snackbarMessage.value = "Copied ${copiedNodes.size} node(s)"
+  }
+
+  fun pasteClipboardNodes() {
+    val state = _editorState.value
+    if (state.clipboardNodes.isEmpty()) {
+      _snackbarMessage.value = "Clipboard is empty"
+      return
+    }
+    _editorState.update { cur ->
+      val prev = WorkflowGraphSnapshot(cur.nodes, cur.connections)
+      val idMap = cur.clipboardNodes.associate { it.id to "node_${UUID.randomUUID().toString().replace("-", "").take(8)}" }
+      val pastedNodes =
+        cur.clipboardNodes.map { orig ->
+          orig.copy(
+            id = idMap[orig.id] ?: "node_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+            label = "${orig.label} (Copy)",
+            posX = snapCoordinate(orig.posX + 56f, cur.snapToGrid),
+            posY = snapCoordinate(orig.posY + 72f, cur.snapToGrid),
+            lastTestOutput = "",
+            lastTestError = "",
+          )
+        }
+      val pastedEdges =
+        cur.clipboardConnections.mapNotNull { e ->
+          val src = idMap[e.sourceId] ?: return@mapNotNull null
+          val tgt = idMap[e.targetId] ?: return@mapNotNull null
+          e.copy(
+            id = "edge_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+            sourceId = src,
+            targetId = tgt,
+          )
+        }
+      val nextNodes = cur.nodes + pastedNodes
+      val nextEdges = cur.connections + pastedEdges
+      val newIds = pastedNodes.map { it.id }.toSet()
+      cur.copy(
+        nodes = nextNodes,
+        connections = nextEdges,
+        selectedNodeIds = newIds,
+        selectedNodeId = pastedNodes.firstOrNull()?.id,
+        validationResult = WorkflowEngine.validateWorkflow(nextNodes, nextEdges),
+        isDirty = true,
+        undoStack = (cur.undoStack + prev).takeLast(25),
+        redoStack = emptyList(),
+      )
+    }
+    scheduleAutosave()
+  }
+
+  fun duplicateSelectedNodes() {
+    copySelectedNodes()
+    pasteClipboardNodes()
+  }
+
+  fun deleteSelectedNodes() {
+    val state = _editorState.value
+    val targetIds = state.selectedNodeIds.ifEmpty { listOfNotNull(state.selectedNodeId).toSet() }
+    if (targetIds.isEmpty()) return
+    _editorState.update { cur ->
+      val prev = WorkflowGraphSnapshot(cur.nodes, cur.connections)
+      val nextNodes = cur.nodes.filterNot { it.id in targetIds }
+      val nextEdges = cur.connections.filterNot { it.sourceId in targetIds || it.targetId in targetIds }
+      cur.copy(
+        nodes = nextNodes,
+        connections = nextEdges,
+        selectedNodeIds = emptySet(),
+        selectedNodeId = nextNodes.firstOrNull()?.id,
+        selectedEdgeId = cur.selectedEdgeId?.takeIf { eid -> nextEdges.any { it.id == eid } },
+        validationResult = WorkflowEngine.validateWorkflow(nextNodes, nextEdges),
+        isDirty = true,
+        undoStack = (cur.undoStack + prev).takeLast(25),
+        redoStack = emptyList(),
+      )
+    }
+    _snackbarMessage.value = "Deleted ${targetIds.size} node(s)"
+    scheduleAutosave()
+  }
+
+  fun groupSelectedNodes(groupTitle: String = "Node Group") {
+    val state = _editorState.value
+    val targetIds = state.selectedNodeIds.ifEmpty { listOfNotNull(state.selectedNodeId).toSet() }
+    if (targetIds.size < 2) {
+      _snackbarMessage.value = "Select 2 or more nodes to create a group"
+      return
+    }
+    val groupId = "grp_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+    _editorState.update { cur ->
+      val prev = WorkflowGraphSnapshot(cur.nodes, cur.connections)
+      val nextNodes =
+        cur.nodes.map { node ->
+          if (node.id in targetIds) {
+            node.copy(
+              extraFields = node.extraFields + mapOf("groupId" to groupId, "groupLabel" to groupTitle.ifBlank { "Group" }),
+            )
+          } else {
+            node
+          }
+        }
+      cur.copy(
+        nodes = nextNodes,
+        isDirty = true,
+        undoStack = (cur.undoStack + prev).takeLast(25),
+        redoStack = emptyList(),
+      )
+    }
+    _snackbarMessage.value = "Grouped ${targetIds.size} nodes"
+    scheduleAutosave()
+  }
+
+  fun ungroupSelectedNodes() {
+    val state = _editorState.value
+    val targetIds = state.selectedNodeIds.ifEmpty { listOfNotNull(state.selectedNodeId).toSet() }
+    if (targetIds.isEmpty()) return
+    _editorState.update { cur ->
+      val prev = WorkflowGraphSnapshot(cur.nodes, cur.connections)
+      val nextNodes =
+        cur.nodes.map { node ->
+          if (node.id in targetIds && node.extraFields.containsKey("groupId")) {
+            node.copy(extraFields = node.extraFields - "groupId" - "groupLabel")
+          } else {
+            node
+          }
+        }
+      cur.copy(
+        nodes = nextNodes,
+        isDirty = true,
+        undoStack = (cur.undoStack + prev).takeLast(25),
+        redoStack = emptyList(),
+      )
+    }
+    _snackbarMessage.value = "Ungrouped selected nodes"
+    scheduleAutosave()
   }
 
   fun deleteEditorNode(nodeId: String) {
@@ -1459,13 +1834,15 @@ class LwflowViewModel(
         nodes = nextNodes,
         connections = nextEdges,
         selectedNodeId = if (state.selectedNodeId == nodeId) nextNodes.firstOrNull()?.id else state.selectedNodeId,
+        selectedNodeIds = state.selectedNodeIds - nodeId,
         selectedEdgeId = validEdgeSel,
         validationResult = WorkflowEngine.validateWorkflow(nextNodes, nextEdges),
         isDirty = true,
-        undoStack = (state.undoStack + prev).takeLast(20),
+        undoStack = (state.undoStack + prev).takeLast(25),
         redoStack = emptyList(),
       )
     }
+    scheduleAutosave()
   }
 
   /** Deletes a selected canvas group as one undoable graph operation. */
@@ -1889,6 +2266,7 @@ class LwflowViewModel(
         )
       result.fold(
         onSuccess = { wfId ->
+          val savedNow = System.currentTimeMillis()
           _editorState.update { latest ->
             val modifiedDuringSave =
               latest.nodes != current.nodes ||
@@ -1901,6 +2279,8 @@ class LwflowViewModel(
               version = if (current.workflowId == null) 1 else current.version + 1,
               isDirty = modifiedDuringSave,
               isSaving = false,
+              lastSavedEpochMs = savedNow,
+              lastAutosaveError = null,
               validationResult = if (modifiedDuringSave) latest.validationResult else validation,
             )
           }
@@ -1908,8 +2288,51 @@ class LwflowViewModel(
           onSaved(wfId)
         },
         onFailure = { err ->
+          val msg = err.localizedMessage ?: "Failed to save workflow"
+          _editorState.update { it.copy(isSaving = false, lastAutosaveError = msg) }
+          _snackbarMessage.value = msg
+        },
+      )
+    }
+  }
+
+  fun duplicateOpenWorkflow(onDuplicated: (String) -> Unit = {}) {
+    val current = _editorState.value
+    if (current.isSaving) return
+    val copyName = "${current.name.trim().ifBlank { "Untitled Workflow" }} (Copy)"
+    viewModelScope.launch {
+      _editorState.update { it.copy(isSaving = true) }
+      val result =
+        repository.saveWorkflow(
+          userId = currentUserId,
+          workspaceId = current.workspaceId,
+          existingWorkflowId = null,
+          name = copyName,
+          description = current.description,
+          status = WorkflowStatus.DRAFT,
+          nodes = current.nodes,
+          connections = current.connections,
+          currentVersion = 1,
+        )
+      result.fold(
+        onSuccess = { newId ->
+          _editorState.update {
+            it.copy(
+              workflowId = newId,
+              name = copyName,
+              status = WorkflowStatus.DRAFT,
+              version = 1,
+              isDirty = false,
+              isSaving = false,
+              lastSavedEpochMs = System.currentTimeMillis(),
+            )
+          }
+          _snackbarMessage.value = "Duplicated as '$copyName' (Draft)"
+          onDuplicated(newId)
+        },
+        onFailure = { err ->
           _editorState.update { it.copy(isSaving = false) }
-          _snackbarMessage.value = err.localizedMessage ?: "Failed to save workflow"
+          _snackbarMessage.value = err.localizedMessage ?: "Duplicate failed"
         },
       )
     }
@@ -1934,6 +2357,7 @@ class LwflowViewModel(
         nodes = parsedNodes,
         connections = parsedEdges,
         selectedNodeId = validFocus,
+        selectedNodeIds = listOfNotNull(validFocus).toSet(),
         validationResult = WorkflowEngine.validateWorkflow(parsedNodes, parsedEdges),
         isDirty = false,
       )
@@ -1948,8 +2372,8 @@ class LwflowViewModel(
         original.copy(
           id = newNodeId,
           label = "${original.label} Copy",
-          posX = (original.posX + 48f).coerceIn(0f, 3000f),
-          posY = (original.posY + 72f).coerceIn(0f, 3000f),
+          posX = snapCoordinate(original.posX + 48f, state.snapToGrid),
+          posY = snapCoordinate(original.posY + 72f, state.snapToGrid),
           lastTestOutput = "",
           lastTestError = "",
         )
@@ -1957,13 +2381,15 @@ class LwflowViewModel(
       state.copy(
         nodes = nextNodes,
         selectedNodeId = newNodeId,
+        selectedNodeIds = setOf(newNodeId),
         validationResult = WorkflowEngine.validateWorkflow(nextNodes, state.connections),
         isDirty = true,
-        undoStack = (state.undoStack + prev).takeLast(20),
+        undoStack = (state.undoStack + prev).takeLast(25),
         redoStack = emptyList(),
       )
     }
     _snackbarMessage.value = "Duplicated selected node"
+    scheduleAutosave()
   }
 
   /** Duplicates selected nodes and their internal typed edges as one undoable operation. */
@@ -2025,11 +2451,12 @@ class LwflowViewModel(
       state.copy(
         nodes = arranged,
         isDirty = true,
-        undoStack = (state.undoStack + prev).takeLast(20),
+        undoStack = (state.undoStack + prev).takeLast(25),
         redoStack = emptyList(),
       )
     }
     _snackbarMessage.value = "Auto-arranged nodes on canvas"
+    scheduleAutosave()
   }
 
   fun testSingleEditorNode(
@@ -2039,9 +2466,27 @@ class LwflowViewModel(
   ) {
     if (_testingSingleNodeId.value != null) return
     val current = _editorState.value
-    val snapshotMcp = (dashboardState.value as? UiState.Success)?.data?.mcpServers.orEmpty()
+    val dashboardSnap = (dashboardState.value as? UiState.Success)?.data
+    val snapshotMcp = dashboardSnap?.mcpServers.orEmpty()
+    val snapshotConnections = dashboardSnap?.connections.orEmpty()
+    val snapshotWorkflows = dashboardSnap?.workflows.orEmpty()
     viewModelScope.launch {
       _testingSingleNodeId.value = node.id
+      val startMs = System.currentTimeMillis()
+      _editorState.update { state ->
+        state.copy(
+          nodeRuntimeStates =
+            state.nodeRuntimeStates + (
+              node.id to
+                NodeExecutionDebugSnapshot(
+                  nodeId = node.id,
+                  status = CanvasNodeRuntimeStatus.RUNNING,
+                  startedAtEpochMs = startMs,
+                  inputPreview = SecretSanitizer.sanitizeText(sampleInputJson.take(400)),
+                )
+            )
+        )
+      }
       try {
         val result =
           repository.runSingleNodeTestPreview(
@@ -2053,7 +2498,11 @@ class LwflowViewModel(
             userId = currentUserId,
             mcpServers = snapshotMcp,
             selectedMcpToolIds = _selectedMcpToolIds.value,
+            connectedAccounts = snapshotConnections,
+            availableWorkflows = snapshotWorkflows,
           )
+        val finishMs = System.currentTimeMillis()
+        val prevRetries = current.nodeRuntimeStates[node.id]?.retryCount ?: 0
         _editorState.update { state ->
           val updated =
             state.nodes.map { n ->
@@ -2066,7 +2515,24 @@ class LwflowViewModel(
                 n
               }
             }
-          state.copy(nodes = updated)
+          val snapshot =
+            NodeExecutionDebugSnapshot(
+              nodeId = node.id,
+              status = if (result.succeeded) CanvasNodeRuntimeStatus.SUCCEEDED else CanvasNodeRuntimeStatus.FAILED,
+              startedAtEpochMs = startMs,
+              finishedAtEpochMs = finishMs,
+              durationMs = result.durationMs,
+              retryCount = prevRetries,
+              modelUsed = node.endpointOrExpression.takeIf { node.type == WorkflowNodeType.AI_MODEL && it.isNotBlank() },
+              providerUsed = node.integrationId.takeIf { it.isNotBlank() },
+              inputPreview = SecretSanitizer.sanitizeText(sampleInputJson.take(400)),
+              outputPreview = SecretSanitizer.sanitizeText(result.outputPreview),
+              errorMessage = result.errorMessage?.let { SecretSanitizer.sanitizeText(it) },
+            )
+          state.copy(
+            nodes = updated,
+            nodeRuntimeStates = state.nodeRuntimeStates + (node.id to snapshot),
+          )
         }
         onResult(result)
         _snackbarMessage.value =
@@ -2076,6 +2542,15 @@ class LwflowViewModel(
         _testingSingleNodeId.value = null
       }
     }
+  }
+
+  fun retryFailedEditorNode(nodeId: String) {
+    val node = _editorState.value.nodes.firstOrNull { it.id == nodeId } ?: return
+    _editorState.update { state ->
+      val prev = state.nodeRuntimeStates[nodeId] ?: NodeExecutionDebugSnapshot(nodeId)
+      state.copy(nodeRuntimeStates = state.nodeRuntimeStates + (nodeId to prev.copy(retryCount = prev.retryCount + 1)))
+    }
+    testSingleEditorNode(node)
   }
 
   fun suggestNodeFieldWithAi(
@@ -2124,6 +2599,24 @@ class LwflowViewModel(
     }
   }
 
+  fun cancelCurrentWorkflowTestPreview() {
+    val job = activeTestJob ?: return
+    job.cancel()
+    activeTestJob = null
+    _editorState.update { state ->
+      val updatedMap =
+        state.nodeRuntimeStates.mapValues { (_, snap) ->
+          if (snap.status == CanvasNodeRuntimeStatus.RUNNING || snap.status == CanvasNodeRuntimeStatus.WAITING) {
+            snap.copy(status = CanvasNodeRuntimeStatus.CANCELLED, finishedAtEpochMs = System.currentTimeMillis())
+          } else {
+            snap
+          }
+        }
+      state.copy(isTesting = false, nodeRuntimeStates = updatedMap)
+    }
+    _snackbarMessage.value = "Workflow execution preview cancelled"
+  }
+
   fun runCurrentWorkflowTestPreview(onExecutionCreated: (String) -> Unit) {
     val current = _editorState.value
     if (current.isTesting) return
@@ -2133,45 +2626,121 @@ class LwflowViewModel(
       _snackbarMessage.value = "Fix blocking errors before running a test preview"
       return
     }
-    viewModelScope.launch {
-      _editorState.update { it.copy(isTesting = true) }
-      val wfDoc =
-        WorkflowDocument(
-          workflowId = current.workflowId ?: "wf_preview",
-          workspaceId = current.workspaceId,
-          name = current.name.ifBlank { "Untitled Workflow" },
-          description = current.description,
-          status = current.status.wireValue,
-          triggerType = current.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: "trigger_manual",
-          nodeCount = current.nodes.size,
-        )
-      val snapshotMcp = (dashboardState.value as? UiState.Success)?.data?.mcpServers.orEmpty()
-      val result =
-        repository.runWorkflowTestPreviewWithApproval(
-          userId = currentUserId,
-          workflow = wfDoc,
-          nodes = current.nodes,
-          connections = current.connections,
-          policy = approvalPolicy.value,
-          mcpServers = snapshotMcp,
-          selectedMcpToolIds = _selectedMcpToolIds.value,
-        )
-      _editorState.update { it.copy(isTesting = false) }
-      result.fold(
-        onSuccess = { outcome ->
-          if (outcome.pendingApproval != null) {
-            _pendingApprovals.update { listOf(outcome.pendingApproval) + it }
-            _snackbarMessage.value = "Paused at Approval Gate: ${outcome.pendingApproval.nodeLabel}"
-          } else {
-            _snackbarMessage.value = "Test preview ${outcome.execution.parsedStatus().label.lowercase()}"
+    activeTestJob =
+      viewModelScope.launch {
+        val startedMs = System.currentTimeMillis()
+        val initialRuntime =
+          current.nodes.associate { node ->
+            node.id to
+              NodeExecutionDebugSnapshot(
+                nodeId = node.id,
+                status = if (!node.enabled) CanvasNodeRuntimeStatus.DISABLED else CanvasNodeRuntimeStatus.WAITING,
+                startedAtEpochMs = startedMs,
+              )
           }
-          onExecutionCreated(outcome.execution.executionId)
-        },
-        onFailure = { err ->
-          _snackbarMessage.value = err.localizedMessage ?: "Test preview failed"
-        },
-      )
-    }
+        _editorState.update { it.copy(isTesting = true, nodeRuntimeStates = initialRuntime) }
+        val wfDoc =
+          WorkflowDocument(
+            workflowId = current.workflowId ?: "wf_preview",
+            workspaceId = current.workspaceId,
+            name = current.name.ifBlank { "Untitled Workflow" },
+            description = current.description,
+            status = current.status.wireValue,
+            triggerType = current.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: "trigger_manual",
+            nodeCount = current.nodes.size,
+          )
+        val dashboardSnap = (dashboardState.value as? UiState.Success)?.data
+        val snapshotMcp = dashboardSnap?.mcpServers.orEmpty()
+        val snapshotConnections = dashboardSnap?.connections.orEmpty()
+        val snapshotWorkflows = dashboardSnap?.workflows.orEmpty()
+        try {
+          val result =
+            repository.runWorkflowTestPreviewWithApproval(
+              userId = currentUserId,
+              workflow = wfDoc,
+              nodes = current.nodes,
+              connections = current.connections,
+              policy = approvalPolicy.value,
+              mcpServers = snapshotMcp,
+              selectedMcpToolIds = _selectedMcpToolIds.value,
+              connectedAccounts = snapshotConnections,
+              availableWorkflows = snapshotWorkflows,
+            )
+          result.fold(
+            onSuccess = { outcome ->
+              val finishedMs = System.currentTimeMillis()
+              val stepByNodeId = outcome.execution.parsedNodeResults().associateBy { it.nodeId }
+              _editorState.update { cur ->
+                val nextRuntime =
+                  cur.nodes.associate { n ->
+                    val step = stepByNodeId[n.id]
+                    val snap =
+                      when {
+                        !n.enabled ->
+                          NodeExecutionDebugSnapshot(n.id, CanvasNodeRuntimeStatus.DISABLED)
+                        step == null ->
+                          NodeExecutionDebugSnapshot(n.id, CanvasNodeRuntimeStatus.SKIPPED)
+                        step.status == com.example.domain.model.ExecutionStatus.WAITING.wireValue ->
+                          NodeExecutionDebugSnapshot(
+                            nodeId = n.id,
+                            status = CanvasNodeRuntimeStatus.APPROVAL_REQUIRED,
+                            startedAtEpochMs = startedMs,
+                            finishedAtEpochMs = finishedMs,
+                            durationMs = step.durationMs,
+                            outputPreview = SecretSanitizer.sanitizeText(step.outputPreview),
+                            approvalStatus = "Pending human approval",
+                          )
+                        step.status == com.example.domain.model.ExecutionStatus.FAILED.wireValue ->
+                          NodeExecutionDebugSnapshot(
+                            nodeId = n.id,
+                            status = CanvasNodeRuntimeStatus.FAILED,
+                            startedAtEpochMs = startedMs,
+                            finishedAtEpochMs = finishedMs,
+                            durationMs = step.durationMs,
+                            outputPreview = SecretSanitizer.sanitizeText(step.outputPreview),
+                            errorMessage = step.errorMessage?.let { SecretSanitizer.sanitizeText(it) },
+                          )
+                        else ->
+                          NodeExecutionDebugSnapshot(
+                            nodeId = n.id,
+                            status = CanvasNodeRuntimeStatus.SUCCEEDED,
+                            startedAtEpochMs = startedMs,
+                            finishedAtEpochMs = finishedMs,
+                            durationMs = step.durationMs,
+                            outputPreview = SecretSanitizer.sanitizeText(step.outputPreview),
+                          )
+                      }
+                    n.id to snap
+                  }
+                val syncedNodes =
+                  cur.nodes.map { n ->
+                    val step = stepByNodeId[n.id] ?: return@map n
+                    n.copy(
+                      lastTestOutput = if (step.errorMessage.isNullOrBlank()) step.outputPreview else "",
+                      lastTestError = step.errorMessage.orEmpty(),
+                    )
+                  }
+                cur.copy(isTesting = false, nodes = syncedNodes, nodeRuntimeStates = nextRuntime)
+              }
+              if (outcome.pendingApproval != null) {
+                _pendingApprovals.update { listOf(outcome.pendingApproval) + it }
+                _snackbarMessage.value = "Paused at Approval Gate: ${outcome.pendingApproval.nodeLabel}"
+              } else {
+                _snackbarMessage.value = "Test preview ${outcome.execution.parsedStatus().label.lowercase()}"
+              }
+              onExecutionCreated(outcome.execution.executionId)
+            },
+            onFailure = { err ->
+              _editorState.update { it.copy(isTesting = false) }
+              _snackbarMessage.value = err.localizedMessage ?: "Test preview failed"
+            },
+          )
+        } catch (ce: CancellationException) {
+          throw ce
+        } finally {
+          activeTestJob = null
+        }
+      }
   }
 
   // ---- Workflow List Actions ----
@@ -3033,6 +3602,25 @@ class LwflowViewModel(
     modelChoice: String = aiPreferences.value.defaultModelId,
     onDone: (Boolean, String) -> Unit = { _, _ -> },
   ) {
+    previewOrApplyAiWorkflowEdit(
+      instruction = instruction,
+      modelChoice = modelChoice,
+      requireDiffApprovalForDestructive = false,
+      onDone = onDone,
+    )
+  }
+
+  /**
+   * Generates a proposed AI modification to the open workflow. Complex or destructive edits
+   * (or when [requireDiffApprovalForDestructive] is true) stage [WorkflowEditorState.pendingAiEdit]
+   * so the user inspects the diff before mutating or saving the workflow.
+   */
+  fun previewOrApplyAiWorkflowEdit(
+    instruction: String,
+    modelChoice: String = aiPreferences.value.defaultModelId,
+    requireDiffApprovalForDestructive: Boolean = true,
+    onDone: (Boolean, String) -> Unit = { _, _ -> },
+  ) {
     val clean = instruction.trim()
     if (clean.isEmpty() || _isEditingWorkflowWithAi.value) return
     val stateSnapshot = _editorState.value
@@ -3094,6 +3682,9 @@ class LwflowViewModel(
                         .put("id", e.id)
                         .put("sourceId", e.sourceId)
                         .put("targetId", e.targetId)
+                        .put("sourcePortId", e.effectiveSourcePort)
+                        .put("targetPortId", e.effectiveTargetPort)
+                        .put("connectionType", e.connectionType)
                         .put("branchLabel", e.branchLabel)
                     )
                   }
@@ -3102,6 +3693,7 @@ class LwflowViewModel(
                 JSONObject()
                   .put("instruction", clean)
                   .put("providerKey", "gemini")
+                  .put("previewOnly", true)
                   .put("nodes", nodesJson)
                   .put("connections", edgesJson)
               if (!stateSnapshot.workflowId.isNullOrBlank()) {
@@ -3115,6 +3707,7 @@ class LwflowViewModel(
                     jsonRaw = data.toString(),
                     modelId = data.optString("modelKey", "backend-ai"),
                     existingNodes = stateSnapshot.nodes,
+                    existingConnections = stateSnapshot.connections,
                     connectedAccounts = connections,
                   )
                 }
@@ -3129,21 +3722,19 @@ class LwflowViewModel(
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         finalResult.fold(
           onSuccess = { edited ->
-            _editorState.update { cur ->
-              val prevSnap = WorkflowGraphSnapshot(cur.nodes, cur.connections)
-              cur.copy(
-                nodes = edited.nodes,
-                connections = edited.connections,
-                selectedNodeId = edited.nodes.firstOrNull()?.id,
-                validationResult = edited.validation,
-                isDirty = true,
-                undoStack = (cur.undoStack + prevSnap).takeLast(20),
-                redoStack = emptyList(),
-              )
+            if (requireDiffApprovalForDestructive && (edited.diff.isDestructiveOrBroad || edited.diff.hasAnyChanges)) {
+              _editorState.update { cur ->
+                cur.copy(pendingAiEdit = PendingAiWorkflowEdit(instruction = clean, result = edited))
+              }
+              recordAiUsage(edited.modelUsed, "AI Workflow Preview", true, elapsed)
+              _snackbarMessage.value = "Review AI proposed changes before applying"
+              onDone(true, "Preview ready: ${edited.summary}")
+            } else {
+              applyEditedWorkflowToCanvas(edited)
+              recordAiUsage(edited.modelUsed, "AI Workflow Edit", true, elapsed)
+              _snackbarMessage.value = "AI updated workflow: ${edited.summary}"
+              onDone(true, edited.summary)
             }
-            recordAiUsage(edited.modelUsed, "AI Workflow Edit", true, elapsed)
-            _snackbarMessage.value = "AI updated workflow: ${edited.summary}"
-            onDone(true, edited.summary)
           },
           onFailure = { err ->
             recordAiUsage(activeModel.ifBlank { "unconfigured" }, "AI Workflow Edit", false, elapsed)
@@ -3158,16 +3749,207 @@ class LwflowViewModel(
     }
   }
 
+  private fun applyEditedWorkflowToCanvas(edited: AiWorkflowEditResult) {
+    _editorState.update { cur ->
+      val prevSnap = WorkflowGraphSnapshot(cur.nodes, cur.connections)
+      cur.copy(
+        nodes = edited.nodes,
+        connections = edited.connections,
+        selectedNodeId = edited.nodes.firstOrNull()?.id,
+        selectedNodeIds = listOfNotNull(edited.nodes.firstOrNull()?.id).toSet(),
+        validationResult = edited.validation,
+        isDirty = true,
+        pendingAiEdit = null,
+        undoStack = (cur.undoStack + prevSnap).takeLast(25),
+        redoStack = emptyList(),
+      )
+    }
+    scheduleAutosave()
+  }
+
+  fun confirmPendingAiWorkflowEdit() {
+    val pending = _editorState.value.pendingAiEdit ?: return
+    applyEditedWorkflowToCanvas(pending.result)
+    _snackbarMessage.value = "Applied AI workflow plan (${pending.result.nodes.size} nodes)"
+  }
+
+  fun discardPendingAiWorkflowEdit() {
+    _editorState.update { it.copy(pendingAiEdit = null) }
+    _snackbarMessage.value = "Discarded pending AI changes"
+  }
+
+  fun explainCurrentWorkflowWithAi() {
+    val cur = _editorState.value
+    if (cur.nodes.isEmpty()) return
+    viewModelScope.launch {
+      val report =
+        AiWorkflowGenerator.explainWorkflowWithAi(
+          aiModelService = aiModelService,
+          models = aiModels.value,
+          workflowName = cur.name,
+          nodes = cur.nodes,
+          connections = cur.connections,
+          preferredModel = aiPreferences.value.defaultModelId,
+          privacyRedactionEnabled = aiPreferences.value.privacyRedactionEnabled,
+        )
+      _editorState.update { it.copy(lastWorkflowExplanation = report) }
+    }
+  }
+
+  fun clearWorkflowExplanation() {
+    _editorState.update { it.copy(lastWorkflowExplanation = null) }
+  }
+
+  fun optimizeCurrentWorkflowWithAi() {
+    val cur = _editorState.value
+    if (cur.nodes.isEmpty()) return
+    viewModelScope.launch {
+      val report =
+        AiWorkflowGenerator.optimizeWorkflowWithAi(
+          aiModelService = aiModelService,
+          models = aiModels.value,
+          workflowName = cur.name,
+          nodes = cur.nodes,
+          connections = cur.connections,
+          preferredModel = aiPreferences.value.defaultModelId,
+        )
+      _editorState.update { it.copy(lastOptimizationReport = report) }
+    }
+  }
+
+  fun clearOptimizationReport() {
+    _editorState.update { it.copy(lastOptimizationReport = null) }
+  }
+
+  fun diagnoseEditorNodeFailureWithAi(node: WorkflowNode) {
+    val cur = _editorState.value
+    val runtimeErr = cur.nodeRuntimeStates[node.id]?.errorMessage ?: node.lastTestError
+    val syntheticExec =
+      WorkflowExecution(
+        executionId = "canvas_dbg_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+        workspaceId = cur.workspaceId,
+        workflowId = cur.workflowId ?: "wf_canvas",
+        workflowName = cur.name,
+        triggerType = "manual",
+        status = com.example.domain.model.ExecutionStatus.FAILED.wireValue,
+        errorSummary = runtimeErr.ifBlank { "Node '${node.label}' reported a configuration or runtime error." },
+        nodeResults =
+          listOf(
+            mapOf(
+              "nodeId" to node.id,
+              "nodeLabel" to node.label,
+              "nodeType" to node.type.wireValue,
+              "status" to com.example.domain.model.ExecutionStatus.FAILED.wireValue,
+              "errorMessage" to runtimeErr,
+            )
+          ),
+      )
+    val wfDoc =
+      WorkflowDocument(
+        workflowId = cur.workflowId ?: "wf_canvas",
+        workspaceId = cur.workspaceId,
+        name = cur.name,
+        version = cur.version,
+      )
+    _isDiagnosingError.value = true
+    viewModelScope.launch {
+      try {
+        val models = aiModels.value
+        val directState = _directApiState.value
+        val res =
+          AiWorkflowGenerator.diagnoseExecutionWithAi(
+            aiModelService = aiModelService,
+            models = models,
+            execution = syntheticExec,
+            workflow = wfDoc,
+            preferredModel = aiPreferences.value.defaultModelId,
+            privacyRedactionEnabled = aiPreferences.value.privacyRedactionEnabled,
+            liveCatalog = directState.availableModels,
+            liveCatalogBaseUrl = directState.resolvedBaseUrl,
+            liveCatalogProtocol = directState.resolvedProtocol,
+          )
+        res.fold(
+          onSuccess = { diag ->
+            _aiErrorDiagnosis.value = diag.copy(targetNodeId = diag.targetNodeId ?: node.id)
+          },
+          onFailure = { err ->
+            _snackbarMessage.value = WorkflowJsonValidation.formatSafeUserError(err)
+          },
+        )
+      } finally {
+        _isDiagnosingError.value = false
+      }
+    }
+  }
+
+  fun applyAiNodePatchToEditor(diagnosis: AiErrorDiagnosis) {
+    val targetId = diagnosis.targetNodeId ?: _editorState.value.selectedNodeId ?: return
+    _editorState.update { state ->
+      val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
+      val nextNodes =
+        state.nodes.map { n ->
+          if (n.id == targetId) {
+            n.copy(
+              endpointOrExpression = diagnosis.suggestedEndpoint?.takeIf { it.isNotBlank() } ?: n.endpointOrExpression,
+              payloadTemplate = diagnosis.suggestedPayloadTemplate?.takeIf { it.isNotBlank() } ?: n.payloadTemplate,
+              configSummary = diagnosis.suggestedConfigSummary?.takeIf { it.isNotBlank() } ?: n.configSummary,
+              lastTestError = "",
+            )
+          } else {
+            n
+          }
+        }
+      state.copy(
+        nodes = nextNodes,
+        validationResult = WorkflowEngine.validateWorkflow(nextNodes, state.connections),
+        isDirty = true,
+        undoStack = (state.undoStack + prev).takeLast(25),
+        redoStack = emptyList(),
+      )
+    }
+    _aiErrorDiagnosis.value = null
+    _snackbarMessage.value = "Applied AI fix patch to node; verify and re-test"
+    scheduleAutosave()
+  }
+
+  fun exportCurrentEditorWorkflowJson(): String {
+    val cur = _editorState.value
+    val doc =
+      WorkflowDocument(
+        workflowId = cur.workflowId ?: "wf_draft",
+        workspaceId = cur.workspaceId,
+        name = cur.name,
+        description = cur.description,
+        status = WorkflowStatus.DRAFT.wireValue,
+        version = cur.version,
+        triggerType = cur.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: "trigger_manual",
+        nodeCount = cur.nodes.size,
+        nodes = cur.nodes.map { it.toFirestoreMap() },
+        connections = cur.connections.map { it.toFirestoreMap() },
+      )
+    val cleanObj = SecretSanitizer.stripSecretsFromJsonObject(doc.toJson())
+    cleanObj.put("schemaVersion", 2)
+    return cleanObj.toString(2)
+  }
+
   fun exportWorkflowJson(workflow: WorkflowDocument): String {
     val cleanDoc =
       WorkflowDocument.fromJson(SecretSanitizer.stripSecretsFromJsonObject(workflow.toJson()))
-    return SecretSanitizer.stripSecretsFromJsonObject(cleanDoc.toJson()).toString(2)
+    val outObj = SecretSanitizer.stripSecretsFromJsonObject(cleanDoc.toJson())
+    outObj.put("schemaVersion", 2)
+    return outObj.toString(2)
   }
 
   fun importWorkflowFromJson(workspaceId: String, rawJson: String, onImported: (WorkflowDocument) -> Unit = {}) {
     viewModelScope.launch {
       try {
-        val cleanJson = SecretSanitizer.stripSecretsFromJsonObject(JSONObject(rawJson.trim()))
+        val rawObj = JSONObject(rawJson.trim())
+        if (!rawObj.has("nodes") && !rawObj.has("workflow")) {
+          _snackbarMessage.value = "Invalid workflow JSON: missing 'nodes' array"
+          return@launch
+        }
+        val unwrappedObj = rawObj.optJSONObject("workflow") ?: rawObj
+        val cleanJson = SecretSanitizer.stripSecretsFromJsonObject(unwrappedObj)
         val parsedDoc = WorkflowDocument.fromJson(cleanJson)
         val name = parsedDoc.name.trim().ifBlank { "Imported Workflow" }
         val desc = parsedDoc.description.orEmpty().trim()
@@ -3177,6 +3959,10 @@ class LwflowViewModel(
             nodes = parsedDoc.parsedNodes(),
             connections = parsedDoc.parsedConnections(),
           )
+        if (nodes.isEmpty()) {
+          _snackbarMessage.value = "Import rejected: workflow contains no nodes"
+          return@launch
+        }
         val res =
           repository.saveWorkflow(
             userId = currentUserId,
@@ -3258,6 +4044,8 @@ class LwflowViewModel(
           approvedNodeIds = setOf(target.nodeId),
           mcpServers = snapshot?.mcpServers.orEmpty(),
           selectedMcpToolIds = _selectedMcpToolIds.value,
+          connectedAccounts = snapshot?.connections.orEmpty(),
+          availableWorkflows = snapshot?.workflows.orEmpty(),
         )
       res.fold(
         onSuccess = { outcome ->

@@ -22,9 +22,12 @@ import com.example.data.remote.ai.AiModelService
 import com.example.data.remote.ai.KeystoreAiSecretStore
 import com.example.data.security.AndroidKeystoreVault
 import com.example.domain.engine.AgentExecutionOutcome
+import com.example.domain.engine.AgentMemoryStore
 import com.example.domain.engine.AiAgentExecutionRuntime
+import com.example.domain.engine.AiAgentModelDelegate
 import com.example.domain.engine.AiAgentToolDelegate
 import com.example.domain.engine.ApprovalCheckOutcome
+import com.example.domain.engine.NodeConfigurationEngine
 import com.example.domain.engine.ProductionAiAgentModelDelegate
 import com.example.domain.engine.WorkflowEngine
 import com.example.domain.engine.WorkflowGraphValidator
@@ -41,7 +44,10 @@ import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.HttpExecutionPreview
 import com.example.domain.model.McpServerConnection
 import com.example.domain.model.McpServerStatus
+import com.example.domain.model.NodeImplementationStatus
 import com.example.domain.model.PendingApprovalRequest
+import com.example.domain.model.ResolvedNodeConfigSnapshot
+import com.example.domain.model.SecretSanitizer
 import com.example.domain.model.UserProfile
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowDocument
@@ -61,6 +67,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
@@ -70,6 +78,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 class AutomationRepository(
@@ -1231,6 +1243,1070 @@ class AutomationRepository(
         )
     }
 
+  private data class InternalStepOutcome(
+    val result: ExecutionNodeResult,
+    val rawContextOutput: String,
+    val selectedBranch: String? = null,
+    val pendingApproval: PendingApprovalRequest? = null,
+    val errorBehaviorApplied: String = "fail",
+  )
+
+  private fun buildInitialContextValues(
+    sampleInputJson: String,
+    extra: Map<String, String> = emptyMap(),
+  ): MutableMap<String, String> {
+    val cleanInput = sampleInputJson.trim().ifBlank { "{}" }
+    val ctx =
+      mutableMapOf(
+        "n1" to cleanInput,
+        "input" to cleanInput,
+        "now" to java.time.Instant.now().toString(),
+      )
+    ctx.putAll(extra)
+    runCatching {
+      if (cleanInput.startsWith("{")) {
+        val obj = JSONObject(cleanInput)
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+          val k = keys.next()
+          if (k !in ctx) {
+            ctx[k] = obj.opt(k)?.toString().orEmpty()
+          }
+        }
+      }
+    }
+    return ctx
+  }
+
+  private fun parseHeadersJsonToHeaderText(headersJsonRaw: String, contextValues: Map<String, String>): String {
+    val resolved = WorkflowEngine.resolveExpressions(headersJsonRaw, contextValues).trim()
+    if (resolved.isEmpty() || resolved == "{}") return "Accept: application/json"
+    return runCatching {
+      val obj = JSONObject(resolved)
+      val lines = mutableListOf<String>()
+      var hasAccept = false
+      val keys = obj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next().trim()
+        val v = obj.opt(k)?.toString()?.trim().orEmpty()
+        if (k.isNotEmpty() && v.isNotEmpty()) {
+          if (k.equals("Accept", ignoreCase = true)) hasAccept = true
+          lines += "$k: $v"
+        }
+      }
+      if (!hasAccept) lines.add(0, "Accept: application/json")
+      lines.joinToString("\n")
+    }.getOrElse { "Accept: application/json" }
+  }
+
+  private fun appendQueryParamsToUrl(baseUrl: String, queryParamsRaw: String, contextValues: Map<String, String>): String {
+    val cleanQuery = WorkflowEngine.resolveExpressions(queryParamsRaw, contextValues).trim()
+    if (cleanQuery.isEmpty() || cleanQuery == "{}") return baseUrl
+    val parsedUrl = baseUrl.toHttpUrlOrNull() ?: return baseUrl
+    return runCatching {
+      val obj = JSONObject(cleanQuery)
+      val builder = parsedUrl.newBuilder()
+      val keys = obj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next().trim()
+        val v = obj.opt(k)?.toString().orEmpty()
+        if (k.isNotEmpty()) {
+          builder.addQueryParameter(k, v)
+        }
+      }
+      builder.build().toString()
+    }.getOrDefault(baseUrl)
+  }
+
+  private fun mapConnectionAuthType(rawAuthType: String?): String =
+    when (rawAuthType?.trim()?.lowercase()) {
+      "api_key", "apikey", "x-api-key" -> "api_key"
+      "none", "" -> "none"
+      else -> "bearer"
+    }
+
+  private fun jsonArrayFromContextOrKey(
+    rawItemsKey: String,
+    contextValues: Map<String, String>,
+  ): JSONArray? {
+    val resolvedExpr = WorkflowEngine.resolveExpressions(rawItemsKey, contextValues).trim()
+    if (resolvedExpr.startsWith("[")) {
+      runCatching { return JSONArray(resolvedExpr) }
+    }
+    contextValues[rawItemsKey]?.trim()?.takeIf { it.startsWith("[") }?.let { raw ->
+      runCatching { return JSONArray(raw) }
+    }
+    val inputRaw = contextValues["input"]?.trim().orEmpty()
+    if (inputRaw.startsWith("[")) {
+      runCatching { return JSONArray(inputRaw) }
+    }
+    if (inputRaw.startsWith("{")) {
+      runCatching {
+        val obj = JSONObject(inputRaw)
+        val candidate = obj.opt(rawItemsKey)
+        if (candidate is JSONArray) return candidate
+        if (candidate is String && candidate.trim().startsWith("[")) {
+          return JSONArray(candidate.trim())
+        }
+      }
+    }
+    return null
+  }
+
+  private fun parseJsonObjectSafe(raw: String?): JSONObject? {
+    val clean = raw?.trim().orEmpty()
+    if (!clean.startsWith("{")) return null
+    return runCatching { JSONObject(clean) }.getOrNull()
+  }
+
+  private suspend fun executeConfiguredNodeStep(
+    node: WorkflowNode,
+    contextValues: MutableMap<String, String>,
+    allNodes: List<WorkflowNode>,
+    allConnections: List<WorkflowConnection>,
+    workspaceId: String,
+    userId: String,
+    executionId: String,
+    workflowId: String,
+    workflowName: String,
+    mcpServers: List<McpServerConnection>,
+    selectedMcpToolIds: Set<String>,
+    connectedAccounts: List<ConnectedAccount>,
+    availableWorkflows: List<WorkflowDocument>,
+    configuredModels: List<AiModelConfig>,
+    modelDelegate: AiAgentModelDelegate,
+    toolDelegate: AiAgentToolDelegate,
+    approvalPolicy: ApprovalPolicyConfig,
+    approvedNodeIds: Set<String>,
+    enforceAgentApprovalGate: Boolean,
+    subWorkflowDepth: Int,
+    incomingBranchPayloads: List<Pair<String, String>> = emptyList(),
+  ): InternalStepOutcome {
+    val snapshot = NodeConfigurationEngine.readSnapshot(node)
+    val settings = snapshot.settings
+    val startedAt = System.currentTimeMillis()
+
+    if (!settings.enabled) {
+      return InternalStepOutcome(
+        result =
+          ExecutionNodeResult(
+            nodeId = node.id,
+            nodeLabel = node.label,
+            nodeType = node.type.wireValue,
+            status = ExecutionStatus.CANCELLED.wireValue,
+            durationMs = 0L,
+            outputPreview = "Node disabled; skipped.",
+          ),
+        rawContextOutput = "{}",
+        errorBehaviorApplied = settings.errorBehavior,
+      )
+    }
+
+    if (snapshot.effectiveStatus == NodeImplementationStatus.PLANNED) {
+      val msg = "'${node.label}' uses a Planned / Future integration and cannot execute live yet."
+      return applyFailureBehavior(
+        node = node,
+        settings = settings,
+        errorMessage = msg,
+        durationMs = 1L,
+      )
+    }
+
+    val validationErrors =
+      NodeConfigurationEngine.validateNode(node, snapshot).filterNot { err ->
+        err.key == "modelName" &&
+          node.type == WorkflowNodeType.AI_MODEL &&
+          node.parsedConfigObject().optString("aiModelConfigId").isNotBlank()
+      }
+    if (validationErrors.isNotEmpty()) {
+      val msg = validationErrors.joinToString("; ") { it.message }
+      return applyFailureBehavior(
+        node = node,
+        settings = settings,
+        errorMessage = msg,
+        durationMs = 1L,
+      )
+    }
+
+    // Apply optional inputMapping & executeOnce scoping cleanly without mutating sibling branches
+    val stepContext = contextValues.toMutableMap()
+    val rawMapping = snapshot.values["inputMapping"].orEmpty().trim()
+    if (rawMapping.isNotEmpty()) {
+      val mapped = WorkflowEngine.resolveExpressions(rawMapping, stepContext).trim()
+      if (mapped.isNotEmpty()) {
+        stepContext["mappedInput"] = mapped
+        stepContext["input"] = mapped
+        parseJsonObjectSafe(mapped)?.let { obj ->
+          val keys = obj.keys()
+          while (keys.hasNext()) {
+            val k = keys.next()
+            stepContext[k] = obj.opt(k)?.toString().orEmpty()
+          }
+        }
+      }
+    }
+    if (settings.executeOnce) {
+      val inputArr = stepContext["input"]?.trim().orEmpty()
+      if (inputArr.startsWith("[")) {
+        runCatching {
+          val arr = JSONArray(inputArr)
+          if (arr.length() > 0) {
+            stepContext["input"] = arr.get(0).toString()
+          }
+        }
+      }
+    }
+
+    val maxRetries = if (settings.retryOnFail) settings.retryCount.coerceIn(0, 5) else 0
+    val timeoutMs = settings.timeoutMs.coerceIn(1000, 120000).toLong()
+    var lastOutcome: InternalStepOutcome? = null
+
+    for (attempt in 0..maxRetries) {
+      val attemptOutcome =
+        try {
+          withTimeout(timeoutMs) {
+            executeSingleAttempt(
+              node = node,
+              snapshot = snapshot,
+              stepContext = stepContext,
+              allNodes = allNodes,
+              allConnections = allConnections,
+              workspaceId = workspaceId,
+              userId = userId,
+              executionId = executionId,
+              workflowId = workflowId,
+              workflowName = workflowName,
+              mcpServers = mcpServers,
+              selectedMcpToolIds = selectedMcpToolIds,
+              connectedAccounts = connectedAccounts,
+              availableWorkflows = availableWorkflows,
+              configuredModels = configuredModels,
+              modelDelegate = modelDelegate,
+              toolDelegate = toolDelegate,
+              approvalPolicy = approvalPolicy,
+              approvedNodeIds = approvedNodeIds,
+              enforceAgentApprovalGate = enforceAgentApprovalGate,
+              subWorkflowDepth = subWorkflowDepth,
+              incomingBranchPayloads = incomingBranchPayloads,
+            )
+          }
+        } catch (_: TimeoutCancellationException) {
+          val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+          InternalStepOutcome(
+            result =
+              ExecutionNodeResult(
+                nodeId = node.id,
+                nodeLabel = node.label,
+                nodeType = node.type.wireValue,
+                status = ExecutionStatus.FAILED.wireValue,
+                durationMs = elapsed,
+                outputPreview = "",
+                errorMessage = "Node '${node.label}' timed out after ${timeoutMs}ms.",
+              ),
+            rawContextOutput = "{}",
+          )
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (e: Exception) {
+          val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+          InternalStepOutcome(
+            result =
+              ExecutionNodeResult(
+                nodeId = node.id,
+                nodeLabel = node.label,
+                nodeType = node.type.wireValue,
+                status = ExecutionStatus.FAILED.wireValue,
+                durationMs = elapsed,
+                outputPreview = "",
+                errorMessage = e.localizedMessage ?: "Execution failed.",
+              ),
+            rawContextOutput = "{}",
+          )
+        }
+
+      lastOutcome = attemptOutcome
+      val st = attemptOutcome.result.status
+      if (st == ExecutionStatus.SUCCEEDED.wireValue || st == ExecutionStatus.WAITING.wireValue) {
+        val retryNote = if (attempt > 0) "\n[Succeeded after $attempt retry attempt(s)]" else ""
+        val rawOut = attemptOutcome.rawContextOutput
+        val isEmptyOut = rawOut.isBlank() || rawOut.trim() == "{}" || rawOut.trim() == "[]"
+        val finalRawOut = if (settings.alwaysOutputData && isEmptyOut) """{"empty":true}""" else rawOut
+        val prevTrim = attemptOutcome.result.outputPreview.trim()
+        val finalPreview =
+          if (settings.alwaysOutputData && (prevTrim.isEmpty() || prevTrim == "{}" || prevTrim == "[]")) {
+            """{"empty":true}"""
+          } else {
+            attemptOutcome.result.outputPreview
+          }
+        val finalResult =
+          attemptOutcome.result.copy(
+            outputPreview = (finalPreview + retryNote).take(1400),
+          )
+        return attemptOutcome.copy(
+          result = finalResult,
+          rawContextOutput = finalRawOut,
+          errorBehaviorApplied = settings.errorBehavior,
+        )
+      }
+
+      if (attempt < maxRetries && settings.retryBackoffMs > 0) {
+        delay(settings.retryBackoffMs.coerceIn(0, 10000).toLong())
+      }
+    }
+
+    val failed = lastOutcome!!
+    val totalElapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(failed.result.durationMs)
+    return applyFailureBehavior(
+      node = node,
+      settings = settings,
+      errorMessage = failed.result.errorMessage ?: "Step '${node.label}' failed.",
+      durationMs = totalElapsed,
+      attemptsUsed = maxRetries + 1,
+    )
+  }
+
+  private fun applyFailureBehavior(
+    node: WorkflowNode,
+    settings: com.example.domain.model.NodeRuntimeSettingsValues,
+    errorMessage: String,
+    durationMs: Long,
+    attemptsUsed: Int = 1,
+  ): InternalStepOutcome {
+    val sanitizedErr = SecretSanitizer.sanitizeText(errorMessage)
+    val errJson =
+      JSONObject().apply {
+        put("error", sanitizedErr)
+        put("nodeId", node.id)
+        put("node", node.label)
+        put("attempts", attemptsUsed)
+      }.toString()
+    return when (settings.errorBehavior) {
+      "continue" ->
+        InternalStepOutcome(
+          result =
+            ExecutionNodeResult(
+              nodeId = node.id,
+              nodeLabel = node.label,
+              nodeType = node.type.wireValue,
+              status = ExecutionStatus.SUCCEEDED.wireValue,
+              durationMs = durationMs,
+              outputPreview = errJson,
+              errorMessage = sanitizedErr,
+            ),
+          rawContextOutput = errJson,
+          selectedBranch = "main",
+          errorBehaviorApplied = "continue",
+        )
+      "fallback" ->
+        InternalStepOutcome(
+          result =
+            ExecutionNodeResult(
+              nodeId = node.id,
+              nodeLabel = node.label,
+              nodeType = node.type.wireValue,
+              status = ExecutionStatus.FAILED.wireValue,
+              durationMs = durationMs,
+              outputPreview = errJson,
+              errorMessage = sanitizedErr,
+            ),
+          rawContextOutput = errJson,
+          selectedBranch = "error",
+          errorBehaviorApplied = "fallback",
+        )
+      else ->
+        InternalStepOutcome(
+          result =
+            ExecutionNodeResult(
+              nodeId = node.id,
+              nodeLabel = node.label,
+              nodeType = node.type.wireValue,
+              status = ExecutionStatus.FAILED.wireValue,
+              durationMs = durationMs,
+              outputPreview = "",
+              errorMessage = sanitizedErr,
+            ),
+          rawContextOutput = errJson,
+          errorBehaviorApplied = "fail",
+        )
+    }
+  }
+
+  private suspend fun executeSingleAttempt(
+    node: WorkflowNode,
+    snapshot: ResolvedNodeConfigSnapshot,
+    stepContext: MutableMap<String, String>,
+    allNodes: List<WorkflowNode>,
+    allConnections: List<WorkflowConnection>,
+    workspaceId: String,
+    userId: String,
+    executionId: String,
+    workflowId: String,
+    workflowName: String,
+    mcpServers: List<McpServerConnection>,
+    selectedMcpToolIds: Set<String>,
+    connectedAccounts: List<ConnectedAccount>,
+    availableWorkflows: List<WorkflowDocument>,
+    configuredModels: List<AiModelConfig>,
+    modelDelegate: AiAgentModelDelegate,
+    toolDelegate: AiAgentToolDelegate,
+    approvalPolicy: ApprovalPolicyConfig,
+    approvedNodeIds: Set<String>,
+    enforceAgentApprovalGate: Boolean,
+    subWorkflowDepth: Int,
+    incomingBranchPayloads: List<Pair<String, String>>,
+  ): InternalStepOutcome {
+    val startedAt = System.currentTimeMillis()
+    val vals = snapshot.values
+
+    fun ok(preview: String, rawOut: String = preview, branch: String? = null): InternalStepOutcome {
+      val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+      return InternalStepOutcome(
+        result =
+          ExecutionNodeResult(
+            nodeId = node.id,
+            nodeLabel = node.label,
+            nodeType = node.type.wireValue,
+            status = ExecutionStatus.SUCCEEDED.wireValue,
+            durationMs = elapsed,
+            outputPreview = SecretSanitizer.sanitizeText(preview).take(1400),
+          ),
+        rawContextOutput = SecretSanitizer.sanitizeText(rawOut),
+        selectedBranch = branch,
+      )
+    }
+
+    fun fail(err: String): InternalStepOutcome {
+      val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+      return InternalStepOutcome(
+        result =
+          ExecutionNodeResult(
+            nodeId = node.id,
+            nodeLabel = node.label,
+            nodeType = node.type.wireValue,
+            status = ExecutionStatus.FAILED.wireValue,
+            durationMs = elapsed,
+            outputPreview = "",
+            errorMessage = SecretSanitizer.sanitizeText(err),
+          ),
+        rawContextOutput = "{}",
+      )
+    }
+
+    return when (node.type) {
+      WorkflowNodeType.TRIGGER_MANUAL -> {
+        val rawPayload = WorkflowEngine.resolveExpressions(vals["samplePayload"].orEmpty().ifBlank { "{}" }, stepContext)
+        val out =
+          JSONObject().apply {
+            put("trigger", "manual")
+            put("timestamp", java.time.Instant.now().toString())
+            put("payload", parseJsonObjectSafe(rawPayload) ?: stepContext["input"] ?: rawPayload)
+          }.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.TRIGGER_WEBHOOK -> {
+        val authMode = vals["authentication"].orEmpty().ifBlank { "none" }
+        val credId = vals["credentialId"].orEmpty().trim()
+        if (authMode != "none") {
+          val secretPresent = credId.isNotBlank() && !vault.readSecret(credId).isNullOrBlank()
+          if (!secretPresent) {
+            return fail("Webhook authentication '$authMode' requires a stored Keystore credential.")
+          }
+        }
+        val rawBody = WorkflowEngine.resolveExpressions(vals["samplePayload"].orEmpty().ifBlank { "{}" }, stepContext)
+        val out =
+          JSONObject().apply {
+            put("trigger", "webhook")
+            put("method", vals["httpMethod"].orEmpty().ifBlank { "POST" })
+            put("path", vals["webhookPath"].orEmpty())
+            put("authentication", authMode)
+            put("body", parseJsonObjectSafe(rawBody) ?: rawBody)
+          }.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.TRIGGER_SCHEDULE -> {
+        val rawPayload = WorkflowEngine.resolveExpressions(vals["samplePayload"].orEmpty().ifBlank { "{}" }, stepContext)
+        val out =
+          JSONObject().apply {
+            put("trigger", "schedule")
+            put("cron", vals["cronExpression"].orEmpty())
+            put("timezone", vals["timezone"].orEmpty().ifBlank { "UTC" })
+            put("timestamp", java.time.Instant.now().toString())
+            put("payload", parseJsonObjectSafe(rawPayload) ?: rawPayload)
+          }.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.TRIGGER_APP_EVENT -> {
+        val provider = vals["providerKey"].orEmpty().trim()
+        val credId = vals["credentialId"].orEmpty().trim()
+        val secret = if (credId.isNotBlank()) vault.readSecret(credId) else null
+        if (secret.isNullOrBlank()) {
+          return fail("App Event Trigger for '$provider' requires a valid connected credential in Android Keystore.")
+        }
+        val rawPayload = WorkflowEngine.resolveExpressions(vals["samplePayload"].orEmpty().ifBlank { "{}" }, stepContext)
+        val out =
+          JSONObject().apply {
+            put("trigger", "app_event")
+            put("provider", provider)
+            put("event", vals["eventType"].orEmpty())
+            put("credentialId", credId)
+            put("payload", parseJsonObjectSafe(rawPayload) ?: rawPayload)
+          }.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.TRIGGER_POLLING -> {
+        val rawUrl = WorkflowEngine.resolveExpressions(vals["pollUrl"].orEmpty(), stepContext).trim()
+        val credId = vals["credentialId"].orEmpty().trim()
+        val linkedAccount = connectedAccounts.firstOrNull { it.connectionId == credId }
+        val authType =
+          if (credId.isNotBlank()) {
+            if (vault.readSecret(credId).isNullOrBlank()) {
+              return fail("Selected polling credential '$credId' is missing in Android Keystore.")
+            }
+            mapConnectionAuthType(linkedAccount?.authType ?: "bearer")
+          } else {
+            "none"
+          }
+        val headersText = parseHeadersJsonToHeaderText(vals["headers"].orEmpty(), stepContext)
+        val resp =
+          httpClient.executeHttpRequest(
+            url = rawUrl,
+            method = "GET",
+            headersRaw = headersText,
+            bodyPayload = "",
+            authType = authType,
+            secretId = credId.takeIf { it.isNotBlank() },
+          )
+        if (resp.succeeded) {
+          ok(
+            preview = "POLL GET ${resp.statusCode} (${resp.durationMs}ms)\n${resp.responseBody.take(1200)}",
+            rawOut = resp.responseBody.ifBlank { """{"statusCode":${resp.statusCode}}""" },
+          )
+        } else {
+          fail(resp.errorMessage ?: "Polling HTTP ${resp.statusCode} failed")
+        }
+      }
+
+      WorkflowNodeType.ACTION_HTTP -> {
+        val baseUrl = WorkflowEngine.resolveExpressions(vals["url"].orEmpty(), stepContext).trim()
+        val resolvedUrl = appendQueryParamsToUrl(baseUrl, vals["queryParams"].orEmpty(), stepContext)
+        val method = vals["method"].orEmpty().ifBlank { "GET" }.uppercase()
+        val resolvedBody =
+          if (method in listOf("POST", "PUT", "PATCH")) {
+            WorkflowEngine.resolveExpressions(vals["body"].orEmpty().ifBlank { "{}" }, stepContext)
+          } else {
+            ""
+          }
+        val headersText = parseHeadersJsonToHeaderText(vals["headers"].orEmpty(), stepContext)
+        val authMode = vals["authentication"].orEmpty().ifBlank { "none" }
+        val credId = vals["credentialId"].orEmpty().trim()
+        var authType = "none"
+        var secretId: String? = null
+        if (authMode == "predefined_credential") {
+          val secret = if (credId.isNotBlank()) vault.readSecret(credId) else null
+          if (secret.isNullOrBlank()) {
+            return fail("Selected HTTP credential '$credId' is missing from Android Keystore.")
+          }
+          val acct = connectedAccounts.firstOrNull { it.connectionId == credId }
+          authType = mapConnectionAuthType(acct?.authType ?: "bearer")
+          secretId = credId
+        }
+        val resp =
+          httpClient.executeHttpRequest(
+            url = resolvedUrl,
+            method = method,
+            headersRaw = headersText,
+            bodyPayload = resolvedBody,
+            authType = authType,
+            secretId = secretId,
+          )
+        if (resp.succeeded) {
+          ok(
+            preview = "HTTP $method ${resp.statusCode} (${resp.durationMs}ms)\n${resp.responseBody.take(1200)}",
+            rawOut = resp.responseBody.ifBlank { """{"statusCode":${resp.statusCode}}""" },
+          )
+        } else {
+          fail(resp.errorMessage ?: "HTTP $method ${resp.statusCode} failed")
+        }
+      }
+
+      WorkflowNodeType.ACTION_APP -> {
+        val provider = vals["providerKey"].orEmpty().trim()
+        val credId = vals["credentialId"].orEmpty().trim()
+        val operation = WorkflowEngine.resolveExpressions(vals["operation"].orEmpty(), stepContext).trim()
+        val secret = if (credId.isNotBlank()) vault.readSecret(credId) else null
+        if (secret.isNullOrBlank()) {
+          return fail("Missing encrypted credential '$credId' for '$provider' in Android Keystore.")
+        }
+        if (!httpClient.isAllowedEndpointUrl(operation)) {
+          return fail("App Action '$operation' must specify a valid HTTPS endpoint or local relay URL (no simulated SaaS dispatch).")
+        }
+        val body = WorkflowEngine.resolveExpressions(vals["body"].orEmpty().ifBlank { "{}" }, stepContext)
+        val method = if (body.trim() in setOf("", "{}")) "GET" else "POST"
+        val headersText = parseHeadersJsonToHeaderText(vals["headers"].orEmpty(), stepContext)
+        val acct = connectedAccounts.firstOrNull { it.connectionId == credId }
+        val authType = mapConnectionAuthType(acct?.authType ?: "bearer")
+        val resp =
+          httpClient.executeHttpRequest(
+            url = operation,
+            method = method,
+            headersRaw = headersText,
+            bodyPayload = body,
+            authType = authType,
+            secretId = credId,
+          )
+        if (resp.succeeded) {
+          ok(
+            preview = "$provider $method ${resp.statusCode} (${resp.durationMs}ms)\n${resp.responseBody.take(1200)}",
+            rawOut = resp.responseBody.ifBlank { """{"provider":"$provider","statusCode":${resp.statusCode}}""" },
+          )
+        } else {
+          fail("$provider HTTP ${resp.statusCode}: ${resp.errorMessage ?: "Action failed"}")
+        }
+      }
+
+      WorkflowNodeType.LOGIC_IF -> {
+        val expr = vals["expression"].orEmpty()
+        val resolvedExpr = WorkflowEngine.resolveExpressions(expr, stepContext)
+        val matched = WorkflowEngine.evaluateCondition(expr, stepContext)
+        val branch = if (matched) "true" else "false"
+        val out =
+          JSONObject().apply {
+            put("matched", matched)
+            put("branch", branch)
+            put("expression", resolvedExpr.ifBlank { "default true" })
+          }.toString(2)
+        ok(out, out, branch = branch)
+      }
+
+      WorkflowNodeType.LOGIC_SWITCH -> {
+        val rawFieldExpr = vals["field"].orEmpty()
+        val evaluatedValue = WorkflowEngine.resolveExpressions(rawFieldExpr, stepContext).trim()
+        val casesArr = runCatching { JSONArray(vals["cases"].orEmpty().ifBlank { "[]" }) }.getOrElse { JSONArray() }
+        var matchedIndex = -1
+        for (i in 0 until casesArr.length()) {
+          val candidate = casesArr.opt(i)?.toString()?.trim().orEmpty()
+          if (candidate == evaluatedValue) {
+            matchedIndex = i
+            break
+          }
+        }
+        val fallbackPort = vals["fallbackPort"].orEmpty().ifBlank { "default" }
+        val branch =
+          when {
+            matchedIndex >= 0 -> "case_$matchedIndex"
+            fallbackPort == "drop" -> "__drop__"
+            else -> "default"
+          }
+        val out =
+          JSONObject().apply {
+            put("matched", matchedIndex >= 0)
+            put("caseIndex", matchedIndex)
+            put("branch", branch)
+            put("value", evaluatedValue)
+          }.toString(2)
+        ok(out, out, branch = branch)
+      }
+
+      WorkflowNodeType.LOGIC_MERGE -> {
+        val mergeMode = vals["mergeMode"].orEmpty().ifBlank { "append" }
+        val sources =
+          if (incomingBranchPayloads.isNotEmpty()) incomingBranchPayloads
+          else listOf("input" to (stepContext["input"] ?: "{}"))
+        val outObj =
+          when (mergeMode) {
+            "keep_primary" -> {
+              val primary = sources.firstOrNull()?.second ?: "{}"
+              JSONObject().apply {
+                put("mode", "keep_primary")
+                put("payload", parseJsonObjectSafe(primary) ?: primary)
+              }
+            }
+            "combine_by_key" -> {
+              val joinKey = vals["joinField"].orEmpty().ifBlank { "id" }
+              val combined = JSONObject()
+              sources.forEach { (_, raw) ->
+                parseJsonObjectSafe(raw)?.let { obj ->
+                  val ks = obj.keys()
+                  while (ks.hasNext()) {
+                    val k = ks.next()
+                    combined.put(k, obj.opt(k))
+                  }
+                }
+              }
+              JSONObject().apply {
+                put("mode", "combine_by_key")
+                put("joinField", joinKey)
+                put("merged", combined)
+              }
+            }
+            else -> {
+              val arr = JSONArray()
+              sources.forEach { (srcId, raw) ->
+                arr.put(
+                  JSONObject().apply {
+                    put("source", srcId)
+                    put("data", parseJsonObjectSafe(raw) ?: raw)
+                  }
+                )
+              }
+              JSONObject().apply {
+                put("mode", "append")
+                put("count", arr.length())
+                put("items", arr)
+              }
+            }
+          }
+        val out = outObj.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.LOGIC_LOOP -> {
+        val itemsKey = vals["itemsKey"].orEmpty().ifBlank { "items" }
+        val maxIterations = vals["maxIterations"].orEmpty().toIntOrNull()?.coerceIn(1, 500) ?: 50
+        val batchSize = vals["batchSize"].orEmpty().toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val array =
+          jsonArrayFromContextOrKey(itemsKey, stepContext)
+            ?: return fail("Loop node could not find a JSON array at '$itemsKey'.")
+        val cappedCount = array.length().coerceAtMost(maxIterations)
+        val processed = JSONArray()
+        for (i in 0 until cappedCount) {
+          processed.put(array.opt(i))
+        }
+        val out =
+          JSONObject().apply {
+            put("itemsKey", itemsKey)
+            put("totalItems", array.length())
+            put("processedCount", cappedCount)
+            put("batchSize", batchSize)
+            put("batches", (cappedCount + batchSize - 1) / batchSize)
+            put("items", processed)
+          }.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.LOGIC_WAIT -> {
+        val resumeMode = vals["resumeMode"].orEmpty().ifBlank { "delay_ms" }
+        if (resumeMode == "condition") {
+          val cond = vals["resumeCondition"].orEmpty()
+          val passed = WorkflowEngine.evaluateCondition(cond, stepContext)
+          if (!passed) {
+            return fail("Wait resume condition was not satisfied: '$cond'.")
+          }
+          val out = JSONObject().put("resumed", true).put("mode", "condition").put("condition", cond).toString(2)
+          ok(out, out)
+        } else {
+          val delayMs = vals["delayMs"].orEmpty().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+          val boundedDelay = delayMs.coerceAtMost(5000L)
+          if (boundedDelay > 0L) delay(boundedDelay)
+          val out =
+            JSONObject()
+              .put("resumed", true)
+              .put("mode", "delay_ms")
+              .put("waitedMs", boundedDelay)
+              .toString(2)
+          ok(out, out)
+        }
+      }
+
+      WorkflowNodeType.DATA_FILTER -> {
+        val predicate = vals["predicate"].orEmpty()
+        val resolved = WorkflowEngine.resolveExpressions(predicate, stepContext)
+        val passed = WorkflowEngine.evaluateCondition(predicate, stepContext)
+        val branch = if (passed) "true" else "false"
+        val out =
+          JSONObject().apply {
+            put("passed", passed)
+            put("rejected", !passed)
+            put("branch", branch)
+            put("predicate", resolved.ifBlank { "default true" })
+          }.toString(2)
+        ok(out, out, branch = branch)
+      }
+
+      WorkflowNodeType.DATA_TRANSFORM -> {
+        val rawMapping = vals["mapping"].orEmpty().ifBlank { "{}" }
+        val resolvedMapping = WorkflowEngine.resolveExpressions(rawMapping, stepContext)
+        val mappedObj =
+          parseJsonObjectSafe(resolvedMapping)
+            ?: return fail("Transform mapping must be a valid JSON object.")
+        val resultObj = JSONObject()
+        val keepOriginal = vals["keepOriginalFields"]?.equals("true", ignoreCase = true) ?: true
+        if (keepOriginal) {
+          parseJsonObjectSafe(stepContext["input"])?.let { upstream ->
+            val ks = upstream.keys()
+            while (ks.hasNext()) {
+              val k = ks.next()
+              resultObj.put(k, upstream.opt(k))
+            }
+          }
+        }
+        val mKeys = mappedObj.keys()
+        while (mKeys.hasNext()) {
+          val k = mKeys.next()
+          resultObj.put(k, mappedObj.opt(k))
+        }
+        val out = resultObj.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.AI_MODEL -> {
+        val sysPrompt = WorkflowEngine.resolveExpressions(vals["systemPrompt"].orEmpty(), stepContext)
+        val rawPrompt =
+          vals["prompt"].orEmpty().ifBlank { node.configSummary }.ifBlank { node.payloadTemplate }.ifBlank { "Summarize: {{ \$json.input }}" }
+        val resolvedPrompt = WorkflowEngine.resolveExpressions(rawPrompt, stepContext)
+        val effectivePrompt =
+          if (sysPrompt.isNotBlank()) "System: $sysPrompt\n\n$resolvedPrompt" else resolvedPrompt
+        val outcome =
+          AiAgentExecutionRuntime.executeStandaloneModelNode(
+            modelNode = node,
+            configuredModels = configuredModels,
+            prompt = effectivePrompt,
+            modelDelegate = modelDelegate,
+          )
+        if (outcome.status == ExecutionStatus.SUCCEEDED) {
+          ok(outcome.outputText, outcome.outputText)
+        } else {
+          fail(outcome.errorMessage ?: "AI Model step failed.")
+        }
+      }
+
+      WorkflowNodeType.AI_AGENT -> {
+        val sysMsg = WorkflowEngine.resolveExpressions(vals["systemMessage"].orEmpty(), stepContext)
+        val promptSource = vals["promptSource"].orEmpty().ifBlank { "define" }
+        val effectiveAgentNode =
+          if (promptSource == "trigger") {
+            val triggerPrompt = stepContext["input"].orEmpty().ifBlank { "Process trigger payload." }
+            node.copy(configSummary = triggerPrompt)
+          } else {
+            node
+          }
+        val contextWithSys =
+          if (sysMsg.isNotBlank()) (stepContext + ("agentSystemMessage" to sysMsg)) else stepContext
+        val outcome =
+          AiAgentExecutionRuntime.executeAgentNode(
+            agentNode = effectiveAgentNode,
+            nodes = allNodes,
+            connections = allConnections,
+            configuredModels = configuredModels,
+            mcpServers = mcpServers,
+            selectedMcpToolIds = selectedMcpToolIds,
+            workspaceId = workspaceId,
+            userId = userId,
+            contextValues = contextWithSys,
+            approvalPolicy = approvalPolicy,
+            approvedNodeIds = approvedNodeIds,
+            modelDelegate = modelDelegate,
+            toolDelegate = toolDelegate,
+            enforceApprovalGate = enforceAgentApprovalGate,
+          )
+        if (outcome.status == ExecutionStatus.WAITING) {
+          val reason = outcome.requiresApprovalReason ?: "Human approval required for AI Agent."
+          val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+          return InternalStepOutcome(
+            result =
+              ExecutionNodeResult(
+                nodeId = node.id,
+                nodeLabel = node.label,
+                nodeType = node.type.wireValue,
+                status = ExecutionStatus.WAITING.wireValue,
+                durationMs = elapsed,
+                outputPreview = reason,
+              ),
+            rawContextOutput = "{}",
+            pendingApproval =
+              PendingApprovalRequest(
+                id = "apr_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                executionId = executionId,
+                workflowId = workflowId,
+                workflowName = workflowName,
+                nodeId = node.id,
+                nodeLabel = node.label,
+                actionSummary = outcome.approvalSummary ?: "${node.type.label}: ${node.label}",
+                payloadPreview = node.payloadTemplate.take(300),
+                policyReason = reason,
+                status = ApprovalRequestStatus.PENDING,
+              ),
+          )
+        }
+        val modelTag = outcome.diagnostic?.let { "[${it.modelName}/${it.role.wireValue}] " }.orEmpty()
+        if (outcome.status == ExecutionStatus.SUCCEEDED) {
+          val textOut = modelTag + outcome.outputText
+          ok(textOut, outcome.outputText)
+        } else {
+          fail(outcome.errorMessage ?: "AI Agent step failed.")
+        }
+      }
+
+      WorkflowNodeType.MEMORY -> {
+        val ns = vals["namespace"].orEmpty().ifBlank { "default" }
+        val mode = vals["memoryMode"].orEmpty().ifBlank { "read_write" }
+        val limit = vals["retrievalLimit"].orEmpty().toIntOrNull()?.coerceIn(1, 200) ?: 10
+        val retentionDays = vals["retentionDays"].orEmpty().toIntOrNull()?.coerceIn(1, 365) ?: 30
+        val incomingText = stepContext["input"]?.trim().orEmpty()
+        if (mode == "read_write" && incomingText.isNotBlank() && incomingText != "{}") {
+          AgentMemoryStore.appendEntry(workspaceId, userId, ns, mode, incomingText.take(400))
+        }
+        val entries = AgentMemoryStore.readEntries(workspaceId, userId, ns, limit, retentionDays)
+        val entriesArr = JSONArray()
+        entries.forEach { e ->
+          entriesArr.put(
+            JSONObject().apply {
+              put("text", e.text)
+              put("createdAtEpochMs", e.createdAtEpochMs)
+            }
+          )
+        }
+        val out =
+          JSONObject().apply {
+            put("namespace", ns)
+            put("memoryMode", mode)
+            put("entryCount", entries.size)
+            put("entries", entriesArr)
+          }.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.MCP_TOOL -> {
+        val serverId = vals["mcpServerId"].orEmpty().trim()
+        val toolName = WorkflowEngine.resolveExpressions(vals["toolName"].orEmpty(), stepContext).trim()
+        val server =
+          mcpServers.firstOrNull { it.serverId == serverId }
+            ?: return fail("MCP server '$serverId' not found in workspace.")
+        if (selectedMcpToolIds.isNotEmpty()) {
+          val compoundId = "$serverId::$toolName"
+          if (compoundId !in selectedMcpToolIds && toolName !in selectedMcpToolIds) {
+            return fail("MCP tool '$toolName' is disabled in tool permissions.")
+          }
+        }
+        val argsRaw = WorkflowEngine.resolveExpressions(vals["argumentsJson"].orEmpty().ifBlank { "{}" }, stepContext)
+        val argsObj =
+          parseJsonObjectSafe(argsRaw)
+            ?: return fail("MCP Tool Arguments must be valid JSON object.")
+        val argsMap = buildMap<String, Any> {
+          val keys = argsObj.keys()
+          while (keys.hasNext()) {
+            val k = keys.next()
+            argsObj.opt(k)?.let { put(k, it) }
+          }
+        }
+        val callRes = toolDelegate.callMcpTool(server, toolName, argsMap, snapshot.settings.timeoutMs)
+        if (callRes.ok && !callRes.isError) {
+          val textOut = callRes.output.orEmpty().ifBlank { """{"tool":"$toolName","ok":true}""" }
+          ok(textOut, textOut)
+        } else {
+          fail(callRes.errorMessage ?: "MCP tool '$toolName' failed.")
+        }
+      }
+
+      WorkflowNodeType.CUSTOM_CODE -> {
+        val mode = vals["executionMode"].orEmpty().ifBlank { "json_template" }
+        val script = vals["expressionScript"].orEmpty().trim()
+        val outputKey = vals["outputKey"].orEmpty().ifBlank { "result" }
+        if (mode == "expression_eval") {
+          val resultBool = WorkflowEngine.evaluateCondition(script, stepContext)
+          val out = JSONObject().put(outputKey, resultBool).put("mode", mode).toString(2)
+          ok(out, out)
+        } else {
+          val resolved = WorkflowEngine.resolveExpressions(script, stepContext)
+          val parsedObj = parseJsonObjectSafe(resolved)
+          val out =
+            if (parsedObj != null) {
+              parsedObj.toString(2)
+            } else {
+              JSONObject().put(outputKey, resolved).toString(2)
+            }
+          ok(out, out)
+        }
+      }
+
+      WorkflowNodeType.SUB_WORKFLOW -> {
+        if (subWorkflowDepth >= 3) {
+          return fail("Sub-workflow recursion depth limit (3) exceeded.")
+        }
+        val targetWfId = vals["targetWorkflowId"].orEmpty().trim()
+        val targetDoc =
+          availableWorkflows.firstOrNull { it.workflowId == targetWfId }
+            ?: return fail("Target workflow '$targetWfId' not found.")
+        val childNodes = targetDoc.parsedNodes()
+        val childConnections = targetDoc.parsedConnections()
+        if (childNodes.isEmpty()) {
+          return fail("Target sub-workflow '${targetDoc.name}' has no nodes.")
+        }
+        val passInput = vals["passInputPayload"]?.equals("true", ignoreCase = true) ?: true
+        val overridesRaw = WorkflowEngine.resolveExpressions(vals["inputOverrides"].orEmpty().ifBlank { "{}" }, stepContext)
+        val childInitCtx = mutableMapOf<String, String>()
+        if (passInput && !stepContext["input"].isNullOrBlank()) {
+          childInitCtx["input"] = stepContext["input"].orEmpty()
+        }
+        parseJsonObjectSafe(overridesRaw)?.let { ov ->
+          if (ov.length() > 0) childInitCtx["input"] = ov.toString()
+          val ks = ov.keys()
+          while (ks.hasNext()) {
+            val k = ks.next()
+            childInitCtx[k] = ov.opt(k)?.toString().orEmpty()
+          }
+        }
+        val subRes =
+          runWorkflowTestPreviewWithApproval(
+            userId = userId,
+            workflow = targetDoc,
+            nodes = childNodes,
+            connections = childConnections,
+            policy = approvalPolicy,
+            approvedNodeIds = approvedNodeIds,
+            mcpServers = mcpServers,
+            selectedMcpToolIds = selectedMcpToolIds,
+            connectedAccounts = connectedAccounts,
+            availableWorkflows = availableWorkflows,
+            subWorkflowDepth = subWorkflowDepth + 1,
+            initialContextValues = childInitCtx,
+          )
+        val subOutcome =
+          subRes.getOrElse { err ->
+            return fail(err.localizedMessage ?: "Sub-workflow invocation failed.")
+          }
+        if (subOutcome.execution.parsedStatus() == ExecutionStatus.FAILED) {
+          return fail(subOutcome.execution.errorSummary ?: "Sub-workflow '${targetDoc.name}' failed.")
+        }
+        val out =
+          JSONObject().apply {
+            put("subWorkflowId", targetDoc.workflowId)
+            put("subWorkflowName", targetDoc.name)
+            put("executionId", subOutcome.execution.executionId)
+            put("status", subOutcome.execution.status)
+            put("stepsExecuted", subOutcome.execution.parsedNodeResults().size)
+          }.toString(2)
+        ok(out, out)
+      }
+
+      WorkflowNodeType.ERROR_HANDLER -> {
+        val handlerMode = vals["handlerMode"].orEmpty().ifBlank { "catch_and_recover" }
+        val summary = WorkflowEngine.resolveExpressions(vals["actionSummary"].orEmpty(), stepContext)
+        if (handlerMode == "approval_gate") {
+          val out =
+            JSONObject().apply {
+              put("handlerMode", "approval_gate")
+              put("riskLevel", vals["riskLevel"].orEmpty().ifBlank { "medium" })
+              put("actionSummary", summary)
+              put("gateStatus", "passed")
+            }.toString(2)
+          ok(out, out)
+        } else {
+          val fallbackRaw = WorkflowEngine.resolveExpressions(vals["fallbackPayload"].orEmpty().ifBlank { "{\"recovered\":true}" }, stepContext)
+          val fallbackObj = parseJsonObjectSafe(fallbackRaw) ?: JSONObject().put("recovered", true)
+          fallbackObj.put("handlerMode", "catch_and_recover")
+          fallbackObj.put("actionSummary", summary)
+          val out = fallbackObj.toString(2)
+          ok(out, out)
+        }
+      }
+    }
+  }
+
   suspend fun runSingleNodeTestPreview(
     node: WorkflowNode,
     sampleInputJson: String = "{}",
@@ -1240,131 +2316,48 @@ class AutomationRepository(
     userId: String = "local_sandbox",
     mcpServers: List<McpServerConnection> = offlineMcpServers.value,
     selectedMcpToolIds: Set<String> = emptySet(),
+    connectedAccounts: List<ConnectedAccount> = offlineConnections.value,
+    availableWorkflows: List<WorkflowDocument> = offlineWorkflows.value,
   ): SingleNodeTestResult {
-    val startedAt = System.currentTimeMillis()
-    val contextValues =
-      mutableMapOf(
-        "n1" to sampleInputJson.ifBlank { "{}" },
-        "input" to sampleInputJson.ifBlank { "{}" },
-        "status" to "ok",
+    val contextValues = buildInitialContextValues(sampleInputJson)
+    val configuredModels = loadConfiguredAiModels()
+    val modelDelegate =
+      ProductionAiAgentModelDelegate(
+        aiModelService = aiModelService,
+        configuredModelsProvider = { configuredModels },
+        fallbackPromptRunner = { m, sys, p, temp -> aiExecutor.runPrompt(m, sys, p, temp) },
       )
-    return when (node.type) {
-      WorkflowNodeType.ACTION_HTTP -> {
-        val url = WorkflowEngine.resolveExpressions(node.endpointOrExpression, contextValues)
-        val body = WorkflowEngine.resolveExpressions(node.payloadTemplate, contextValues)
-        val method =
-          listOf("POST", "PUT", "PATCH", "DELETE", "GET")
-            .firstOrNull { node.configSummary.trim().uppercase().startsWith(it) }
-            ?: if (body.trim().let { it.isNotEmpty() && it != "{}" }) "POST" else "GET"
-        if (url.isBlank()) {
-          SingleNodeTestResult(
-            succeeded = false,
-            outputPreview = "",
-            durationMs = 1L,
-            errorMessage = "Configure an HTTPS URL in the Setup tab before testing.",
-          )
-        } else {
-          val resp =
-            httpClient.executeHttpRequest(
-              url = url,
-              method = method,
-              headersRaw = "Accept: application/json",
-              bodyPayload = body,
-            )
-          SingleNodeTestResult(
-            succeeded = resp.succeeded,
-            outputPreview = "HTTP $method ${resp.statusCode} (${resp.durationMs}ms)\n${resp.responseBody.take(1200)}",
-            durationMs = resp.durationMs,
-            errorMessage = resp.errorMessage,
-          )
-        }
-      }
-      WorkflowNodeType.AI_MODEL -> {
-        val prompt =
-          WorkflowEngine.resolveExpressions(
-            node.configSummary.ifBlank { node.payloadTemplate }.ifBlank { "Summarize: {{ \$json.input }}" },
-            contextValues,
-          )
-        val configuredModels = loadConfiguredAiModels()
-        val delegate =
-          ProductionAiAgentModelDelegate(
-            aiModelService = aiModelService,
-            configuredModelsProvider = { configuredModels },
-            fallbackPromptRunner = { m, sys, p, temp -> aiExecutor.runPrompt(m, sys, p, temp) },
-          )
-        val outcome =
-          AiAgentExecutionRuntime.executeStandaloneModelNode(
-            modelNode = node,
-            configuredModels = configuredModels,
-            prompt = prompt,
-            modelDelegate = delegate,
-          )
-        SingleNodeTestResult(
-          succeeded = outcome.status == ExecutionStatus.SUCCEEDED,
-          outputPreview = outcome.outputText,
-          durationMs = outcome.durationMs,
-          errorMessage = outcome.errorMessage,
-        )
-      }
-      WorkflowNodeType.AI_AGENT -> {
-        val configuredModels = loadConfiguredAiModels()
-        val delegate =
-          ProductionAiAgentModelDelegate(
-            aiModelService = aiModelService,
-            configuredModelsProvider = { configuredModels },
-            fallbackPromptRunner = { m, sys, p, temp -> aiExecutor.runPrompt(m, sys, p, temp) },
-          )
-        val outcome =
-          AiAgentExecutionRuntime.executeAgentNode(
-            agentNode = node,
-            nodes = allNodes,
-            connections = allConnections,
-            configuredModels = configuredModels,
-            mcpServers = mcpServers,
-            selectedMcpToolIds = selectedMcpToolIds,
-            workspaceId = workspaceId,
-            userId = userId,
-            contextValues = contextValues,
-            approvalPolicy = ApprovalPolicyConfig(mode = com.example.domain.model.ApprovalMode.AUTO, pauseOnMutations = false),
-            approvedNodeIds = setOf(node.id),
-            modelDelegate = delegate,
-            toolDelegate = createToolDelegate(userId, mcpServers),
-            enforceApprovalGate = false,
-          )
-        val traceHeader =
-          outcome.diagnostic?.let { d ->
-            "Model: ${d.modelName} (${d.role.label})" +
-              (if (d.fallbackUsed) " [Fallback]" else "") + "\n"
-          }.orEmpty()
-        SingleNodeTestResult(
-          succeeded = outcome.status == ExecutionStatus.SUCCEEDED,
-          outputPreview = if (outcome.outputText.isNotBlank()) traceHeader + outcome.outputText else "",
-          durationMs = outcome.durationMs,
-          errorMessage = outcome.errorMessage,
-        )
-      }
-      WorkflowNodeType.LOGIC_IF,
-      WorkflowNodeType.DATA_FILTER -> {
-        val matched = WorkflowEngine.evaluateCondition(node.endpointOrExpression, contextValues)
-        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-        SingleNodeTestResult(
-          succeeded = true,
-          outputPreview = "{\"matched\": $matched, \"expression\": \"${node.endpointOrExpression.ifBlank { "default true" }}\"}",
-          durationMs = elapsed,
-        )
-      }
-      else -> {
-        val resolved = WorkflowEngine.resolveExpressions(node.payloadTemplate, contextValues)
-        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-        SingleNodeTestResult(
-          succeeded = true,
-          outputPreview =
-            if (resolved.isNotBlank() && resolved != "{}") resolved
-            else "{\"node\": \"${node.label}\", \"type\": \"${node.type.wireValue}\", \"status\": \"ready\"}",
-          durationMs = elapsed,
-        )
-      }
-    }
+    val toolDelegate = createToolDelegate(userId, mcpServers)
+    val outcome =
+      executeConfiguredNodeStep(
+        node = node,
+        contextValues = contextValues,
+        allNodes = allNodes,
+        allConnections = allConnections,
+        workspaceId = workspaceId,
+        userId = userId,
+        executionId = "single_${node.id}",
+        workflowId = "single_node_test",
+        workflowName = node.label,
+        mcpServers = mcpServers,
+        selectedMcpToolIds = selectedMcpToolIds,
+        connectedAccounts = connectedAccounts,
+        availableWorkflows = availableWorkflows,
+        configuredModels = configuredModels,
+        modelDelegate = modelDelegate,
+        toolDelegate = toolDelegate,
+        approvalPolicy = ApprovalPolicyConfig(mode = com.example.domain.model.ApprovalMode.AUTO, pauseOnMutations = false),
+        approvedNodeIds = setOf(node.id),
+        enforceAgentApprovalGate = false,
+        subWorkflowDepth = 0,
+      )
+    val ok = outcome.result.status == ExecutionStatus.SUCCEEDED.wireValue
+    return SingleNodeTestResult(
+      succeeded = ok,
+      outputPreview = outcome.result.outputPreview,
+      durationMs = outcome.result.durationMs,
+      errorMessage = if (ok) null else outcome.result.errorMessage,
+    )
   }
 
   suspend fun runWorkflowTestPreviewWithApproval(
@@ -1376,17 +2369,26 @@ class AutomationRepository(
     approvedNodeIds: Set<String> = emptySet(),
     mcpServers: List<McpServerConnection> = offlineMcpServers.value,
     selectedMcpToolIds: Set<String> = emptySet(),
+    connectedAccounts: List<ConnectedAccount> = offlineConnections.value,
+    availableWorkflows: List<WorkflowDocument> = offlineWorkflows.value,
+    subWorkflowDepth: Int = 0,
+    initialContextValues: Map<String, String> = emptyMap(),
   ): Result<WorkflowTestRunOutcome> {
     val ordered = WorkflowEngine.topologicalOrder(nodes, connections)
     val execId = "exec_${UUID.randomUUID().toString().replace("-", "").take(14)}"
     val startedAt = System.currentTimeMillis()
     val stepResults = mutableListOf<ExecutionNodeResult>()
-    val contextValues = mutableMapOf("workflowName" to workflow.name, "workflowId" to workflow.workflowId)
+    val contextValues =
+      buildInitialContextValues(
+        sampleInputJson = initialContextValues["input"] ?: "{}",
+        extra = initialContextValues + mapOf("workflowName" to workflow.name, "workflowId" to workflow.workflowId),
+      )
     val incomingFlowByTarget =
       connections.filter { !it.parsedConnectionType().isAiResource }.groupBy { it.targetId }
     val outgoingResourceBySource =
       connections.filter { it.parsedConnectionType().isAiResource }.groupBy { it.sourceId }
     val activeEdgeIds = mutableSetOf<String>()
+    val nodeRawOutputs = mutableMapOf<String, String>()
     val configuredModels = loadConfiguredAiModels()
     val modelDelegate =
       ProductionAiAgentModelDelegate(
@@ -1405,7 +2407,6 @@ class AutomationRepository(
       val isPureAiResourceProvider =
         node.type.isAiResourceNode && incomingFlow.isEmpty() && outgoingResourceBySource[node.id].orEmpty().isNotEmpty()
       if (isPureAiResourceProvider) {
-        // Executed via attached AI_AGENT bindings, not standalone flow step
         continue
       }
 
@@ -1444,167 +2445,83 @@ class AutomationRepository(
         }
       }
 
-      val stepStart = System.currentTimeMillis()
-      var selectedBranch: String? = null
-      val outcome: ExecutionNodeResult =
-        when (node.type) {
-          WorkflowNodeType.ACTION_HTTP -> {
-            val url = WorkflowEngine.resolveExpressions(node.endpointOrExpression, contextValues)
-            val resolvedBody = WorkflowEngine.resolveExpressions(node.payloadTemplate, contextValues)
-            val configuredMethod =
-              listOf("POST", "PUT", "PATCH", "DELETE", "GET")
-                .firstOrNull { node.configSummary.trim().uppercase().startsWith(it) }
-                ?: if (resolvedBody.trim().let { it.isNotEmpty() && it != "{}" }) "POST" else "GET"
-            if (url.isBlank()) {
-              ExecutionNodeResult(
-                nodeId = node.id,
-                nodeLabel = node.label,
-                nodeType = node.type.wireValue,
-                status = ExecutionStatus.SUCCEEDED.wireValue,
-                durationMs = 12L,
-                outputPreview = "Preview skipped live HTTP call (no URL configured).",
-              )
-            } else {
-              val resp =
-                httpClient.executeHttpRequest(
-                  url = url,
-                  method = configuredMethod,
-                  headersRaw = "Accept: application/json",
-                  bodyPayload = resolvedBody,
-                )
-              ExecutionNodeResult(
-                nodeId = node.id,
-                nodeLabel = node.label,
-                nodeType = node.type.wireValue,
-                status = if (resp.succeeded) ExecutionStatus.SUCCEEDED.wireValue else ExecutionStatus.FAILED.wireValue,
-                durationMs = resp.durationMs,
-                outputPreview = "HTTP $configuredMethod ${resp.statusCode}: ${resp.responseBody.take(240)}",
-                errorMessage = resp.errorMessage,
-              )
-            }
-          }
-          WorkflowNodeType.AI_MODEL -> {
-            val prompt =
-              WorkflowEngine.resolveExpressions(
-                node.configSummary.ifBlank { node.payloadTemplate }.ifBlank { "Summarize workflow input." },
-                contextValues,
-              )
-            val aiRes: AgentExecutionOutcome =
-              AiAgentExecutionRuntime.executeStandaloneModelNode(
-                modelNode = node,
-                configuredModels = configuredModels,
-                prompt = prompt,
-                modelDelegate = modelDelegate,
-              )
-            ExecutionNodeResult(
-              nodeId = node.id,
-              nodeLabel = node.label,
-              nodeType = node.type.wireValue,
-              status = aiRes.status.wireValue,
-              durationMs = aiRes.durationMs,
-              outputPreview = aiRes.outputText.take(280),
-              errorMessage = aiRes.errorMessage,
-            )
-          }
-          WorkflowNodeType.AI_AGENT -> {
-            val agentRes: AgentExecutionOutcome =
-              AiAgentExecutionRuntime.executeAgentNode(
-                agentNode = node,
-                nodes = nodes,
-                connections = connections,
-                configuredModels = configuredModels,
-                mcpServers = mcpServers,
-                selectedMcpToolIds = selectedMcpToolIds,
-                workspaceId = workflow.workspaceId,
-                userId = userId,
-                contextValues = contextValues,
-                approvalPolicy = policy,
-                approvedNodeIds = approvedNodeIds,
-                modelDelegate = modelDelegate,
-                toolDelegate = toolDelegate,
-                enforceApprovalGate = true,
-              )
-            if (agentRes.status == ExecutionStatus.WAITING) {
-              stepResults +=
-                ExecutionNodeResult(
-                  nodeId = node.id,
-                  nodeLabel = node.label,
-                  nodeType = node.type.wireValue,
-                  status = ExecutionStatus.WAITING.wireValue,
-                  durationMs = agentRes.durationMs,
-                  outputPreview = agentRes.requiresApprovalReason ?: "Human approval required.",
-                )
-              pendingApproval =
-                PendingApprovalRequest(
-                  id = "apr_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                  executionId = execId,
-                  workflowId = workflow.workflowId,
-                  workflowName = workflow.name,
-                  nodeId = node.id,
-                  nodeLabel = node.label,
-                  actionSummary = agentRes.approvalSummary ?: "${node.type.label}: ${node.label}",
-                  payloadPreview = node.payloadTemplate.take(300),
-                  policyReason = agentRes.requiresApprovalReason ?: "Human approval required for AI Agent.",
-                  status = ApprovalRequestStatus.PENDING,
-                )
-              break
-            }
-            val modelTag = agentRes.diagnostic?.let { "[${it.modelName}/${it.role.wireValue}] " }.orEmpty()
-            ExecutionNodeResult(
-              nodeId = node.id,
-              nodeLabel = node.label,
-              nodeType = node.type.wireValue,
-              status = agentRes.status.wireValue,
-              durationMs = agentRes.durationMs,
-              outputPreview = (modelTag + agentRes.outputText).take(320),
-              errorMessage = agentRes.errorMessage,
-            )
-          }
-          WorkflowNodeType.LOGIC_IF,
-          WorkflowNodeType.DATA_FILTER -> {
-            val passed = WorkflowEngine.evaluateCondition(node.endpointOrExpression, contextValues)
-            selectedBranch = if (passed) "true" else "false"
-            ExecutionNodeResult(
-              nodeId = node.id,
-              nodeLabel = node.label,
-              nodeType = node.type.wireValue,
-              status = ExecutionStatus.SUCCEEDED.wireValue,
-              durationMs = 6L,
-              outputPreview = "Condition evaluated to $passed (${WorkflowEngine.resolveExpressions(node.endpointOrExpression, contextValues).ifBlank { "default true" }})",
-            )
-          }
-          else -> {
-            val resolvedTemplate = WorkflowEngine.resolveExpressions(node.payloadTemplate, contextValues)
-            val resolvedConfig = WorkflowEngine.resolveExpressions(node.configSummary, contextValues)
-            ExecutionNodeResult(
-              nodeId = node.id,
-              nodeLabel = node.label,
-              nodeType = node.type.wireValue,
-              status = ExecutionStatus.SUCCEEDED.wireValue,
-              durationMs = 8L,
-              outputPreview =
-                if (resolvedTemplate.isNotBlank() && resolvedTemplate != "{}") resolvedTemplate.take(240)
-                else "Test Preview validated ${node.type.label}: ${resolvedConfig.ifBlank { "ready" }}",
-            )
-          }
-        }
+      val branchInputs =
+        incomingFlow
+          .filter { it.id in activeEdgeIds }
+          .map { it.sourceId to (nodeRawOutputs[it.sourceId] ?: "{}") }
+
+      val stepOutcome =
+        executeConfiguredNodeStep(
+          node = node,
+          contextValues = contextValues,
+          allNodes = nodes,
+          allConnections = connections,
+          workspaceId = workflow.workspaceId,
+          userId = userId,
+          executionId = execId,
+          workflowId = workflow.workflowId,
+          workflowName = workflow.name,
+          mcpServers = mcpServers,
+          selectedMcpToolIds = selectedMcpToolIds,
+          connectedAccounts = connectedAccounts,
+          availableWorkflows = availableWorkflows,
+          configuredModels = configuredModels,
+          modelDelegate = modelDelegate,
+          toolDelegate = toolDelegate,
+          approvalPolicy = policy,
+          approvedNodeIds = approvedNodeIds,
+          enforceAgentApprovalGate = true,
+          subWorkflowDepth = subWorkflowDepth,
+          incomingBranchPayloads = branchInputs,
+        )
+
+      if (stepOutcome.pendingApproval != null) {
+        stepResults += stepOutcome.result
+        pendingApproval = stepOutcome.pendingApproval
+        break
+      }
+
+      val outcome = stepOutcome.result
       stepResults += outcome
-      contextValues[node.id] = outcome.outputPreview
+      nodeRawOutputs[node.id] = stepOutcome.rawContextOutput
+      contextValues[node.id] = stepOutcome.rawContextOutput
+      contextValues["input"] = stepOutcome.rawContextOutput
+      parseJsonObjectSafe(stepOutcome.rawContextOutput)?.let { outObj ->
+        val ks = outObj.keys()
+        while (ks.hasNext()) {
+          val k = ks.next()
+          contextValues[k] = outObj.opt(k)?.toString().orEmpty()
+        }
+      }
+
       val outgoing = connections.filter { it.sourceId == node.id && !it.parsedConnectionType().isAiResource && it.enabled }
       if (outcome.status == ExecutionStatus.FAILED.wireValue) {
-        val errorEdges = outgoing.filter { it.branchLabel.equals("error", ignoreCase = true) }
-        if (errorEdges.isNotEmpty()) {
-          errorEdges.forEach { activeEdgeIds += it.id }
-        } else {
-          failureSummary = outcome.errorMessage ?: "Step '${node.label}' failed."
-          break
+        val errorEdges = outgoing.filter { it.branchLabel.equals("error", ignoreCase = true) || it.effectiveSourcePort.equals("error", ignoreCase = true) }
+        when {
+          stepOutcome.errorBehaviorApplied == "fail" && errorEdges.isEmpty() -> {
+            failureSummary = outcome.errorMessage ?: "Step '${node.label}' failed."
+            break
+          }
+          errorEdges.isNotEmpty() -> {
+            errorEdges.forEach { activeEdgeIds += it.id }
+          }
+          stepOutcome.errorBehaviorApplied == "fallback" -> {
+            // No error edge connected on fallback behavior -> halt cleanly
+            failureSummary = outcome.errorMessage ?: "Step '${node.label}' failed."
+            break
+          }
+          else -> {
+            failureSummary = outcome.errorMessage ?: "Step '${node.label}' failed."
+            break
+          }
         }
-      } else {
+      } else if (stepOutcome.selectedBranch != "__drop__") {
+        val selected = stepOutcome.selectedBranch
         outgoing.forEach { edge ->
-          val branch = edge.branchLabel.lowercase()
+          val branch = edge.effectiveSourcePort.ifBlank { edge.branchLabel }.lowercase()
           val matches =
             when {
-              selectedBranch != null && (branch == "true" || branch == "false") -> branch == selectedBranch
+              selected != null -> branch == selected.lowercase() || (selected == "main" && branch == "main")
               branch == "error" -> false
               else -> true
             }

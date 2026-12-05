@@ -27,7 +27,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class MultimodalAndWorkflowEditTest {
 
   @Test

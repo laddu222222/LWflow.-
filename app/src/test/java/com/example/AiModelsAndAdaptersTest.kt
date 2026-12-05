@@ -55,7 +55,7 @@ private class InMemorySecretStore : AiSecretStore {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class AiModelsAndAdaptersTest {
 
   @get:Rule
@@ -617,8 +617,8 @@ class AiModelsAndAdaptersTest {
     composeRule.onNodeWithTag("ai_provider_card_anthropic").assertDoesNotExist()
 
     // Enter API Key and click Connect & Fetch Models
-    composeRule.onNodeWithTag("ai_direct_key_input").performTextInput("sk-proj-abc123")
-    composeRule.onNodeWithTag("ai_direct_connect_fetch_button").performClick()
+    composeRule.onNodeWithTag("ai_direct_key_input").performScrollTo().performTextInput("sk-proj-abc123")
+    composeRule.onNodeWithTag("ai_direct_connect_fetch_button").performScrollTo().performClick()
     assertEquals("sk-proj-abc123", submittedKey)
 
     // Verify Refresh Models works
@@ -669,8 +669,8 @@ class AiModelsAndAdaptersTest {
     }
 
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("ai_direct_connection_error").assertIsDisplayed()
-    composeRule.onNodeWithText("Authentication failed (HTTP 401): Invalid API key.").assertIsDisplayed()
+    composeRule.onNodeWithTag("ai_direct_connection_error").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Authentication failed (HTTP 401): Invalid API key.").performScrollTo().assertIsDisplayed()
     assertTrue(composeRule.onAllNodesWithTag("ai_available_models_count").fetchSemanticsNodes().isEmpty())
   }
 }

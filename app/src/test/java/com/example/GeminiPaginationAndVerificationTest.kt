@@ -38,7 +38,7 @@ private class PaginationTestSecretStore : AiSecretStore {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class GeminiPaginationAndVerificationTest {
 
   private fun parseQueryParams(rawQuery: String?): Map<String, String> {

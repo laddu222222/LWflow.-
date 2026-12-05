@@ -221,7 +221,9 @@ data class WorkflowNode(
     runCatching {
       val clean = configJson.trim()
       if (clean.isBlank() || clean == "{}") org.json.JSONObject() else org.json.JSONObject(clean)
-    }.getOrDefault(org.json.JSONObject())
+    }.getOrElse {
+      runCatching { org.json.JSONObject() }.getOrNull() ?: throw it
+    }
 
   fun parsedModelParameters(): AiModelParameters =
     AiModelParameters.fromJson(parsedConfigObject().optJSONObject("parameters") ?: parsedConfigObject())

@@ -262,6 +262,15 @@ object WorkflowGraphValidator {
     )
   }
 
+  fun inferConnectionType(
+    sourceNode: WorkflowNode,
+    targetNode: WorkflowNode,
+    sourcePortId: String?,
+    targetPortId: String?,
+  ): WorkflowConnectionType {
+    return arePortsCompatible(sourceNode, sourcePortId, targetNode, targetPortId).inferredConnectionType
+  }
+
   fun normalizeConnection(
     connection: WorkflowConnection,
     nodesById: Map<String, WorkflowNode>,

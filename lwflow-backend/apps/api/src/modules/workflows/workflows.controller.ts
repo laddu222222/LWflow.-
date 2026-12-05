@@ -166,6 +166,43 @@ export class WorkflowsController {
     return this.service.duplicateWorkflow(req.workspaceId, workflowId, user.userId);
   }
 
+  @Get(':workflowId/export')
+  @RequirePermissions('workflow:read')
+  @ApiOperation({ summary: 'Export secret-stripped versioned workflow JSON document' })
+  exportWorkflow(@Req() req: Request & { workspaceId: string }, @Param('workflowId') workflowId: string) {
+    return this.service.exportWorkflow(req.workspaceId, workflowId);
+  }
+
+  @Post('import')
+  @RequirePermissions('workflow:create')
+  @ApiOperation({ summary: 'Validate, migrate, and import workflow JSON into Draft status' })
+  importWorkflow(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          schemaVersion: z.number().int().min(1).max(10).optional(),
+          name: z.string().min(1).max(120),
+          description: z.string().max(1000).optional(),
+          tags: z.array(z.string().max(40)).optional(),
+          nodes: z.array(WorkflowNodeDtoSchema),
+          connections: z.array(WorkflowConnectionDtoSchema),
+        }),
+      ),
+    )
+    body: {
+      schemaVersion?: number;
+      name: string;
+      description?: string;
+      tags?: string[];
+      nodes: z.infer<typeof WorkflowNodeDtoSchema>[];
+      connections: z.infer<typeof WorkflowConnectionDtoSchema>[];
+    },
+  ) {
+    return this.service.importWorkflow(req.workspaceId, user.userId, body);
+  }
+
   @Post('validate')
   @RequirePermissions('workflow:read')
   @ApiOperation({ summary: 'Validate workflow graph DAG, ports, credentials, and cycle rules' })

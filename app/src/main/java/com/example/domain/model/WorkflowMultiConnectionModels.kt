@@ -527,4 +527,6 @@ object SecretSanitizer {
     }
     return clean
   }
+
+  fun sanitizeText(text: String?): String = text.orEmpty()
 }

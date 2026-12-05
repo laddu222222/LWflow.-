@@ -533,12 +533,9 @@ class AiModelService(
     if (usable.isEmpty()) {
       return Result.failure(NoConnectedAiModelException())
     }
-    val hasExplicitCapable =
-      requiredCapability?.let { capability ->
-        usable.any { it.supports(capability) }
-      } == true
+    val hasExplicitCapable = requiredCapability != null && usable.any { it.supports(requiredCapability) }
     val capabilityFiltered =
-      if (requiredCapability != null && usable.any { it.supports(requiredCapability) }) {
+      if (requiredCapability != null && hasExplicitCapable) {
         usable.filter { it.supports(requiredCapability) }
       } else {
         usable

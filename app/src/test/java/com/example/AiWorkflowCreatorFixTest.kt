@@ -60,7 +60,7 @@ private class WorkflowFixSecretStore : AiSecretStore {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class AiWorkflowCreatorFixTest {
 
   @get:Rule

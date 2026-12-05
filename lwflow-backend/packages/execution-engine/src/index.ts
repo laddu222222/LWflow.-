@@ -29,6 +29,8 @@ export interface StepExecutionRecord {
   errorCategory?: string;
   errorMessage?: string;
   durationMs: number;
+  startedAt?: string;
+  finishedAt?: string;
 }
 
 export interface ExecutionLogRecord {
@@ -447,6 +449,7 @@ export async function executeWorkflowGraph(options: GraphRunOptions): Promise<Gr
     const maxAttempts = Math.min(3, (node.executionSettings?.maxRetries ?? descriptor.defaultMaxRetries) + 1);
     let attempt = 0;
     let finalStep: StepExecutionRecord | null = null;
+    const stepStartedAtIso = new Date().toISOString();
 
     while (attempt < maxAttempts) {
       attempt += 1;
@@ -479,6 +482,8 @@ export async function executeWorkflowGraph(options: GraphRunOptions): Promise<Gr
         errorCategory: outcome.errorCategory,
         errorMessage: outcome.errorMessage ? redactSecrets(outcome.errorMessage, allSecretsUsed) : undefined,
         durationMs: outcome.durationMs,
+        startedAt: stepStartedAtIso,
+        finishedAt: new Date().toISOString(),
       };
 
       if (outcome.status !== 'failed') break;

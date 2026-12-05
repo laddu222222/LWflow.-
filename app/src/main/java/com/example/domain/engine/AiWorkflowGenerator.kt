@@ -6,9 +6,13 @@ import com.example.data.remote.ai.AiCatalogModel
 import com.example.data.remote.ai.AiChatTurn
 import com.example.data.remote.ai.AiModelService
 import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiModelConnectionSettings
+import com.example.domain.model.AiModelRole
 import com.example.domain.model.AiProtocol
 import com.example.domain.model.ConnectedAccount
+import com.example.domain.model.NodeCategoryCatalog
 import com.example.domain.model.WorkflowConnection
+import com.example.domain.model.WorkflowConnectionType
 import com.example.domain.model.WorkflowDocument
 import com.example.domain.model.WorkflowExecution
 import com.example.domain.model.WorkflowNode
@@ -226,12 +230,51 @@ data class AiErrorDiagnosis(
   val suggestedConfigSummary: String? = null,
 )
 
+data class WorkflowEditDiff(
+  val addedNodes: List<WorkflowNode> = emptyList(),
+  val modifiedNodes: List<WorkflowNode> = emptyList(),
+  val removedNodes: List<WorkflowNode> = emptyList(),
+  val addedConnectionCount: Int = 0,
+  val removedConnectionCount: Int = 0,
+  val isDestructiveOrBroad: Boolean = false,
+) {
+  val hasAnyChanges: Boolean
+    get() =
+      addedNodes.isNotEmpty() ||
+        modifiedNodes.isNotEmpty() ||
+        removedNodes.isNotEmpty() ||
+        addedConnectionCount > 0 ||
+        removedConnectionCount > 0
+}
+
+data class WorkflowExplanation(
+  val summary: String,
+  val stepByStep: List<String>,
+  val risks: List<String>,
+  val isAiGenerated: Boolean,
+  val modelUsed: String,
+)
+
+data class WorkflowOptimizationSuggestion(
+  val title: String,
+  val rationale: String,
+  val priority: String,
+)
+
+data class WorkflowOptimizationReport(
+  val summary: String,
+  val suggestions: List<WorkflowOptimizationSuggestion>,
+  val isAiGenerated: Boolean,
+  val modelUsed: String,
+)
+
 data class AiWorkflowEditResult(
   val summary: String,
   val nodes: List<WorkflowNode>,
   val connections: List<WorkflowConnection>,
   val validation: WorkflowValidationResult,
   val modelUsed: String,
+  val diff: WorkflowEditDiff = WorkflowEditDiff(),
 )
 
 object AiWorkflowGenerator {
@@ -345,10 +388,13 @@ object AiWorkflowGenerator {
     val attachContext =
       if (attachments.isNotEmpty()) "\nAttached references: ${attachments.joinToString(", ")}" else ""
     val allowedNodeTypes = WorkflowNodeType.entries.joinToString(", ") { it.wireValue }
+    val categoryNames = NodeCategoryCatalog.categories.take(12).joinToString(", ") { it.title }
     val systemPrompt =
       """
       You are LWflow's AI Workflow Architect. Convert natural-language requests into a valid directed automation pipeline JSON.
-      Always start step 1 with a trigger_* type. Keep endpoint URLs HTTPS-only and never fabricate secret tokens.
+      Always start step 1 with a trigger_* type. Keep endpoint URLs HTTPS-only and never fabricate secret tokens, API keys, or email addresses.
+      When adding an ai_agent node, wire an ai_model node to its ai_model port (connectionType "ai_model"), tools to "ai_tool"/"mcp_tool", and memory to "ai_memory" in "connections".
+      Registered categories include: $categoryNames.
       Allowed nodeType values: $allowedNodeTypes
       Supported integrationId values (or "" for built-in logic/transform/trigger steps): $supportedIntegrationIds
       Return ONLY one complete, valid JSON object matching:
@@ -366,6 +412,9 @@ object AiWorkflowGenerator {
             "endpointOrExpression": "string",
             "payloadTemplate": "{}"
           }
+        ],
+        "connections": [
+          { "id": "edge_1_2", "sourceId": "node_1", "targetId": "node_2", "sourcePortId": "main", "targetPortId": "main", "connectionType": "main", "branchLabel": "main" }
         ],
         "testPlan": ["string"],
         "clarificationQuestion": "string or null"
@@ -556,14 +605,14 @@ object AiWorkflowGenerator {
     val nodes = mutableListOf<WorkflowNode>()
     val seenNodeIds = mutableSetOf<String>()
     if (stepsArr != null) {
-      for (i in 0 until stepsArr.length().coerceAtMost(20)) {
+      for (i in 0 until stepsArr.length()) {
         val obj = stepsArr.optJSONObject(i) ?: continue
         var type =
           WorkflowJsonValidation.resolveRegisteredNodeType(
             rawNodeType = obj.optString("nodeType"),
             rawCatalogId = obj.optString("catalogId"),
           )
-        if (i == 0 && !type.isTrigger) {
+        if (i == 0 && !type.isTrigger && type !in setOf(WorkflowNodeType.AI_MODEL, WorkflowNodeType.MEMORY, WorkflowNodeType.MCP_TOOL)) {
           type = WorkflowNodeType.TRIGGER_MANUAL
         }
         val baseId = obj.optString("id").trim().ifBlank { "node_${i + 1}" }
@@ -585,7 +634,7 @@ object AiWorkflowGenerator {
             endpointOrExpression = obj.optString("endpointOrExpression").trim(),
             payloadTemplate = obj.optString("payloadTemplate").trim().ifBlank { "{}" },
             posX = 80f,
-            posY = 80f + i * 130f,
+            posY = 80f + i * 140f,
           )
       }
     }
@@ -594,16 +643,83 @@ object AiWorkflowGenerator {
       throw SafeWorkflowAiException("The AI model returned a workflow without valid executable steps. Please try again.")
     }
 
+    val validIds = nodes.map { it.id }.toSet()
+    val byId = nodes.associateBy { it.id }
+    val rawEdges = json.optJSONArray("connections")
     val edges =
-      (0 until nodes.lastIndex).map { idx ->
-        WorkflowConnection(
-          id = "edge_${idx + 1}_${idx + 2}",
-          sourceId = nodes[idx].id,
-          targetId = nodes[idx + 1].id,
-        )
+      run {
+        val list = mutableListOf<WorkflowConnection>()
+        if (rawEdges != null) {
+          for (i in 0 until rawEdges.length()) {
+            val eObj = rawEdges.optJSONObject(i) ?: continue
+            val src = eObj.optString("sourceId").trim()
+            val tgt = eObj.optString("targetId").trim()
+            if (src in validIds && tgt in validIds && src != tgt) {
+              val srcNode = byId[src]
+              val tgtNode = byId[tgt]
+              val rawBranch = eObj.optString("branchLabel").ifBlank { "main" }.trim()
+              val (defaultSrcPort, defaultTgtPort) =
+                if (srcNode != null && tgtNode != null) {
+                  WorkflowGraphValidator.inferDefaultPorts(srcNode, tgtNode, rawBranch, null)
+                } else {
+                  rawBranch to "main"
+                }
+              val srcPort = eObj.optString("sourcePortId").ifBlank { defaultSrcPort }.trim()
+              val tgtPort = eObj.optString("targetPortId").ifBlank { defaultTgtPort }.trim()
+              val connType =
+                eObj.optString("connectionType").trim().ifBlank {
+                  if (srcNode != null && tgtNode != null) {
+                    WorkflowGraphValidator.inferConnectionType(srcNode, tgtNode, srcPort, tgtPort).wireValue
+                  } else {
+                    WorkflowConnectionType.SEQUENTIAL.wireValue
+                  }
+                }
+              val existingAiModelCount = list.count { it.targetId == tgt && it.connectionType == WorkflowConnectionType.AI_MODEL.wireValue }
+              list.add(
+                WorkflowConnection(
+                  id = eObj.optString("id").trim().ifBlank { "edge_${i + 1}" },
+                  sourceId = src,
+                  targetId = tgt,
+                  branchLabel = rawBranch,
+                  sourcePortId = srcPort,
+                  targetPortId = tgtPort,
+                  connectionType = connType,
+                  displayOrder = i,
+                  settings =
+                    if (connType == WorkflowConnectionType.AI_MODEL.wireValue) {
+                      AiModelConnectionSettings(
+                        role = if (existingAiModelCount == 0) AiModelRole.PRIMARY else AiModelRole.FALLBACK,
+                        priority = existingAiModelCount,
+                      )
+                    } else {
+                      AiModelConnectionSettings()
+                    },
+                )
+              )
+            }
+          }
+        }
+        if (list.isNotEmpty()) {
+          list
+        } else {
+          (0 until nodes.lastIndex).map { idx ->
+            val src = nodes[idx]
+            val tgt = nodes[idx + 1]
+            val (sp, tp) = WorkflowGraphValidator.inferDefaultPorts(src, tgt, "main", null)
+            WorkflowConnection(
+              id = "edge_${idx + 1}_${idx + 2}",
+              sourceId = src.id,
+              targetId = tgt.id,
+              sourcePortId = sp,
+              targetPortId = tp,
+              connectionType = WorkflowGraphValidator.inferConnectionType(src, tgt, sp, tp).wireValue,
+            )
+          }
+        }
       }
 
-    val validation = WorkflowEngine.validateWorkflow(nodes, edges)
+    val laidOut = WorkflowEngine.autoLayoutNodes(nodes, edges)
+    val validation = WorkflowEngine.validateWorkflow(laidOut, edges)
     val clarification = json.optString("clarificationQuestion").trim().takeIf { it.isNotEmpty() && it != "null" }
 
     return GeneratedWorkflowProposal(
@@ -612,7 +728,7 @@ object AiWorkflowGenerator {
       requestedPrompt = originalPrompt,
       modelUsed = modelId,
       requiredAppIds = requiredApps,
-      nodes = nodes,
+      nodes = laidOut,
       connections = edges,
       validation = validation,
       testPlan = testPlan,
@@ -1083,6 +1199,9 @@ object AiWorkflowGenerator {
               .put("id", e.id)
               .put("sourceId", e.sourceId)
               .put("targetId", e.targetId)
+              .put("sourcePortId", e.effectiveSourcePort)
+              .put("targetPortId", e.effectiveTargetPort)
+              .put("connectionType", e.connectionType)
               .put("branchLabel", e.branchLabel)
           )
         }
@@ -1094,7 +1213,8 @@ object AiWorkflowGenerator {
       """
       You edit an existing LWflow workflow graph safely according to user instructions.
       Preserve existing node IDs and working nodes unless asked to remove or replace them.
-      Node 1 MUST remain or start with a trigger_* nodeType. Never invent secrets; keep URLs HTTPS-only.
+      Keep at least one trigger_* node. Never invent secrets, passwords, emails, or account IDs; keep URLs HTTPS-only.
+      Preserve typed ports for AI Agents ("ai_model", "ai_tool", "mcp_tool", "ai_memory") as well as "main", "error", and "loop".
       Allowed nodeType values: $allowedNodeTypes
       Supported integrationId values (or "" for built-in logic/transform/trigger nodes): $supportedIntegrationIds
       Return ONLY one valid JSON object:
@@ -1112,7 +1232,7 @@ object AiWorkflowGenerator {
           }
         ],
         "connections": [
-          { "id": "edge_1_2", "sourceId": "node_1", "targetId": "node_2", "branchLabel": "main" }
+          { "id": "edge_1_2", "sourceId": "node_1", "targetId": "node_2", "sourcePortId": "main", "targetPortId": "main", "connectionType": "main", "branchLabel": "main" }
         ]
       }
       """.trimIndent()
@@ -1133,6 +1253,7 @@ object AiWorkflowGenerator {
             jsonRaw = jsonSlice,
             modelId = resolved.modelName,
             existingNodes = currentNodes,
+            existingConnections = currentConnections,
             connectedAccounts = connectedAccounts,
           )
         }.getOrElse { return Result.failure(it) }
@@ -1148,10 +1269,273 @@ object AiWorkflowGenerator {
     }
   }
 
+  fun computeWorkflowDiff(
+    beforeNodes: List<WorkflowNode>,
+    beforeConnections: List<WorkflowConnection>,
+    afterNodes: List<WorkflowNode>,
+    afterConnections: List<WorkflowConnection>,
+  ): WorkflowEditDiff {
+    val beforeById = beforeNodes.associateBy { it.id }
+    val afterById = afterNodes.associateBy { it.id }
+    val addedNodes = afterNodes.filter { it.id !in beforeById }
+    val removedNodes = beforeNodes.filter { it.id !in afterById }
+    val modifiedNodes =
+      afterNodes.filter { n ->
+        val prev = beforeById[n.id] ?: return@filter false
+        prev.label != n.label ||
+          prev.type != n.type ||
+          prev.integrationId != n.integrationId ||
+          prev.configSummary != n.configSummary ||
+          prev.endpointOrExpression != n.endpointOrExpression ||
+          prev.payloadTemplate != n.payloadTemplate
+      }
+    fun edgeSignature(c: WorkflowConnection): String =
+      "${c.sourceId}:${c.effectiveSourcePort}->${c.targetId}:${c.effectiveTargetPort}:${c.connectionType}"
+    val beforeEdgeSigs = beforeConnections.map(::edgeSignature).toSet()
+    val afterEdgeSigs = afterConnections.map(::edgeSignature).toSet()
+    val addedConnCount = afterEdgeSigs.count { it !in beforeEdgeSigs }
+    val removedConnCount = beforeEdgeSigs.count { it !in afterEdgeSigs }
+    val isBroadOrDestructive =
+      removedNodes.isNotEmpty() ||
+        removedConnCount > 0 ||
+        modifiedNodes.size >= 2 ||
+        addedNodes.size >= 3
+
+    return WorkflowEditDiff(
+      addedNodes = addedNodes,
+      modifiedNodes = modifiedNodes,
+      removedNodes = removedNodes,
+      addedConnectionCount = addedConnCount,
+      removedConnectionCount = removedConnCount,
+      isDestructiveOrBroad = isBroadOrDestructive,
+    )
+  }
+
+  suspend fun explainWorkflowWithAi(
+    aiModelService: AiModelService,
+    models: List<AiModelConfig>,
+    workflowName: String,
+    nodes: List<WorkflowNode>,
+    connections: List<WorkflowConnection>,
+    preferredModel: String? = null,
+    privacyRedactionEnabled: Boolean = true,
+  ): WorkflowExplanation {
+    val triggers = nodes.filter { it.type.isTrigger }
+    val agents = nodes.filter { it.type == WorkflowNodeType.AI_AGENT }
+    val validation = WorkflowEngine.validateWorkflow(nodes, connections)
+    val fallbackStepByStep =
+      nodes.mapIndexed { idx, n ->
+        val outCount = connections.count { it.sourceId == n.id && it.enabled }
+        val inCount = connections.count { it.targetId == n.id && it.enabled }
+        "${idx + 1}. ${n.label} (${n.type.label}) — $inCount in, $outCount out" + if (!n.enabled) " [Disabled]" else ""
+      }
+    val fallbackRisks =
+      buildList {
+        validation.issues.forEach { issue -> add("[${if (issue.isBlocking) "Error" else "Warning"}] ${issue.message}") }
+        if (nodes.none { it.type == WorkflowNodeType.ACTION_APP } &&
+          nodes.any { it.type == WorkflowNodeType.AI_AGENT || it.type == WorkflowNodeType.ACTION_APP }
+        ) {
+          add("No Human Approval node attached; policy gates rely on node-level approval flags.")
+        }
+      }
+    val fallbackExplanation =
+      WorkflowExplanation(
+        summary = "Workflow '$workflowName' starts from ${triggers.size} trigger(s) and coordinates ${nodes.size} node(s) over ${connections.size} typed connection(s) (${agents.size} AI Agent node(s)).",
+        stepByStep = fallbackStepByStep,
+        risks = fallbackRisks,
+        isAiGenerated = false,
+        modelUsed = "graph-analyzer-v2",
+      )
+
+    val resolved =
+      WorkflowJsonValidation.verifyChatModelForWorkflow(
+        aiModelService = aiModelService,
+        models = models,
+        preferredModel = preferredModel,
+      ).getOrNull() ?: return fallbackExplanation
+
+    val nodeLines =
+      nodes.joinToString("\n") { n ->
+        val cfg = sanitizePromptText(n.configSummary, privacyRedactionEnabled)
+        "- ${n.id}: ${n.label} [${n.type.wireValue}] enabled=${n.enabled} cfg=${cfg.take(120)}"
+      }
+    val edgeLines =
+      connections.joinToString("\n") { e ->
+        "- ${e.sourceId}:${e.effectiveSourcePort} -> ${e.targetId}:${e.effectiveTargetPort} (${e.connectionType})"
+      }
+    val res =
+      aiModelService.generateWithConfiguredModel(
+        models = models,
+        preferredIdOrName = resolved.id,
+        systemPrompt =
+          """
+          Explain the supplied LWflow workflow in plain operational language.
+          Return ONLY valid JSON:
+          {
+            "summary": "2-sentence overview",
+            "stepByStep": ["Step description"],
+            "risks": ["Operational risk or missing prerequisite"]
+          }
+          """.trimIndent(),
+        messages = listOf(AiChatTurn(isUser = true, text = "Workflow: $workflowName\nNodes:\n$nodeLines\nEdges:\n$edgeLines")),
+        temperature = 0.2f,
+        maxTokens = 1400,
+        expectJson = true,
+        strictModelMatch = true,
+      ).getOrNull() ?: return fallbackExplanation
+
+    return runCatching {
+      val json = extractJsonObject(res.text)
+      val stepsArr = json.optJSONArray("stepByStep")
+      val risksArr = json.optJSONArray("risks")
+      val steps = buildList {
+        if (stepsArr != null) {
+          for (i in 0 until stepsArr.length()) {
+            stepsArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+          }
+        }
+      }
+      val risks = buildList {
+        if (risksArr != null) {
+          for (i in 0 until risksArr.length()) {
+            risksArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+          }
+        }
+      }
+      WorkflowExplanation(
+        summary = json.optString("summary").ifBlank { fallbackExplanation.summary },
+        stepByStep = steps.ifEmpty { fallbackStepByStep },
+        risks = risks.ifEmpty { fallbackRisks },
+        isAiGenerated = true,
+        modelUsed = res.modelUsed.ifBlank { resolved.modelName },
+      )
+    }.getOrDefault(fallbackExplanation)
+  }
+
+  suspend fun optimizeWorkflowWithAi(
+    aiModelService: AiModelService,
+    models: List<AiModelConfig>,
+    workflowName: String,
+    nodes: List<WorkflowNode>,
+    connections: List<WorkflowConnection>,
+    preferredModel: String? = null,
+  ): WorkflowOptimizationReport {
+    val suggestions = mutableListOf<WorkflowOptimizationSuggestion>()
+    val agentNodes = nodes.filter { it.type == WorkflowNodeType.AI_AGENT }
+    agentNodes.forEach { agent ->
+      val attachedModels = connections.count {
+        it.targetId == agent.id &&
+          (it.parsedConnectionType() == WorkflowConnectionType.AI_MODEL ||
+            WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) == "ai_model")
+      }
+      if (attachedModels < 2) {
+        suggestions +=
+          WorkflowOptimizationSuggestion(
+            title = "Attach fallback AI Model to '${agent.label}'",
+            rationale = "Wiring a secondary Fallback AI Model node protects agent runs against HTTP 429 rate limits and timeouts.",
+            priority = "High",
+          )
+      }
+    }
+    val hasErrorEdges = connections.any { it.branchLabel.equals("error", true) || it.effectiveSourcePort.equals("error", true) }
+    if (!hasErrorEdges && nodes.any { it.type == WorkflowNodeType.ACTION_HTTP || it.type == WorkflowNodeType.AI_AGENT }) {
+      suggestions +=
+        WorkflowOptimizationSuggestion(
+          title = "Add Error Handler recovery branch",
+          rationale = "Route failed HTTP or AI Agent steps to an Error Handler / Notification branch for clean diagnostics.",
+          priority = "Medium",
+        )
+    }
+    val nodesNeedingRetry = nodes.filter { (it.type == WorkflowNodeType.ACTION_HTTP || it.type == WorkflowNodeType.AI_MODEL) && it.retryCount == 0 }
+    if (nodesNeedingRetry.isNotEmpty()) {
+      suggestions +=
+        WorkflowOptimizationSuggestion(
+          title = "Configure bounded retries on ${nodesNeedingRetry.size} network node(s)",
+          rationale = "Setting retryCount = 1..2 with backoff recovers transient 5xx responses safely.",
+          priority = "Medium",
+        )
+    }
+    if (suggestions.isEmpty()) {
+      suggestions +=
+        WorkflowOptimizationSuggestion(
+          title = "Workflow topology is well balanced",
+          rationale = "Typed ports, retry settings, and validation posture look ready for sandbox testing.",
+          priority = "Low",
+        )
+    }
+    val fallbackReport =
+      WorkflowOptimizationReport(
+        summary = "Analyzed '${workflowName}' (${nodes.size} nodes, ${connections.size} edges): found ${suggestions.size} recommendation(s).",
+        suggestions = suggestions,
+        isAiGenerated = false,
+        modelUsed = "optimizer-v2",
+      )
+
+    val resolved =
+      WorkflowJsonValidation.verifyChatModelForWorkflow(
+        aiModelService = aiModelService,
+        models = models,
+        preferredModel = preferredModel,
+      ).getOrNull() ?: return fallbackReport
+
+    val res =
+      aiModelService.generateWithConfiguredModel(
+        models = models,
+        preferredIdOrName = resolved.id,
+        systemPrompt =
+          """
+          Analyze this workflow graph for reliability, latency, fallback AI model resilience, and security improvements.
+          Return ONLY valid JSON:
+          {
+            "summary": "string",
+            "suggestions": [{ "title": "string", "rationale": "string", "priority": "High|Medium|Low" }]
+          }
+          """.trimIndent(),
+        messages = listOf(
+          AiChatTurn(
+            isUser = true,
+            text = "Workflow: $workflowName\nNodes: ${nodes.joinToString { "${it.id}:${it.type.wireValue}(retries=${it.retryCount})" }}\nConnections: ${connections.size}",
+          )
+        ),
+        temperature = 0.25f,
+        maxTokens = 1200,
+        expectJson = true,
+        strictModelMatch = true,
+      ).getOrNull() ?: return fallbackReport
+
+    return runCatching {
+      val json = extractJsonObject(res.text)
+      val arr = json.optJSONArray("suggestions") ?: return@runCatching fallbackReport
+      val parsedList = buildList {
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val title = obj.optString("title").trim()
+          val rationale = obj.optString("rationale").trim()
+          if (title.isNotEmpty()) {
+            add(
+              WorkflowOptimizationSuggestion(
+                title = title,
+                rationale = rationale.ifBlank { title },
+                priority = obj.optString("priority").ifBlank { "Medium" },
+              )
+            )
+          }
+        }
+      }
+      WorkflowOptimizationReport(
+        summary = json.optString("summary").ifBlank { fallbackReport.summary },
+        suggestions = parsedList.ifEmpty { suggestions },
+        isAiGenerated = true,
+        modelUsed = res.modelUsed.ifBlank { resolved.modelName },
+      )
+    }.getOrDefault(fallbackReport)
+  }
+
   internal fun parseEditedWorkflowJson(
     jsonRaw: String,
     modelId: String,
     existingNodes: List<WorkflowNode>,
+    existingConnections: List<WorkflowConnection> = emptyList(),
     connectedAccounts: List<ConnectedAccount> = emptyList(),
   ): AiWorkflowEditResult {
     val json = extractJsonObject(jsonRaw)
@@ -1160,10 +1544,11 @@ object AiWorkflowGenerator {
       json.optJSONArray("nodes")
         ?: throw SafeWorkflowAiException("The AI workflow edit response did not include workflow nodes. Please try again.")
     val existingById = existingNodes.associateBy { it.id }
+    val existingEdgeById = existingConnections.associateBy { it.id }
     val supportedIntegrations = WorkflowJsonValidation.supportedIntegrationIds(connectedAccounts)
 
     val updatedNodes = mutableListOf<WorkflowNode>()
-    for (i in 0 until rawNodes.length().coerceAtMost(24)) {
+    for (i in 0 until rawNodes.length()) {
       val obj = rawNodes.optJSONObject(i) ?: continue
       val id = obj.optString("id").trim().ifBlank { "node_${i + 1}" }
       val prev = existingById[id]
@@ -1172,13 +1557,13 @@ object AiWorkflowGenerator {
           rawNodeType = obj.optString("nodeType"),
           rawCatalogId = obj.optString("catalogId"),
         )
-      if (i == 0 && !type.isTrigger) {
+      if (i == 0 && !type.isTrigger && type !in setOf(WorkflowNodeType.AI_MODEL, WorkflowNodeType.MEMORY, WorkflowNodeType.MCP_TOOL)) {
         type = if (prev?.type?.isTrigger == true) prev.type else WorkflowNodeType.TRIGGER_MANUAL
       }
       val label = obj.optString("label").trim().ifBlank { prev?.label ?: type.label }
       val integrationId =
         WorkflowJsonValidation.normalizeAndValidateIntegrationId(
-          rawIntegrationId = obj.optString("integrationId"),
+          rawIntegrationId = obj.optString("integrationId").ifBlank { prev?.integrationId.orEmpty() },
           supportedIds = supportedIntegrations,
           contextLabel = "node '$label'",
         )
@@ -1188,11 +1573,17 @@ object AiWorkflowGenerator {
           type = type,
           label = label,
           integrationId = integrationId,
-          configSummary = obj.optString("configSummary").trim(),
-          endpointOrExpression = obj.optString("endpointOrExpression").trim(),
-          payloadTemplate = obj.optString("payloadTemplate").trim().ifBlank { "{}" },
+          configSummary = obj.optString("configSummary").trim().ifBlank { prev?.configSummary.orEmpty() },
+          endpointOrExpression = obj.optString("endpointOrExpression").trim().ifBlank { prev?.endpointOrExpression.orEmpty() },
+          payloadTemplate = obj.optString("payloadTemplate").trim().ifBlank { prev?.payloadTemplate ?: "{}" },
           posX = prev?.posX ?: 80f,
-          posY = prev?.posY ?: (80f + i * 130f),
+          posY = prev?.posY ?: (80f + i * 140f),
+          enabled = prev?.enabled ?: true,
+          timeoutMs = prev?.timeoutMs ?: 30000,
+          retryCount = prev?.retryCount ?: 0,
+          continueOnError = prev?.continueOnError ?: false,
+          configJson = prev?.configJson ?: "{}",
+          extraFields = prev?.extraFields ?: emptyMap(),
         )
     }
     if (updatedNodes.isEmpty()) {
@@ -1200,6 +1591,7 @@ object AiWorkflowGenerator {
     }
 
     val validNodeIds = updatedNodes.map { it.id }.toSet()
+    val updatedById = updatedNodes.associateBy { it.id }
     val rawEdges = json.optJSONArray("connections")
     val parsedEdges =
       buildList {
@@ -1209,16 +1601,45 @@ object AiWorkflowGenerator {
             val src = eObj.optString("sourceId").trim()
             val tgt = eObj.optString("targetId").trim()
             if (src in validNodeIds && tgt in validNodeIds && src != tgt) {
+              val id = eObj.optString("id").trim().ifBlank { "edge_${i + 1}" }
+              val prevEdge = existingEdgeById[id]
+              val srcNode = updatedById[src]
+              val tgtNode = updatedById[tgt]
+              val rawBranch =
+                eObj.optString("branchLabel")
+                  .ifBlank { eObj.optString("conditionLabel") }
+                  .ifBlank { prevEdge?.branchLabel ?: "main" }
+                  .trim()
+              val (defaultSrcPort, defaultTgtPort) =
+                if (srcNode != null && tgtNode != null) {
+                  WorkflowGraphValidator.inferDefaultPorts(srcNode, tgtNode, rawBranch, null)
+                } else {
+                  rawBranch to "main"
+                }
+              val srcPort = eObj.optString("sourcePortId").trim().ifBlank { prevEdge?.sourcePortId ?: defaultSrcPort }
+              val tgtPort = eObj.optString("targetPortId").trim().ifBlank { prevEdge?.targetPortId ?: defaultTgtPort }
+              val connType =
+                eObj.optString("connectionType").trim().ifBlank {
+                  prevEdge?.connectionType
+                    ?: if (srcNode != null && tgtNode != null) {
+                      WorkflowGraphValidator.inferConnectionType(srcNode, tgtNode, srcPort, tgtPort).wireValue
+                    } else {
+                      WorkflowConnectionType.SEQUENTIAL.wireValue
+                    }
+                }
               add(
                 WorkflowConnection(
-                  id = eObj.optString("id").trim().ifBlank { "edge_${i + 1}" },
+                  id = id,
                   sourceId = src,
                   targetId = tgt,
-                  branchLabel =
-                    eObj.optString("branchLabel")
-                      .ifBlank { eObj.optString("conditionLabel") }
-                      .ifBlank { "main" }
-                      .trim(),
+                  branchLabel = rawBranch,
+                  sourcePortId = srcPort,
+                  targetPortId = tgtPort,
+                  connectionType = connType,
+                  displayOrder = prevEdge?.displayOrder ?: i,
+                  enabled = prevEdge?.enabled ?: true,
+                  settings = prevEdge?.settings ?: AiModelConnectionSettings(),
+                  extraFields = prevEdge?.extraFields ?: emptyMap(),
                 )
               )
             }
@@ -1226,22 +1647,30 @@ object AiWorkflowGenerator {
         }
       }.ifEmpty {
         (0 until updatedNodes.lastIndex).map { idx ->
+          val src = updatedNodes[idx]
+          val tgt = updatedNodes[idx + 1]
+          val (sp, tp) = WorkflowGraphValidator.inferDefaultPorts(src, tgt, "main", null)
           WorkflowConnection(
             id = "edge_${idx + 1}_${idx + 2}",
-            sourceId = updatedNodes[idx].id,
-            targetId = updatedNodes[idx + 1].id,
+            sourceId = src.id,
+            targetId = tgt.id,
+            sourcePortId = sp,
+            targetPortId = tp,
+            connectionType = WorkflowGraphValidator.inferConnectionType(src, tgt, sp, tp).wireValue,
           )
         }
       }
 
     val laidOut = WorkflowEngine.autoLayoutNodes(updatedNodes, parsedEdges)
     val validation = WorkflowEngine.validateWorkflow(laidOut, parsedEdges)
+    val diff = computeWorkflowDiff(existingNodes, existingConnections, laidOut, parsedEdges)
     return AiWorkflowEditResult(
       summary = summary,
       nodes = laidOut,
       connections = parsedEdges,
       validation = validation,
       modelUsed = modelId,
+      diff = diff,
     )
   }
 

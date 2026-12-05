@@ -100,7 +100,7 @@ export class AiController {
 
   @Post('edit-workflow')
   @RequirePermissions('ai:use', 'workflow:edit')
-  @ApiOperation({ summary: 'Modify or patch an existing workflow graph using natural-language instructions' })
+  @ApiOperation({ summary: 'Modify or preview-patch an existing workflow graph using natural-language instructions' })
   editWorkflow(
     @CurrentUser() user: AuthenticatedPrincipal,
     @Req() req: Request & { workspaceId: string },
@@ -111,6 +111,7 @@ export class AiController {
           instruction: z.string().min(2).max(4000),
           providerKey: z.enum(AI_PROVIDER_KEYS).default('gemini'),
           modelKey: z.string().optional(),
+          previewOnly: z.boolean().optional(),
           nodes: z.array(z.record(z.unknown())).default([]),
           connections: z.array(z.record(z.unknown())).default([]),
         }),
@@ -121,6 +122,7 @@ export class AiController {
       instruction: string;
       providerKey: AiProviderKey;
       modelKey?: string;
+      previewOnly?: boolean;
       nodes: Array<Record<string, unknown>>;
       connections: Array<Record<string, unknown>>;
     },
@@ -130,6 +132,69 @@ export class AiController {
       actorUserId: user.userId,
       workflowId: body.workflowId,
       instruction: body.instruction,
+      providerKey: body.providerKey,
+      modelKey: body.modelKey,
+      previewOnly: body.previewOnly,
+      nodes: body.nodes as never,
+      connections: body.connections as never,
+    });
+  }
+
+  @Post('explain-workflow')
+  @RequirePermissions('ai:use', 'workflow:read')
+  @ApiOperation({ summary: 'Explain an open workflow graph step-by-step and flag operational risks' })
+  explainWorkflow(
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          providerKey: z.enum(AI_PROVIDER_KEYS).default('gemini'),
+          modelKey: z.string().optional(),
+          nodes: z.array(z.record(z.unknown())).default([]),
+          connections: z.array(z.record(z.unknown())).default([]),
+        }),
+      ),
+    )
+    body: {
+      providerKey: AiProviderKey;
+      modelKey?: string;
+      nodes: Array<Record<string, unknown>>;
+      connections: Array<Record<string, unknown>>;
+    },
+  ) {
+    return this.service.explainWorkflow({
+      workspaceId: req.workspaceId,
+      providerKey: body.providerKey,
+      modelKey: body.modelKey,
+      nodes: body.nodes as never,
+      connections: body.connections as never,
+    });
+  }
+
+  @Post('optimize-workflow')
+  @RequirePermissions('ai:use', 'workflow:read')
+  @ApiOperation({ summary: 'Suggest reliability, fallback, and error-handling optimizations for a workflow graph' })
+  optimizeWorkflow(
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          providerKey: z.enum(AI_PROVIDER_KEYS).default('gemini'),
+          modelKey: z.string().optional(),
+          nodes: z.array(z.record(z.unknown())).default([]),
+          connections: z.array(z.record(z.unknown())).default([]),
+        }),
+      ),
+    )
+    body: {
+      providerKey: AiProviderKey;
+      modelKey?: string;
+      nodes: Array<Record<string, unknown>>;
+      connections: Array<Record<string, unknown>>;
+    },
+  ) {
+    return this.service.optimizeWorkflow({
+      workspaceId: req.workspaceId,
       providerKey: body.providerKey,
       modelKey: body.modelKey,
       nodes: body.nodes as never,

@@ -450,6 +450,62 @@ export class WorkflowsService {
     );
   }
 
+  exportWorkflow(workspaceId: string, workflowId: string) {
+    const wf = this.getWorkflow(workspaceId, workflowId);
+    const activeVersion = wf.activeVersion;
+    const sanitized = stripSecretsFromWorkflowGraph({
+      nodes: activeVersion?.nodes ?? [],
+      connections: activeVersion?.connections ?? [],
+    });
+    return {
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      workflow: {
+        name: wf.name,
+        description: wf.description,
+        status: 'draft' as WorkflowLifecycleStatus,
+        tags: [...wf.tags],
+        nodes: sanitized.nodes,
+        connections: sanitized.connections,
+      },
+    };
+  }
+
+  importWorkflow(
+    workspaceId: string,
+    actorUserId: string,
+    payload: {
+      schemaVersion?: number;
+      name: string;
+      description?: string;
+      tags?: string[];
+      nodes: GraphNode[];
+      connections: GraphConnection[];
+    },
+  ) {
+    const migrated = migrateLegacyWorkflowGraph({
+      nodes: payload.nodes,
+      connections: payload.connections,
+    });
+    const validation = this.validateGraph(migrated.nodes, migrated.connections);
+    const created = this.createWorkflow({
+      workspaceId,
+      actorUserId,
+      name: payload.name.trim() || 'Imported Workflow',
+      description: payload.description ?? '',
+      status: 'draft',
+      tags: payload.tags ?? [],
+      nodes: migrated.nodes,
+      connections: migrated.connections,
+    });
+    return {
+      schemaVersion: payload.schemaVersion ?? 2,
+      migratedCount: migrated.migratedCount,
+      validation,
+      workflow: created,
+    };
+  }
+
   listTemplates() {
     return BUILTIN_TEMPLATES;
   }
@@ -460,6 +516,7 @@ export class WorkflowsService {
       : null;
     return {
       ...wf,
+      schemaVersion: 2,
       activeVersion,
     };
   }

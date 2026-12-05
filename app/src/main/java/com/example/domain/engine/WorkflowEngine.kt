@@ -25,6 +25,7 @@ object WorkflowEngine {
   fun validateWorkflow(
     nodes: List<WorkflowNode>,
     connections: List<WorkflowConnection>,
+    strictRequiredFields: Boolean = false,
   ): WorkflowValidationResult {
     val issues = mutableListOf<WorkflowValidationIssue>()
 
@@ -53,63 +54,31 @@ object WorkflowEngine {
       }
     }
 
-    // Node-specific configuration checks
+    // Universal schema validation across all 21 node types + 40 catalog nodes
     nodes.forEach { node ->
-      if (node.label.isBlank()) {
-        issues += WorkflowValidationIssue(node.id, "Node label cannot be blank.", isBlocking = true)
-      }
-      when (node.type) {
-        WorkflowNodeType.ACTION_HTTP -> {
-          val url = node.endpointOrExpression.trim()
-          if (
-            url.isNotEmpty() &&
-              !url.startsWith("https://") &&
-              !url.startsWith("http://localhost") &&
-              !url.startsWith("http://127.0.0.1") &&
-              !url.startsWith("http://10.0.2.2")
-          ) {
-            issues +=
-              WorkflowValidationIssue(
-                node.id,
-                "'${node.label}' should use HTTPS for production endpoints.",
-                isBlocking = true,
-              )
-          }
-        }
-        WorkflowNodeType.TRIGGER_SCHEDULE -> {
-          if (node.endpointOrExpression.isBlank()) {
-            issues +=
-              WorkflowValidationIssue(
-                node.id,
-                "'${node.label}' needs a cron expression or interval (e.g. 0 * * * *).",
-                isBlocking = false,
-              )
-          }
-        }
-        WorkflowNodeType.AI_AGENT -> {
-          if (node.configSummary.isBlank() && node.payloadTemplate.isBlank()) {
-            issues +=
-              WorkflowValidationIssue(
-                node.id,
-                "'${node.label}' needs a prompt or instruction.",
-                isBlocking = false,
-              )
-          }
-        }
-        WorkflowNodeType.AI_MODEL -> {
-          val cfgId =
-            if (node.configJson.isBlank() || node.configJson.trim() == "{}") ""
-            else runCatching { node.parsedConfigObject().optString("aiModelConfigId") }.getOrDefault("")
-          if (node.endpointOrExpression.isBlank() && cfgId.isBlank()) {
-            issues +=
-              WorkflowValidationIssue(
-                node.id,
-                "'${node.label}' should select a connected AI model.",
-                isBlocking = false,
-              )
-          }
-        }
-        else -> Unit
+      val snapshot = NodeConfigurationEngine.readSnapshot(node)
+      val schemaErrors = NodeConfigurationEngine.validateNode(node, snapshot)
+      schemaErrors.forEach { err ->
+        val rawValue = snapshot.values[err.key].orEmpty().trim()
+        val isAiModelWithConfigId =
+          node.type == WorkflowNodeType.AI_MODEL &&
+            err.key == "modelName" &&
+            runCatching { node.parsedConfigObject().optString("aiModelConfigId") }.getOrDefault("").isNotBlank()
+        if (isAiModelWithConfigId) return@forEach
+
+        val isEmptyRequiredDraft =
+          err.key !in setOf("label", "_catalogStatus") &&
+            rawValue.isEmpty() &&
+            !strictRequiredFields
+        val isBlocking = if (isEmptyRequiredDraft) false else err.isBlocking
+        issues +=
+          WorkflowValidationIssue(
+            nodeId = node.id,
+            message =
+              if (err.key == "_catalogStatus") err.message
+              else "'${node.label}': ${err.message}",
+            isBlocking = isBlocking,
+          )
       }
     }
 
@@ -185,21 +154,40 @@ object WorkflowEngine {
         layerById[node.id] = 0
       }
     }
-    // Position AI resource nodes one column left of or directly in column 0 next to their consumer Agent
+    // Position unlayered AI resource sub-nodes directly below their consumer Agent (n8n style)
+    val subNodesByConsumer = mutableMapOf<String, MutableList<WorkflowNode>>()
+    val unattachedSubNodes = mutableListOf<WorkflowNode>()
     nodes.filter { it.id !in layerById }.forEach { resNode ->
-      val consumerLayer = outgoingResourceBySource[resNode.id].orEmpty().mapNotNull { layerById[it] }.minOrNull()
-      layerById[resNode.id] = (consumerLayer ?: 1).coerceAtLeast(1) - 1
+      val consumerId = outgoingResourceBySource[resNode.id].orEmpty().firstOrNull { it in layerById }
+      if (consumerId != null) {
+        subNodesByConsumer.getOrPut(consumerId) { mutableListOf() } += resNode
+      } else {
+        unattachedSubNodes += resNode
+        layerById[resNode.id] = 0
+      }
     }
 
     val rowCounterByLayer = mutableMapOf<Int, Int>()
-    return nodes.map { node ->
-      val layer = layerById[node.id] ?: 0
+    val basePositions = mutableMapOf<String, Pair<Float, Float>>()
+    for (node in nodes) {
+      val layer = layerById[node.id] ?: continue
       val row = rowCounterByLayer[layer] ?: 0
       rowCounterByLayer[layer] = row + 1
-      node.copy(
-        posX = 72f + layer * 235f,
-        posY = 96f + row * 175f,
-      )
+      basePositions[node.id] = (72f + layer * 240f) to (96f + row * 175f)
+    }
+
+    subNodesByConsumer.forEach { (consumerId, subList) ->
+      val (agentX, agentY) = basePositions[consumerId] ?: (312f to 96f)
+      val subSpacingX = 160f
+      val startX = agentX - ((subList.size - 1) * subSpacingX) / 2f + 24f
+      subList.forEachIndexed { idx, subNode ->
+        basePositions[subNode.id] = (startX + idx * subSpacingX).coerceAtLeast(36f) to (agentY + 150f)
+      }
+    }
+
+    return nodes.map { node ->
+      val pos = basePositions[node.id] ?: (72f to 96f)
+      node.copy(posX = pos.first, posY = pos.second)
     }
   }
 
@@ -211,13 +199,22 @@ object WorkflowEngine {
     policy: ApprovalPolicyConfig,
     runtimeValues: Map<String, String> = emptyMap(),
   ): ApprovalCheckOutcome {
+    val snapshot = NodeConfigurationEngine.readSnapshot(node)
+    val httpMethod = snapshot.values["method"].orEmpty().trim().uppercase()
+    val httpBody = snapshot.values["body"].orEmpty().trim()
+    val httpUrl = snapshot.values["url"].orEmpty().ifBlank { node.endpointOrExpression }.trim()
+    val isExplicitApprovalGate =
+      node.type == WorkflowNodeType.ERROR_HANDLER && snapshot.values["handlerMode"] == "approval_gate"
+
     val isSideEffectNode =
-      node.type == WorkflowNodeType.ACTION_APP ||
+      isExplicitApprovalGate ||
+        node.type == WorkflowNodeType.ACTION_APP ||
         node.type == WorkflowNodeType.MCP_TOOL ||
         node.type == WorkflowNodeType.AI_AGENT ||
         (node.type == WorkflowNodeType.ACTION_HTTP &&
-          !node.configSummary.trim().uppercase().startsWith("GET") &&
-          node.payloadTemplate.trim().let { it.isNotEmpty() && it != "{}" })
+          httpMethod != "GET" &&
+          httpMethod != "HEAD" &&
+          httpBody.let { it.isNotEmpty() && it != "{}" })
 
     if (!isSideEffectNode) return ApprovalCheckOutcome.AutoApproved
 
@@ -227,9 +224,8 @@ object WorkflowEngine {
           "Human Approval policy requires review before executing '${node.label}'."
         )
       ApprovalMode.AUTO -> {
-        val method = node.configSummary.trim().uppercase()
-        val isReadOnlyHttp = node.type == WorkflowNodeType.ACTION_HTTP && method.startsWith("GET")
-        val isTrustedHttps = node.endpointOrExpression.trim().startsWith("https://")
+        val isReadOnlyHttp = node.type == WorkflowNodeType.ACTION_HTTP && (httpMethod == "GET" || httpMethod == "HEAD")
+        val isTrustedHttps = httpUrl.startsWith("https://")
         when {
           isReadOnlyHttp && policy.autoApproveReadOnly -> ApprovalCheckOutcome.AutoApproved
           !policy.pauseOnMutations && (!isTrustedHttps || policy.autoApproveTrustedHttps) ->
@@ -248,7 +244,12 @@ object WorkflowEngine {
             mapOf(
               "nodeType" to node.type.wireValue,
               "label" to node.label,
-              "risk" to if (node.type == WorkflowNodeType.ACTION_HTTP && node.configSummary.trim().uppercase().startsWith("GET")) "low" else "medium",
+              "risk" to
+                when {
+                  isExplicitApprovalGate -> snapshot.values["riskLevel"].orEmpty().ifBlank { "medium" }
+                  node.type == WorkflowNodeType.ACTION_HTTP && (httpMethod == "GET" || httpMethod == "HEAD") -> "low"
+                  else -> "medium"
+                },
             )
         if (evaluateCondition(policy.conditionalExpression, values)) {
           ApprovalCheckOutcome.AutoApproved
@@ -261,13 +262,69 @@ object WorkflowEngine {
     }
   }
 
-  private val jsonTokenRegex = Regex("""\{\{\s*\${'$'}json\.([a-zA-Z0-9_-]+)\s*\}\}""")
+  private val jsonTokenRegex = Regex("""\{\{\s*\${'$'}json\.([a-zA-Z0-9_.-]+)\s*\}\}""")
+  private val nowTokenRegex = Regex("""\{\{\s*\${'$'}now\s*\}\}""")
+  private val inputTokenRegex = Regex("""\{\{\s*\${'$'}input\s*\}\}""")
+
+  private fun traverseJsonPath(rawJson: String?, parts: List<String>): String? {
+    val clean = rawJson?.trim().orEmpty()
+    if (clean.isEmpty() || parts.isEmpty()) return null
+    var current: Any? =
+      when {
+        clean.startsWith("{") -> runCatching { org.json.JSONObject(clean) }.getOrNull()
+        clean.startsWith("[") -> runCatching { org.json.JSONArray(clean) }.getOrNull()
+        else -> null
+      } ?: return null
+
+    for (part in parts) {
+      current =
+        when (current) {
+          is org.json.JSONObject -> if (current.has(part)) current.opt(part) else return null
+          is org.json.JSONArray -> {
+            val idx = part.toIntOrNull() ?: return null
+            if (idx in 0 until current.length()) current.opt(idx) else return null
+          }
+          else -> return null
+        }
+    }
+    return when (current) {
+      null, org.json.JSONObject.NULL -> null
+      else -> current.toString()
+    }
+  }
+
+  private fun resolveJsonDotPath(path: String, values: Map<String, String>): String? {
+    values[path]?.let { return it }
+    if (!path.contains('.')) {
+      return traverseJsonPath(values["input"], listOf(path))
+    }
+    val parts = path.split('.').filter { it.isNotBlank() }
+    if (parts.isEmpty()) return null
+    val head = parts.first()
+    val tail = parts.drop(1)
+    values[head]?.let { headRaw ->
+      traverseJsonPath(headRaw, tail)?.let { return it }
+    }
+    values["input"]?.let { inputRaw ->
+      traverseJsonPath(inputRaw, parts)?.let { return it }
+    }
+    return null
+  }
 
   fun resolveExpressions(template: String, values: Map<String, String>): String {
-    if (template.isEmpty() || values.isEmpty()) return template
-    return jsonTokenRegex.replace(template) { match ->
-      val key = match.groupValues[1]
-      values[key] ?: match.value
+    if (template.isEmpty()) return template
+    var result =
+      nowTokenRegex.replace(template) {
+        values["now"] ?: java.time.Instant.now().toString()
+      }
+    result =
+      inputTokenRegex.replace(result) { match ->
+        values["input"] ?: match.value
+      }
+    if (values.isEmpty()) return result
+    return jsonTokenRegex.replace(result) { match ->
+      val path = match.groupValues[1]
+      resolveJsonDotPath(path, values) ?: match.value
     }
   }
 
@@ -276,18 +333,38 @@ object WorkflowEngine {
     if (resolved.isEmpty()) return true
     if (resolved.equals("false", ignoreCase = true) || resolved == "0") return false
     if (resolved.equals("true", ignoreCase = true)) return true
-    val neqIdx = resolved.indexOf("!=")
-    if (neqIdx > 0) {
-      val lhs = resolved.substring(0, neqIdx).trim().trim('"', '\'')
-      val rhs = resolved.substring(neqIdx + 2).trim().trim('"', '\'')
-      return lhs != rhs
+
+    fun splitAndCompare(op: String, block: (String, String) -> Boolean): Boolean? {
+      val idx = resolved.indexOf(op)
+      if (idx <= 0) return null
+      val lhs = resolved.substring(0, idx).trim().trim('"', '\'')
+      val rhs = resolved.substring(idx + op.length).trim().trim('"', '\'')
+      return block(lhs, rhs)
     }
-    val eqIdx = resolved.indexOf("==")
-    if (eqIdx > 0) {
-      val lhs = resolved.substring(0, eqIdx).trim().trim('"', '\'')
-      val rhs = resolved.substring(eqIdx + 2).trim().trim('"', '\'')
-      return lhs == rhs
-    }
+
+    splitAndCompare("!=") { l, r -> l != r }?.let { return it }
+    splitAndCompare("==") { l, r -> l == r }?.let { return it }
+    splitAndCompare(">=") { l, r ->
+      val ln = l.toDoubleOrNull()
+      val rn = r.toDoubleOrNull()
+      if (ln != null && rn != null) ln >= rn else l >= r
+    }?.let { return it }
+    splitAndCompare("<=") { l, r ->
+      val ln = l.toDoubleOrNull()
+      val rn = r.toDoubleOrNull()
+      if (ln != null && rn != null) ln <= rn else l <= r
+    }?.let { return it }
+    splitAndCompare(">") { l, r ->
+      val ln = l.toDoubleOrNull()
+      val rn = r.toDoubleOrNull()
+      if (ln != null && rn != null) ln > rn else l > r
+    }?.let { return it }
+    splitAndCompare("<") { l, r ->
+      val ln = l.toDoubleOrNull()
+      val rn = r.toDoubleOrNull()
+      if (ln != null && rn != null) ln < rn else l < r
+    }?.let { return it }
+
     val containsIdx = resolved.indexOf("contains", ignoreCase = true)
     if (containsIdx > 0) {
       val lhs = resolved.substring(0, containsIdx).trim().trim('"', '\'')

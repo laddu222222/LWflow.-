@@ -641,6 +641,8 @@ fun AiModelNodeInspectorSection(
   onSelectAiModelConfig: (AiModelConfig) -> Unit,
   onParametersChange: (AiModelParameters) -> Unit,
   onOpenAgentNode: (WorkflowNode) -> Unit,
+  testingAiModelId: String? = null,
+  onTestAiModelConnection: ((String) -> Unit)? = null,
 ) {
   val byId = remember(allNodes) { allNodes.associateBy { it.id } }
   val selectedConfig =
@@ -698,6 +700,19 @@ fun AiModelNodeInspectorSection(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           selectedConfig.capabilities.forEach { cap ->
             StatusPill(label = cap.label, tone = PillTone.VIOLET)
+          }
+        }
+        if (onTestAiModelConnection != null) {
+          val isTestingThis = testingAiModelId == selectedConfig.id
+          OutlinedButton(
+            onClick = { onTestAiModelConnection(selectedConfig.id) },
+            enabled = testingAiModelId == null,
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("model_node_test_connection_button"),
+          ) {
+            Text(
+              if (isTestingThis) "Testing Provider Connection..."
+              else "Test Provider Connection (${selectedConfig.resolvedProviderName})",
+            )
           }
         }
       }

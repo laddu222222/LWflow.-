@@ -23,7 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class ChromeHomepageSpecsTest {
 
   @get:Rule
@@ -84,7 +84,7 @@ class ChromeHomepageSpecsTest {
   }
 
   @Test
-  @Config(sdk = [34], qualifiers = "w390dp-h844dp")
+  @Config(sdk = [36], qualifiers = "w390dp-h844dp")
   fun chromeHomepage_rendersToolbarGoogleLogoShortcutsAndDiscoverOnPhone() {
     renderChromeHomepage()
     composeRule.onNodeWithTag("chrome_home_button").assertIsDisplayed()
@@ -109,7 +109,7 @@ class ChromeHomepageSpecsTest {
   }
 
   @Test
-  @Config(sdk = [34], qualifiers = "w900dp-h700dp")
+  @Config(sdk = [36], qualifiers = "w900dp-h700dp")
   fun chromeHomepage_rendersResponsivelyOnTablet() {
     renderChromeHomepage()
     composeRule.onNodeWithTag("chrome_google_logo").assertIsDisplayed()

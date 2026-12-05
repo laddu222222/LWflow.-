@@ -264,7 +264,86 @@ export class AiService {
       return id;
     };
 
-    if (lower.includes('summarize') || lower.includes('ai') || lower.includes('write') || lower.includes('draft')) {
+    if (lower.includes('agent') || lower.includes('assistant') || lower.includes('mcp') || lower.includes('memory')) {
+      const modelId = `node_${idx}`;
+      nodes.push({
+        id: modelId,
+        type: 'ai_model',
+        category: 'ai_nodes',
+        label: 'Primary LLM',
+        config: {
+          providerKey: input.providerKey,
+          modelKey: input.modelKey || 'gemini-2.5-flash',
+          temperature: 0.3,
+        },
+        inputPorts: ['main'],
+        outputPorts: ['main', 'error', 'ai_model'],
+        posX: 80 + (idx - 1) * 240,
+        posY: 300,
+        enabled: true,
+      });
+      idx += 1;
+
+      let memId: string | null = null;
+      if (lower.includes('memory') || lower.includes('history') || lower.includes('context')) {
+        memId = `node_${idx}`;
+        nodes.push({
+          id: memId,
+          type: 'ai_memory',
+          category: 'memory_knowledge_nodes',
+          label: 'Scoped Memory',
+          config: { backend: 'conversation', namespace: 'workflow_memory', retrievalLimit: 10 },
+          inputPorts: [],
+          outputPorts: ['ai_memory', 'main'],
+          posX: 80 + (idx - 2) * 240,
+          posY: 460,
+          enabled: true,
+        });
+        idx += 1;
+      }
+
+      const agentId = addNode({
+        type: 'ai_agent',
+        category: 'ai_agent_tools_nodes',
+        label: 'AI Agent',
+        config: {
+          systemPrompt: 'Execute tasks accurately using only verified connected tools and scoped memory.',
+          prompt: cleanPrompt,
+          preferredModelRole: 'primary',
+          fallbackEnabled: true,
+          requireApproval: lower.includes('approval') || lower.includes('publish') || lower.includes('mcp'),
+        },
+        inputPorts: ['main', 'ai_model', 'ai_tool', 'mcp_tool', 'ai_memory', 'ai_knowledge'],
+        outputPorts: ['main', 'error'],
+      });
+
+      connections.push({
+        id: `edge_${connections.length + 1}`,
+        sourceId: modelId,
+        targetId: agentId,
+        sourceOutputPort: 'ai_model',
+        targetInputPort: 'ai_model',
+        connectionType: 'ai_model',
+        displayOrder: 0,
+        enabled: true,
+        settings: { role: 'primary', priority: 0 },
+      });
+      if (memId) {
+        connections.push({
+          id: `edge_${connections.length + 1}`,
+          sourceId: memId,
+          targetId: agentId,
+          sourceOutputPort: 'ai_memory',
+          targetInputPort: 'ai_memory',
+          connectionType: 'ai_memory',
+          displayOrder: 0,
+          enabled: true,
+        });
+      }
+      if (!this.resolveProviderKey(input.workspaceId, input.providerKey) && input.providerKey !== 'ollama') {
+        missingInformation.push(`Configure ${input.providerKey} API key in Workspace Credentials before activating AI Agent.`);
+      }
+    } else if (lower.includes('summarize') || lower.includes('ai') || lower.includes('write') || lower.includes('draft')) {
       addNode({
         type: 'ai_model',
         category: 'ai_nodes',
@@ -276,7 +355,7 @@ export class AiService {
           temperature: 0.3,
         },
         inputPorts: ['main'],
-        outputPorts: ['main', 'error'],
+        outputPorts: ['main', 'error', 'ai_model'],
       });
     }
 
@@ -347,6 +426,10 @@ export class AiService {
 
     // Attempt live AI generation first when credentials exist for the chosen provider
     const knownTypes = defaultNodeRegistry.getKnownTypes();
+    const registrySummary = defaultNodeRegistry
+      .listAll()
+      .map((d) => `${d.type}(in:[${d.inputPorts.join(',')}],out:[${d.outputPorts.join(',')}],cred:${d.requiresCredential})`)
+      .join('; ');
     const configuredKey = this.resolveProviderKey(input.workspaceId, input.providerKey);
     if (configuredKey || input.providerKey === 'ollama') {
       try {
@@ -361,7 +444,7 @@ export class AiService {
           modelKey,
           jsonMode: true,
           temperature: 0.2,
-          systemPrompt: `You design valid LWflow DAG workflows using ONLY these node types: ${Array.from(knownTypes).join(', ')}. Return JSON { "name": string, "description": string, "missingInformation": string[], "nodes": [{"id": string, "type": string, "category": string, "label": string, "config": object, "inputPorts": string[], "outputPorts": string[], "posX": number, "posY": number, "enabled": true}], "connections": [{"id": string, "sourceId": string, "targetId": string, "sourceOutputPort": "main", "targetInputPort": "main", "connectionType": "sequential"}] }. Always save as draft; never invent passwords or tokens.`,
+          systemPrompt: `You design valid LWflow DAG workflows using ONLY registered node types (${registrySummary}). When wiring an ai_agent node, attach ai_model via connectionType "ai_model" (ports ai_model->ai_model), tools via "ai_tool"/"mcp_tool", and memory via "ai_memory". Return JSON { "name": string, "description": string, "missingInformation": string[], "nodes": [{"id": string, "type": string, "category": string, "label": string, "config": object, "inputPorts": string[], "outputPorts": string[], "posX": number, "posY": number, "enabled": true}], "connections": [{"id": string, "sourceId": string, "targetId": string, "sourceOutputPort": string, "targetInputPort": string, "connectionType": string, "settings": object}] }. Always draft; never invent passwords, API keys, emails, or account IDs.`,
           prompt: `Prompt: ${cleanPrompt}\nConnected accounts: ${JSON.stringify(connectedAccounts.map((a) => ({ id: a.id, providerKey: a.providerKey })))}`,
         });
         const parsed = JSON.parse(aiRes.text) as {
@@ -386,8 +469,8 @@ export class AiService {
               ? this.workflows.createWorkflow({
                   workspaceId: input.workspaceId,
                   actorUserId: input.actorUserId,
-                  name: (parsed.name || cleanPrompt).slice(0, 56),
-                  description: parsed.description || `AI-generated Draft: ${cleanPrompt.slice(0, 200)}`,
+                  name: (parsed.name || cleanPrompt).slice(0, 96),
+                  description: parsed.description || `AI-generated Draft: ${cleanPrompt.slice(0, 240)}`,
                   status: 'draft',
                   nodes: validNodes,
                   connections: validEdges,
@@ -421,8 +504,8 @@ export class AiService {
       ? this.workflows.createWorkflow({
           workspaceId: input.workspaceId,
           actorUserId: input.actorUserId,
-          name: cleanPrompt.slice(0, 56),
-          description: `AI-generated Draft: ${cleanPrompt.slice(0, 200)}`,
+          name: cleanPrompt.slice(0, 96),
+          description: `AI-generated Draft: ${cleanPrompt.slice(0, 240)}`,
           status: 'draft', // Always saved as draft for operator review
           nodes,
           connections,
@@ -441,6 +524,45 @@ export class AiService {
     };
   }
 
+  computeGraphDiff(
+    beforeNodes: GraphNode[],
+    beforeConnections: GraphConnection[],
+    afterNodes: GraphNode[],
+    afterConnections: GraphConnection[],
+  ) {
+    const beforeNodeMap = new Map(beforeNodes.map((n) => [n.id, n]));
+    const afterNodeMap = new Map(afterNodes.map((n) => [n.id, n]));
+    const addedNodes = afterNodes.filter((n) => !beforeNodeMap.has(n.id)).map((n) => ({ id: n.id, label: n.label, type: n.type }));
+    const removedNodes = beforeNodes.filter((n) => !afterNodeMap.has(n.id)).map((n) => ({ id: n.id, label: n.label, type: n.type }));
+    const modifiedNodes = afterNodes
+      .filter((n) => {
+        const prev = beforeNodeMap.get(n.id);
+        return prev && (prev.label !== n.label || prev.type !== n.type || JSON.stringify(prev.config) !== JSON.stringify(n.config));
+      })
+      .map((n) => ({ id: n.id, label: n.label, type: n.type }));
+
+    const edgeKey = (c: GraphConnection) => `${c.sourceId}:${c.sourceOutputPort}->${c.targetId}:${c.targetInputPort}:${c.connectionType}`;
+    const beforeEdgeKeys = new Set(beforeConnections.map(edgeKey));
+    const afterEdgeKeys = new Set(afterConnections.map(edgeKey));
+    const addedConnections = afterConnections.filter((c) => !beforeEdgeKeys.has(edgeKey(c))).length;
+    const removedConnections = beforeConnections.filter((c) => !afterEdgeKeys.has(edgeKey(c))).length;
+
+    const isDestructiveOrBroad =
+      removedNodes.length > 0 ||
+      removedConnections > 0 ||
+      modifiedNodes.length >= 2 ||
+      addedNodes.length >= 3;
+
+    return {
+      addedNodes,
+      removedNodes,
+      modifiedNodes,
+      addedConnections,
+      removedConnections,
+      isDestructiveOrBroad,
+    };
+  }
+
   async editWorkflow(input: {
     workspaceId: string;
     actorUserId: string;
@@ -450,6 +572,7 @@ export class AiService {
     connections: GraphConnection[];
     providerKey: AiProviderKey;
     modelKey?: string;
+    previewOnly?: boolean;
   }) {
     const cleanInstruction = input.instruction.trim();
     const knownTypes = defaultNodeRegistry.getKnownTypes();
@@ -475,30 +598,36 @@ export class AiService {
         input.modelKey?.trim() ||
         DEFAULT_AI_MODELS.find((m) => m.providerKey === input.providerKey)?.modelKey ||
         'gemini-2.5-flash';
-      const aiRes = await this.runCompletion({
-        workspaceId: input.workspaceId,
-        feature: 'workflow_editor_ai',
-        providerKey: input.providerKey,
-        modelKey,
-        jsonMode: true,
-        temperature: 0.2,
-        systemPrompt: `Modify the supplied LWflow graph according to the user's instruction. Keep valid existing IDs where unchanged. Allowed node types: ${Array.from(knownTypes).join(', ')}. Return JSON { "summary": string, "nodes": [...], "connections": [...] }.`,
-        prompt: `Instruction: ${cleanInstruction}\nCurrent nodes: ${JSON.stringify(input.nodes)}\nCurrent connections: ${JSON.stringify(input.connections)}`,
-      });
-      const parsed = JSON.parse(aiRes.text) as {
-        summary?: string;
-        nodes?: GraphNode[];
-        connections?: GraphConnection[];
-      };
-      if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) {
-        const filtered = parsed.nodes.filter((n) => knownTypes.has(n.type));
-        const validIds = new Set(filtered.map((n) => n.id));
-        nextNodes = filtered;
-        nextConnections = (parsed.connections ?? []).filter((c) => validIds.has(c.sourceId) && validIds.has(c.targetId));
-        summary = parsed.summary || 'Updated workflow graph via AI.';
-        source = 'ai_gateway';
+      try {
+        const aiRes = await this.runCompletion({
+          workspaceId: input.workspaceId,
+          feature: 'workflow_editor_ai',
+          providerKey: input.providerKey,
+          modelKey,
+          jsonMode: true,
+          temperature: 0.2,
+          systemPrompt: `Modify the supplied LWflow graph according to the user's instruction. Keep existing IDs & positions where unchanged. Preserve typed ports (ai_model, ai_tool, mcp_tool, ai_memory, main, error). Allowed node types: ${Array.from(knownTypes).join(', ')}. Never invent API keys or tokens. Return JSON { "summary": string, "nodes": [...], "connections": [...] }.`,
+          prompt: `Instruction: ${cleanInstruction}\nCurrent nodes: ${JSON.stringify(existingNodes)}\nCurrent connections: ${JSON.stringify(existingConnections)}`,
+        });
+        const parsed = JSON.parse(aiRes.text) as {
+          summary?: string;
+          nodes?: GraphNode[];
+          connections?: GraphConnection[];
+        };
+        if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) {
+          const filtered = parsed.nodes.filter((n) => knownTypes.has(n.type));
+          const validIds = new Set(filtered.map((n) => n.id));
+          nextNodes = filtered;
+          nextConnections = (parsed.connections ?? []).filter((c) => validIds.has(c.sourceId) && validIds.has(c.targetId));
+          summary = parsed.summary || 'Updated workflow graph via AI.';
+          source = 'ai_gateway';
+        }
+      } catch {
+        // Fallback to deterministic surgical edit below
       }
-    } else {
+    }
+
+    if (source === 'deterministic_fallback') {
       const lower = cleanInstruction.toLowerCase();
       const tailId = nextNodes[nextNodes.length - 1]?.id;
       const newId = createId('node');
@@ -584,7 +713,10 @@ export class AiService {
       defaultNodeRegistry.getCredentialRequiredTypes(),
     );
 
-    if (input.workflowId) {
+    const diff = this.computeGraphDiff(existingNodes, existingConnections, nextNodes, nextConnections);
+    // Do not overwrite saved workflows silently when previewOnly is true (default when workflowId is passed)
+    const shouldPersistImmediately = Boolean(input.workflowId) && input.previewOnly === false;
+    if (shouldPersistImmediately && input.workflowId) {
       this.workflows.updateWorkflow(input.workspaceId, input.workflowId, input.actorUserId, {
         nodes: nextNodes,
         connections: nextConnections,
@@ -597,7 +729,125 @@ export class AiService {
       summary,
       nodes: nextNodes,
       connections: nextConnections,
+      diff,
+      requiresApproval: diff.isDestructiveOrBroad || input.previewOnly !== false,
+      persisted: shouldPersistImmediately,
       validation,
+    };
+  }
+
+  async explainWorkflow(input: {
+    workspaceId: string;
+    nodes: GraphNode[];
+    connections: GraphConnection[];
+    providerKey: AiProviderKey;
+    modelKey?: string;
+  }) {
+    const knownTypes = defaultNodeRegistry.getKnownTypes();
+    const validation = validateWorkflowGraph(
+      input.nodes,
+      input.connections,
+      knownTypes,
+      defaultNodeRegistry.getCredentialRequiredTypes(),
+    );
+    const configuredKey = this.resolveProviderKey(input.workspaceId, input.providerKey);
+    if (configuredKey || input.providerKey === 'ollama') {
+      try {
+        const modelKey =
+          input.modelKey?.trim() ||
+          DEFAULT_AI_MODELS.find((m) => m.providerKey === input.providerKey)?.modelKey ||
+          'gemini-2.5-flash';
+        const res = await this.runCompletion({
+          workspaceId: input.workspaceId,
+          feature: 'workflow_explainer',
+          providerKey: input.providerKey,
+          modelKey,
+          jsonMode: true,
+          temperature: 0.2,
+          systemPrompt:
+            'Explain what this LWflow workflow executes step-by-step, its AI agent/model/tool bindings, approval gates, and potential failure points. Never expose secrets. Return JSON { "summary": string, "stepByStep": string[], "risks": string[] }.',
+          prompt: `Nodes: ${JSON.stringify(input.nodes.map((n) => ({ id: n.id, type: n.type, label: n.label })))}\nConnections: ${JSON.stringify(input.connections)}`,
+        });
+        const parsed = JSON.parse(res.text) as { summary?: string; stepByStep?: string[]; risks?: string[] };
+        return {
+          source: 'ai_gateway',
+          summary: parsed.summary || 'Workflow structure analysis complete.',
+          stepByStep: Array.isArray(parsed.stepByStep) ? parsed.stepByStep.map(String) : [],
+          risks: Array.isArray(parsed.risks) ? parsed.risks.map(String) : [],
+          validation,
+        };
+      } catch {
+        // Fallback deterministic analysis
+      }
+    }
+
+    const triggers = input.nodes.filter((n) => n.type.startsWith('trigger_'));
+    const agents = input.nodes.filter((n) => n.type === 'ai_agent');
+    const approvals = input.nodes.filter((n) => n.type === 'human_approval');
+    const stepByStep = input.nodes.map((n, idx) => `${idx + 1}. ${n.label} (${n.type}) — ${n.enabled ? 'enabled' : 'disabled'}`);
+    const risks = validation.issues.map((i) => `[${i.severity}] ${i.message}`);
+    if (approvals.length === 0 && input.nodes.some((n) => n.type === 'social_publish' || n.type === 'ai_agent')) {
+      risks.push('No standalone Human Approval Gate attached; rely on Agent/policy approval checks for sensitive actions.');
+    }
+
+    return {
+      source: 'deterministic_fallback',
+      summary: `Starts from ${triggers.length} trigger(s), orchestrates ${input.nodes.length} node(s) and ${input.connections.length} typed connection(s) (${agents.length} AI Agent(s), ${approvals.length} Approval Gate(s)).`,
+      stepByStep,
+      risks,
+      validation,
+    };
+  }
+
+  async optimizeWorkflow(input: {
+    workspaceId: string;
+    nodes: GraphNode[];
+    connections: GraphConnection[];
+    providerKey: AiProviderKey;
+    modelKey?: string;
+  }) {
+    const recommendations: Array<{ title: string; rationale: string; priority: 'high' | 'medium' | 'low' }> = [];
+    const hasAgent = input.nodes.some((n) => n.type === 'ai_agent');
+    const modelEdges = input.connections.filter((c) => c.connectionType === 'ai_model');
+    const errorEdges = input.connections.filter((c) => c.connectionType === 'error' || c.sourceOutputPort === 'error');
+    const hasCredentialRequiredWithoutCred = input.nodes.filter(
+      (n) => defaultNodeRegistry.getCredentialRequiredTypes().has(n.type) && !n.credentialId,
+    );
+
+    if (hasAgent && modelEdges.length < 2) {
+      recommendations.push({
+        title: 'Add Fallback AI Model Connection',
+        rationale: 'Connect a secondary fallback AI Model node to the AI Agent ai_model port for resilience against rate limits (HTTP 429) or timeouts.',
+        priority: 'high',
+      });
+    }
+    if (errorEdges.length === 0 && input.nodes.some((n) => n.type === 'action_http' || n.type === 'ai_agent' || n.type === 'ai_model')) {
+      recommendations.push({
+        title: 'Attach Error Branch Recovery',
+        rationale: 'Connect an Error Handler or Alert node from the error port of external HTTP/AI steps so failures are captured and diagnosable.',
+        priority: 'medium',
+      });
+    }
+    if (hasCredentialRequiredWithoutCred.length > 0) {
+      recommendations.push({
+        title: 'Bind Missing Credentials',
+        rationale: `${hasCredentialRequiredWithoutCred.map((n) => n.label).join(', ')} require workspace credentials before activation.`,
+        priority: 'high',
+      });
+    }
+    if (recommendations.length === 0) {
+      recommendations.push({
+        title: 'Graph Follows Best Practices',
+        rationale: 'All active nodes have valid port routing and error/credential posture looks healthy.',
+        priority: 'low',
+      });
+    }
+
+    return {
+      source: 'analyzer_v1',
+      nodeCount: input.nodes.length,
+      connectionCount: input.connections.length,
+      recommendations,
     };
   }
 

@@ -941,8 +941,10 @@ private fun LwflowMainShell(
                 }
 
                 composable(LwflowRoutes.WORKFLOW_EDITOR) {
-                  val mcpServersSnapshot =
-                    (dashboardState as? UiState.Success)?.data?.mcpServers.orEmpty()
+                  val dashboardSnapshot = (dashboardState as? UiState.Success)?.data
+                  val mcpServersSnapshot = dashboardSnapshot?.mcpServers.orEmpty()
+                  val connectionsSnapshot = dashboardSnapshot?.connections.orEmpty()
+                  val workflowsSnapshot = dashboardSnapshot?.workflows.orEmpty()
                   WorkflowEditorScreen(
                     editorState = editorState,
                     onBack = { navController.popBackStack() },
@@ -957,6 +959,7 @@ private fun LwflowMainShell(
                         configSummary = item.defaultConfigSummary,
                         endpointOrExpression = item.defaultEndpoint,
                         payloadTemplate = item.defaultPayload,
+                        catalogId = item.id,
                       )
                     },
                     onUpdateNode = viewModel::updateEditorNode,
@@ -1008,6 +1011,63 @@ private fun LwflowMainShell(
                         mcpServer = mcpSrv,
                       )
                     },
+                    initialCanvasMode = true,
+                    onAddCatalogItemWithOptions = { item, connectFromSelected ->
+                      viewModel.addEditorNode(
+                        type = item.nodeType,
+                        label = item.name,
+                        integrationId = item.integrationId,
+                        configSummary = item.defaultConfigSummary,
+                        endpointOrExpression = item.defaultEndpoint,
+                        payloadTemplate = item.defaultPayload,
+                        connectFromSelected = connectFromSelected,
+                        catalogId = item.id,
+                      )
+                    },
+                    onToggleFavoriteCatalog = viewModel::toggleFavoriteCatalogNode,
+                    onToggleMultiSelectNode = viewModel::toggleNodeMultiSelection,
+                    onSetSelectedNodeIds = viewModel::setSelectedNodeIds,
+                    onToggleSnapToGrid = viewModel::toggleSnapToGrid,
+                    onToggleAutosave = viewModel::toggleAutosave,
+                    onCopySelectedNodes = viewModel::copySelectedNodes,
+                    onPasteClipboardNodes = viewModel::pasteClipboardNodes,
+                    onDuplicateSelectedNodes = viewModel::duplicateSelectedNodes,
+                    onDeleteSelectedNodes = viewModel::deleteSelectedNodes,
+                    onGroupSelectedNodes = { viewModel.groupSelectedNodes() },
+                    onUngroupSelectedNodes = viewModel::ungroupSelectedNodes,
+                    onDuplicateWorkflow = { viewModel.duplicateOpenWorkflow() },
+                    onCancelTestPreview = viewModel::cancelCurrentWorkflowTestPreview,
+                    onRetryFailedNode = viewModel::retryFailedEditorNode,
+                    onDiagnoseNodeWithAi = viewModel::diagnoseEditorNodeFailureWithAi,
+                    isDiagnosingWithAi = isDiagnosingError,
+                    activeNodeDiagnosis = aiErrorDiagnosis,
+                    onApplyAiDiagnosisPatch = viewModel::applyAiNodePatchToEditor,
+                    onDismissNodeDiagnosis = viewModel::clearErrorDiagnosis,
+                    onPreviewOrApplyAiEdit = { instruction, modelChoice, requireDiffApproval, onDone ->
+                      viewModel.previewOrApplyAiWorkflowEdit(
+                        instruction = instruction,
+                        modelChoice = modelChoice,
+                        requireDiffApprovalForDestructive = requireDiffApproval,
+                        onDone = onDone,
+                      )
+                    },
+                    onApprovePendingAiEdit = viewModel::confirmPendingAiWorkflowEdit,
+                    onDiscardPendingAiEdit = viewModel::discardPendingAiWorkflowEdit,
+                    onExplainWorkflowWithAi = viewModel::explainCurrentWorkflowWithAi,
+                    onClearWorkflowExplanation = viewModel::clearWorkflowExplanation,
+                    onOptimizeWorkflowWithAi = viewModel::optimizeCurrentWorkflowWithAi,
+                    onClearOptimizationReport = viewModel::clearOptimizationReport,
+                    onExportWorkflowJson = viewModel::exportCurrentEditorWorkflowJson,
+                    onImportWorkflowJson = { rawJson ->
+                      viewModel.importWorkflowFromJson(editorState.workspaceId, rawJson) { doc ->
+                        viewModel.openExistingWorkflowEditor(doc)
+                      }
+                    },
+                    testingAiModelId = testingAiModelId,
+                    onTestAiModelConnection = viewModel::testExistingAiModel,
+                    ownerWorkflowId = editorState.workflowId.orEmpty(),
+                    connectedAccounts = connectionsSnapshot,
+                    availableWorkflows = workflowsSnapshot,
                   )
                 }
 

@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,18 +68,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AutomationRepository
 import com.example.domain.engine.AiWorkflowGenerator
-import com.example.domain.model.AiAgentRoutingPolicy
+import com.example.domain.engine.NodeConfigurationEngine
+import com.example.domain.engine.WorkflowGraphValidator
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionSettings
-import com.example.domain.model.AiModelParameters
 import com.example.domain.model.AiModelRole
-import com.example.domain.model.HttpMethodType
+import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.McpServerConnection
 import com.example.domain.model.NodeCatalogItem
 import com.example.domain.model.NodeCategoryCatalog
 import com.example.domain.model.NodeImplementationStatus
+import com.example.domain.model.PortDirection
 import com.example.domain.model.SecretSanitizer
 import com.example.domain.model.WorkflowConnection
+import com.example.domain.model.WorkflowDocument
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
 import com.example.ui.components.ErrorStateCard
@@ -85,12 +89,13 @@ import com.example.ui.components.JsonCodeBlock
 import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
-import com.example.ui.components.accentColor
-import com.example.ui.components.icon
+import com.example.ui.viewmodel.NodeExecutionDebugSnapshot
 import org.json.JSONObject
 
 private enum class NodePaletteFilter(val label: String) {
-  ALL("All (40 Categories)"),
+  ALL("All (40)"),
+  FAVORITES("Favorites"),
+  RECENT("Recent"),
   RUNNABLE("Runnable"),
   PLANNED("Planned"),
   TRIGGERS("Triggers"),
@@ -103,162 +108,258 @@ fun AddWorkflowNodeSheet(
   onDismiss: () -> Unit,
   onAddNode: (WorkflowNodeType) -> Unit,
   onAddCatalogItem: ((NodeCatalogItem) -> Unit)? = null,
+  recentCatalogIds: List<String> = emptyList(),
+  favoriteCatalogIds: Set<String> = emptySet(),
+  onToggleFavorite: (String) -> Unit = {},
+  selectedNodeLabel: String? = null,
+  onAddCatalogItemWithOptions: ((NodeCatalogItem, connectFromSelected: Boolean) -> Unit)? = null,
+) {
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    NodeLibraryPanelContent(
+      onAddNode = onAddNode,
+      onAddCatalogItem = onAddCatalogItem,
+      recentCatalogIds = recentCatalogIds,
+      favoriteCatalogIds = favoriteCatalogIds,
+      onToggleFavorite = onToggleFavorite,
+      selectedNodeLabel = selectedNodeLabel,
+      onAddCatalogItemWithOptions = onAddCatalogItemWithOptions,
+      modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp),
+    )
+  }
+}
+
+@Composable
+fun NodeLibraryPanelContent(
+  onAddNode: (WorkflowNodeType) -> Unit,
+  onAddCatalogItem: ((NodeCatalogItem) -> Unit)? = null,
+  recentCatalogIds: List<String> = emptyList(),
+  favoriteCatalogIds: Set<String> = emptySet(),
+  onToggleFavorite: (String) -> Unit = {},
+  selectedNodeLabel: String? = null,
+  onAddCatalogItemWithOptions: ((NodeCatalogItem, connectFromSelected: Boolean) -> Unit)? = null,
+  modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
   var filter by remember { mutableStateOf(NodePaletteFilter.ALL) }
   var selectedCategoryNumber by remember { mutableStateOf<Int?>(null) }
+  var connectFromSelected by remember(selectedNodeLabel) { mutableStateOf(selectedNodeLabel != null) }
 
   val filteredItems =
-    remember(searchQuery, filter, selectedCategoryNumber) {
+    remember(searchQuery, filter, selectedCategoryNumber, recentCatalogIds, favoriteCatalogIds) {
       val q = searchQuery.trim().lowercase()
-      NodeCategoryCatalog.items.filter { item ->
-        val matchesCategory = selectedCategoryNumber == null || item.categoryNumber == selectedCategoryNumber
-        val matchesFilter =
-          when (filter) {
-            NodePaletteFilter.ALL -> true
-            NodePaletteFilter.RUNNABLE -> item.status == NodeImplementationStatus.IMPLEMENTED
-            NodePaletteFilter.PLANNED -> item.status == NodeImplementationStatus.PLANNED
-            NodePaletteFilter.TRIGGERS -> item.nodeType.isTrigger
-            NodePaletteFilter.AI_MCP ->
-              item.nodeType == WorkflowNodeType.AI_MODEL ||
-                item.nodeType == WorkflowNodeType.AI_AGENT ||
-                item.nodeType == WorkflowNodeType.MEMORY ||
-                item.nodeType == WorkflowNodeType.MCP_TOOL
-          }
-        val matchesSearch =
-          q.isEmpty() ||
-            item.name.lowercase().contains(q) ||
-            item.categoryTitle.lowercase().contains(q) ||
-            item.description.lowercase().contains(q)
-        matchesCategory && matchesFilter && matchesSearch
+      val base =
+        NodeCategoryCatalog.items.filter { item ->
+          val matchesCategory = selectedCategoryNumber == null || item.categoryNumber == selectedCategoryNumber
+          val matchesFilter =
+            when (filter) {
+              NodePaletteFilter.ALL -> true
+              NodePaletteFilter.FAVORITES -> item.id in favoriteCatalogIds
+              NodePaletteFilter.RECENT -> item.id in recentCatalogIds
+              NodePaletteFilter.RUNNABLE -> item.status == NodeImplementationStatus.IMPLEMENTED
+              NodePaletteFilter.PLANNED -> item.status == NodeImplementationStatus.PLANNED
+              NodePaletteFilter.TRIGGERS -> item.nodeType.isTrigger
+              NodePaletteFilter.AI_MCP ->
+                item.nodeType == WorkflowNodeType.AI_MODEL ||
+                  item.nodeType == WorkflowNodeType.AI_AGENT ||
+                  item.nodeType == WorkflowNodeType.MEMORY ||
+                  item.nodeType == WorkflowNodeType.MCP_TOOL
+            }
+          val matchesSearch =
+            q.isEmpty() ||
+              item.name.lowercase().contains(q) ||
+              item.categoryTitle.lowercase().contains(q) ||
+              item.description.lowercase().contains(q)
+          matchesCategory && matchesFilter && matchesSearch
+        }
+      if (filter == NodePaletteFilter.RECENT) {
+        val orderMap = recentCatalogIds.withIndex().associate { it.value to it.index }
+        base.sortedBy { orderMap[it.id] ?: Int.MAX_VALUE }
+      } else {
+        base
       }
     }
 
-  ModalBottomSheet(onDismissRequest = onDismiss) {
-    LazyColumn(
-      modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+  LazyColumn(
+    modifier = modifier,
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    item {
+      Text(
+        text = "Node Library",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+      )
+      Text(
+        text = "Browse 40 automation categories. Runnable nodes execute live; star items to pin favorites.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Spacer(Modifier.height(8.dp))
+      OutlinedTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        label = { Text("Search 40 node categories...") },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("node_palette_search_input"),
+      )
+      if (!selectedNodeLabel.isNullOrBlank() && onAddCatalogItemWithOptions != null) {
+        Spacer(Modifier.height(6.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Connect from '$selectedNodeLabel'",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Switch(
+            checked = connectFromSelected,
+            onCheckedChange = { connectFromSelected = it },
+            modifier = Modifier.testTag("palette_connect_selected_switch"),
+          )
+        }
+      }
+    }
+
+    item {
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(NodePaletteFilter.entries) { f ->
+          FilterChip(
+            selected = filter == f && selectedCategoryNumber == null,
+            onClick = {
+              filter = f
+              selectedCategoryNumber = null
+            },
+            label = { Text(f.label) },
+            modifier = Modifier.testTag("palette_filter_${f.name.lowercase()}"),
+          )
+        }
+      }
+    }
+
+    item {
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(NodeCategoryCatalog.categories) { cat ->
+          FilterChip(
+            selected = selectedCategoryNumber == cat.number,
+            onClick = {
+              selectedCategoryNumber = if (selectedCategoryNumber == cat.number) null else cat.number
+            },
+            label = { Text("${cat.number}. ${cat.title}", maxLines = 1) },
+          )
+        }
+      }
+    }
+
+    if (filteredItems.isEmpty()) {
       item {
         Text(
-          text = "Add Workflow Node",
-          style = MaterialTheme.typography.titleLarge,
-          fontWeight = FontWeight.Bold,
-        )
-        Text(
-          text = "Browse 40 automation categories. Runnable nodes execute live; Planned items show future specs.",
+          text = "No matching nodes in this view.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-          value = searchQuery,
-          onValueChange = { searchQuery = it },
-          label = { Text("Search 40 node categories...") },
-          leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("node_palette_search_input"),
+          modifier = Modifier.padding(vertical = 8.dp),
         )
       }
-
-      item {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(NodePaletteFilter.entries) { f ->
-            FilterChip(
-              selected = filter == f && selectedCategoryNumber == null,
-              onClick = {
-                filter = f
-                selectedCategoryNumber = null
-              },
-              label = { Text(f.label) },
-            )
-          }
-        }
-      }
-
-      item {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          items(NodeCategoryCatalog.categories) { cat ->
-            FilterChip(
-              selected = selectedCategoryNumber == cat.number,
-              onClick = {
-                selectedCategoryNumber = if (selectedCategoryNumber == cat.number) null else cat.number
-              },
-              label = { Text("${cat.number}. ${cat.title}", maxLines = 1) },
-            )
-          }
-        }
-      }
-
-      items(filteredItems, key = { it.id }) { item ->
-        LwflowGlassCard(
-          onClick = {
-            if (onAddCatalogItem != null) {
-              onAddCatalogItem(item)
-            } else {
-              onAddNode(item.nodeType)
-            }
-          },
-          modifier = Modifier.fillMaxWidth().testTag("palette_node_${item.id}"),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Surface(
-              color = item.nodeType.accentColor().copy(alpha = 0.14f),
-              shape = MaterialTheme.shapes.small,
-              modifier = Modifier.size(40.dp),
-            ) {
-              Icon(
-                imageVector = item.nodeType.icon(),
-                contentDescription = null,
-                tint = item.nodeType.accentColor(),
-                modifier = Modifier.padding(8.dp),
-              )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(
-                  text = item.name,
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.SemiBold,
-                  modifier = Modifier.weight(1f),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                StatusPill(
-                  label = item.status.label,
-                  tone =
-                    if (item.status == NodeImplementationStatus.IMPLEMENTED) PillTone.SUCCESS
-                    else PillTone.WARNING,
-                )
-              }
-              Text(
-                text = "${item.categoryNumber}. ${item.categoryTitle}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-              )
-              Text(
-                text = item.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-        }
-      }
-      item { Spacer(Modifier.height(24.dp)) }
     }
+
+    items(filteredItems, key = { it.id }) { item ->
+      val isFav = item.id in favoriteCatalogIds
+      val ports =
+        remember(item.nodeType) {
+          WorkflowGraphValidator.portsForNode(
+            WorkflowNode(id = "_preview_${item.id}", type = item.nodeType, label = item.name)
+          )
+        }
+      val inLabels = ports.filter { it.direction == PortDirection.INPUT }.joinToString(", ") { it.label }
+      val outLabels = ports.filter { it.direction == PortDirection.OUTPUT }.joinToString(", ") { it.label }
+      LwflowGlassCard(
+        onClick = {
+          when {
+            onAddCatalogItemWithOptions != null -> onAddCatalogItemWithOptions(item, connectFromSelected)
+            onAddCatalogItem != null -> onAddCatalogItem(item)
+            else -> onAddNode(item.nodeType)
+          }
+        },
+        modifier = Modifier.fillMaxWidth().testTag("palette_node_${item.id}"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          N8nNodeTypeBadge(nodeType = item.nodeType)
+          Spacer(Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = item.name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              StatusPill(
+                label = item.status.label,
+                tone =
+                  if (item.status == NodeImplementationStatus.IMPLEMENTED) PillTone.SUCCESS
+                  else PillTone.WARNING,
+              )
+            }
+            Text(
+              text = "${item.categoryNumber}. ${item.categoryTitle}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = item.description,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "In: ${inLabels.ifBlank { "Trigger" }} • Out: ${outLabels.ifBlank { "None" }}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          IconButton(
+            onClick = { onToggleFavorite(item.id) },
+            modifier = Modifier.size(48.dp).testTag("palette_favorite_${item.id}"),
+          ) {
+            Icon(
+              imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+              contentDescription = if (isFav) "Remove favorite" else "Pin favorite",
+              tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      }
+    }
+    item { Spacer(Modifier.height(24.dp)) }
   }
 }
 
-private val inspectorTabTitles = listOf("Setup", "Options", "Test", "Results", "Help")
+private val inspectorTabEntries =
+  listOf(
+    "setup" to "Parameters",
+    "options" to "Settings",
+    "test" to "Input",
+    "results" to "Output",
+    "help" to "Docs",
+  )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -286,23 +387,98 @@ fun NodeInspectorSheet(
   onToggleConnectionEnabled: (String) -> Unit = {},
   onReorderConnection: (String, Int) -> Unit = { _, _ -> },
   onCreateConnectedResourceNode: (consumerNodeId: String, resourceType: WorkflowNodeType, aiModelConfig: AiModelConfig?, role: AiModelRole, mcpServer: McpServerConnection?) -> Unit = { _, _, _, _, _ -> },
+  debugSnapshot: NodeExecutionDebugSnapshot? = null,
+  testingAiModelId: String? = null,
+  onTestAiModelConnection: ((String) -> Unit)? = null,
+  onRetryFailedNode: (String) -> Unit = {},
+  onDiagnoseNodeWithAi: (WorkflowNode) -> Unit = {},
+  isDiagnosingWithAi: Boolean = false,
+  ownerWorkflowId: String = "",
+  connectedAccounts: List<ConnectedAccount> = emptyList(),
+  availableWorkflows: List<WorkflowDocument> = emptyList(),
 ) {
+  val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    NodeInspectorContent(
+      node = node,
+      allNodes = allNodes,
+      connections = connections,
+      testingNodeId = testingNodeId,
+      onDismiss = onDismiss,
+      onSaveNode = onSaveNode,
+      onDeleteNode = onDeleteNode,
+      onDuplicateNode = onDuplicateNode,
+      onAddConnection = onAddConnection,
+      onRemoveConnection = onRemoveConnection,
+      onTestSingleNode = onTestSingleNode,
+      onSuggestNodeField = onSuggestNodeField,
+      aiModels = aiModels,
+      mcpServers = mcpServers,
+      selectedMcpToolIds = selectedMcpToolIds,
+      onOpenNode = onOpenNode,
+      onAddTypedConnection = onAddTypedConnection,
+      onUpdateConnection = onUpdateConnection,
+      onToggleConnectionEnabled = onToggleConnectionEnabled,
+      onReorderConnection = onReorderConnection,
+      onCreateConnectedResourceNode = onCreateConnectedResourceNode,
+      debugSnapshot = debugSnapshot,
+      testingAiModelId = testingAiModelId,
+      onTestAiModelConnection = onTestAiModelConnection,
+      onRetryFailedNode = onRetryFailedNode,
+      onDiagnoseNodeWithAi = onDiagnoseNodeWithAi,
+      isDiagnosingWithAi = isDiagnosingWithAi,
+      ownerWorkflowId = ownerWorkflowId,
+      connectedAccounts = connectedAccounts,
+      availableWorkflows = availableWorkflows,
+    )
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun NodeInspectorContent(
+  node: WorkflowNode,
+  allNodes: List<WorkflowNode>,
+  connections: List<WorkflowConnection>,
+  testingNodeId: String? = null,
+  onDismiss: () -> Unit,
+  onSaveNode: (WorkflowNode) -> Unit,
+  onDeleteNode: (String) -> Unit,
+  onDuplicateNode: (String) -> Unit = {},
+  onAddConnection: (sourceId: String, targetId: String, branchLabel: String) -> Unit,
+  onRemoveConnection: (String) -> Unit,
+  onTestSingleNode: (WorkflowNode, String, (AutomationRepository.SingleNodeTestResult) -> Unit) -> Unit = { _, _, _ -> },
+  onSuggestNodeField: (WorkflowNode, String, String, (AiWorkflowGenerator.AiFieldSuggestion) -> Unit) -> Unit = { _, _, _, _ -> },
+  aiModels: List<AiModelConfig> = emptyList(),
+  mcpServers: List<McpServerConnection> = emptyList(),
+  selectedMcpToolIds: Set<String> = emptySet(),
+  onOpenNode: (WorkflowNode) -> Unit = {},
+  onAddTypedConnection: (sourceId: String, sourcePortId: String, targetId: String, targetPortId: String, settings: AiModelConnectionSettings) -> Unit = { s, _, t, _, _ ->
+    onAddConnection(s, t, "main")
+  },
+  onUpdateConnection: (String, (WorkflowConnection) -> WorkflowConnection) -> Unit = { _, _ -> },
+  onToggleConnectionEnabled: (String) -> Unit = {},
+  onReorderConnection: (String, Int) -> Unit = { _, _ -> },
+  onCreateConnectedResourceNode: (consumerNodeId: String, resourceType: WorkflowNodeType, aiModelConfig: AiModelConfig?, role: AiModelRole, mcpServer: McpServerConnection?) -> Unit = { _, _, _, _, _ -> },
+  debugSnapshot: NodeExecutionDebugSnapshot? = null,
+  testingAiModelId: String? = null,
+  onTestAiModelConnection: ((String) -> Unit)? = null,
+  onRetryFailedNode: (String) -> Unit = {},
+  onDiagnoseNodeWithAi: (WorkflowNode) -> Unit = {},
+  isDiagnosingWithAi: Boolean = false,
+  ownerWorkflowId: String = "",
+  connectedAccounts: List<ConnectedAccount> = emptyList(),
+  availableWorkflows: List<WorkflowDocument> = emptyList(),
+  modifier: Modifier = Modifier,
+) {
+  val initialSnapshot = remember(node.id) { NodeConfigurationEngine.readSnapshot(node) }
   var selectedTab by remember(node.id) { mutableIntStateOf(0) }
   var label by remember(node.id) { mutableStateOf(node.label) }
-  var integrationId by remember(node.id) { mutableStateOf(node.integrationId) }
-  var endpointOrExpr by remember(node.id) { mutableStateOf(node.endpointOrExpression) }
-  var configSummary by remember(node.id) { mutableStateOf(node.configSummary) }
-  var payloadTemplate by remember(node.id) { mutableStateOf(node.payloadTemplate) }
-  var timeoutMsInput by remember(node.id) { mutableStateOf(node.timeoutMs.toString()) }
-  var retryCountInput by remember(node.id) { mutableStateOf(node.retryCount.toString()) }
-  var continueOnError by remember(node.id) { mutableStateOf(node.continueOnError) }
-  var nodeEnabled by remember(node.id) { mutableStateOf(node.enabled) }
+  var paramValues by remember(node.id) { mutableStateOf(initialSnapshot.values.toMap()) }
+  var runtimeSettings by remember(node.id) { mutableStateOf(initialSnapshot.settings) }
   var routingPolicy by remember(node.id) { mutableStateOf(node.parsedAgentRoutingPolicy()) }
   var modelParams by remember(node.id) { mutableStateOf(node.parsedModelParameters()) }
   var selectedAiModelConfigId by remember(node.id) { mutableStateOf(node.parsedConfigObject().optString("aiModelConfigId")) }
-  var memoryNamespace by remember(node.id) { mutableStateOf(node.parsedConfigObject().optString("namespace").ifBlank { "default" }) }
-  var memoryMode by remember(node.id) { mutableStateOf(node.parsedConfigObject().optString("memoryMode").ifBlank { "read_write" }) }
-  var memoryLimitInput by remember(node.id) { mutableStateOf(node.parsedConfigObject().optInt("retrievalLimit", 10).toString()) }
   var editingEdgeForOverrides by remember(node.id) { mutableStateOf<WorkflowConnection?>(null) }
   var sampleTestInput by remember(node.id) { mutableStateOf("{\n  \"event\": \"test_preview\",\n  \"status\": \"ok\"\n}") }
 
@@ -327,35 +503,46 @@ fun NodeInspectorSheet(
   var localTestResult by remember(node.id) { mutableStateOf<AutomationRepository.SingleNodeTestResult?>(null) }
 
   fun buildDraftNode(): WorkflowNode {
-    val cfgObj = SecretSanitizer.stripSecretsFromJsonObject(node.parsedConfigObject())
+    val applied =
+      NodeConfigurationEngine.applyToNode(
+        baseNode = node,
+        values = paramValues,
+        settings = runtimeSettings,
+        labelOverride = label,
+        preserveExistingConfigKeys = true,
+      )
+    val cfgObj = SecretSanitizer.stripSecretsFromJsonObject(applied.parsedConfigObject())
+    if (ownerWorkflowId.isNotBlank() && node.type == WorkflowNodeType.SUB_WORKFLOW) {
+      cfgObj.put("ownerWorkflowId", ownerWorkflowId)
+    }
     when (node.type) {
-      WorkflowNodeType.AI_AGENT -> {
-        cfgObj.put("routingPolicy", routingPolicy.toJson())
-      }
+      WorkflowNodeType.AI_AGENT -> cfgObj.put("routingPolicy", routingPolicy.toJson())
       WorkflowNodeType.AI_MODEL -> {
         if (selectedAiModelConfigId.isNotBlank()) cfgObj.put("aiModelConfigId", selectedAiModelConfigId)
         cfgObj.put("parameters", modelParams.toJson())
       }
-      WorkflowNodeType.MEMORY -> {
-        cfgObj.put("namespace", memoryNamespace.trim().ifBlank { "default" })
-        cfgObj.put("memoryMode", memoryMode)
-        cfgObj.put("retrievalLimit", memoryLimitInput.toIntOrNull()?.coerceIn(1, 200) ?: 10)
-      }
       else -> Unit
     }
-    return node.copy(
-      label = label.trim().ifBlank { node.type.label },
-      integrationId = integrationId.trim(),
-      endpointOrExpression = endpointOrExpr.trim(),
-      configSummary = configSummary.trim(),
-      payloadTemplate = payloadTemplate.ifBlank { "{}" },
-      timeoutMs = timeoutMsInput.toIntOrNull()?.coerceIn(1000, 120000) ?: node.timeoutMs,
-      retryCount = retryCountInput.toIntOrNull()?.coerceIn(0, 5) ?: node.retryCount,
-      continueOnError = continueOnError,
-      enabled = nodeEnabled,
+    return applied.copy(
       configJson = SecretSanitizer.stripSecretsFromJsonObject(cfgObj).toString(),
     )
   }
+
+  val liveDraftNode =
+    remember(node, label, paramValues, runtimeSettings, ownerWorkflowId, routingPolicy, modelParams, selectedAiModelConfigId) {
+      buildDraftNode()
+    }
+  val liveValidationErrors =
+    remember(liveDraftNode, initialSnapshot.schema, initialSnapshot.effectiveStatus, initialSnapshot.catalogItem) {
+      NodeConfigurationEngine.validateNode(
+        node = liveDraftNode,
+        snapshot =
+          initialSnapshot.copy(
+            values = paramValues,
+            settings = runtimeSettings,
+          ),
+      )
+    }
 
   fun triggerFieldSuggestion(fieldKey: String, currentVal: String) {
     loadingAiField = fieldKey
@@ -381,32 +568,66 @@ fun NodeInspectorSheet(
       else -> listOf("main", "error", "true", "false")
     }
 
-  val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-    Column(
-      modifier =
-        Modifier.fillMaxWidth()
-          .verticalScroll(rememberScrollState())
-          .navigationBarsPadding()
-          .imePadding()
-          .padding(horizontal = 20.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      // Shared Header
+  Column(
+    modifier =
+      modifier.fillMaxWidth()
+        .navigationBarsPadding()
+        .imePadding()
+        .padding(horizontal = 20.dp, vertical = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+      // n8n-style Node Modal Header (Icon Badge + Title + Execute step + Actions)
+      val isRunningThis = testingNodeId == node.id
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-          Icon(node.type.icon(), contentDescription = null, tint = node.type.accentColor())
-          Spacer(Modifier.width(8.dp))
-          Column {
-            Text(label.ifBlank { "Inspect Node" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(node.type.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+          N8nNodeTypeBadge(nodeType = node.type, enabled = runtimeSettings.enabled)
+          Spacer(Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = label.ifBlank { "Inspect Node" },
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "${node.type.label} • ${node.type.n8nArchetype().badgeLabel}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         }
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+          Button(
+            onClick = {
+              onTestSingleNode(buildDraftNode(), sampleTestInput) { res ->
+                localTestResult = res
+                selectedTab = 3
+              }
+            },
+            enabled = !isRunningThis,
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = androidx.compose.ui.graphics.Color(0xFFFF6D5A),
+                contentColor = androidx.compose.ui.graphics.Color.White,
+              ),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("inspector_header_execute_button"),
+          ) {
+            if (isRunningThis) {
+              CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = androidx.compose.ui.graphics.Color.White)
+            } else {
+              Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+              Spacer(Modifier.width(3.dp))
+              Text("Execute step", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            }
+          }
           IconButton(
             onClick = {
               onDuplicateNode(node.id)
@@ -425,21 +646,26 @@ fun NodeInspectorSheet(
         }
       }
 
-      // 5 Inspector Tabs: Setup | Options | Test | Results | Help
+      // n8n Inspector Tabs: Parameters | Settings | Input | Output | Docs
       ScrollableTabRow(
         selectedTabIndex = selectedTab,
         edgePadding = 0.dp,
         modifier = Modifier.fillMaxWidth(),
       ) {
-        inspectorTabTitles.forEachIndexed { idx, title ->
+        inspectorTabEntries.forEachIndexed { idx, (tagSuffix, title) ->
           Tab(
             selected = selectedTab == idx,
             onClick = { selectedTab = idx },
             text = { Text(title, fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium) },
-            modifier = Modifier.testTag("inspector_tab_${title.lowercase()}"),
+            modifier = Modifier.testTag("inspector_tab_$tagSuffix"),
           )
         }
       }
+
+      Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
 
       // Inline AI Field Suggestion Preview Card (Accept / Edit / Reject)
       AnimatedVisibility(visible = pendingSuggestion != null) {
@@ -477,10 +703,14 @@ fun NodeInspectorSheet(
                 Button(
                   onClick = {
                     val accepted = editableSuggestionValue
-                    when {
-                      suggestion.fieldName.equals("endpoint", ignoreCase = true) -> endpointOrExpr = accepted
-                      suggestion.fieldName.equals("config", ignoreCase = true) -> configSummary = accepted
-                      suggestion.fieldName.equals("payload", ignoreCase = true) -> payloadTemplate = accepted
+                    val matchedParam =
+                      NodeConfigurationEngine.visibleParameters(initialSnapshot.schema, paramValues)
+                        .firstOrNull { it.aiAssistField.equals(suggestion.fieldName, ignoreCase = true) }
+                        ?: initialSnapshot.schema.parameters.firstOrNull {
+                          it.aiAssistField.equals(suggestion.fieldName, ignoreCase = true)
+                        }
+                    if (matchedParam != null) {
+                      paramValues = paramValues + (matchedParam.key to accepted)
                     }
                     pendingSuggestion = null
                   },
@@ -504,201 +734,83 @@ fun NodeInspectorSheet(
 
       when (selectedTab) {
         0 -> {
-          // ---- TAB 1: SETUP ----
+          // ---- TAB 1: PARAMETERS (Universal n8n Node Configuration Renderer) ----
           OutlinedTextField(
             value = label,
             onValueChange = { label = it },
-            label = { Text("Node Label") },
+            label = { Text("Node Name") },
             singleLine = true,
+            isError = label.isBlank(),
+            supportingText = if (label.isBlank()) ({ Text("Node Name cannot be blank.", color = MaterialTheme.colorScheme.error) }) else null,
             modifier = Modifier.fillMaxWidth().testTag("inspector_label_input"),
           )
 
-          if (node.type == WorkflowNodeType.ACTION_HTTP) {
-            val currentMethod =
-              HttpMethodType.entries.firstOrNull {
-                configSummary.trim().uppercase().startsWith(it.wireValue)
-              } ?: if (payloadTemplate.trim().let { it.isNotEmpty() && it != "{}" }) HttpMethodType.POST else HttpMethodType.GET
-            Text("HTTP Method", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              items(HttpMethodType.entries) { method ->
-                FilterChip(
-                  selected = currentMethod == method,
-                  onClick = {
-                    val stripped =
-                      configSummary.trim().replace(Regex("^(GET|POST|PUT|PATCH|DELETE)\\s*", RegexOption.IGNORE_CASE), "")
-                    configSummary = if (stripped.isBlank()) method.wireValue else "${method.wireValue} $stripped"
+          UniversalNodeParametersSection(
+            schema = initialSnapshot.schema,
+            effectiveStatus = initialSnapshot.effectiveStatus,
+            nodeLabel = label.ifBlank { node.label },
+            ownerWorkflowId = ownerWorkflowId,
+            values = paramValues,
+            validationErrors = liveValidationErrors,
+            connectedAccounts = connectedAccounts,
+            mcpServers = mcpServers,
+            availableWorkflows = availableWorkflows,
+            loadingAiField = loadingAiField,
+            onValueChange = { key, nextVal -> paramValues = paramValues + (key to nextVal) },
+            onTriggerAiSuggest = { aiField, cur -> triggerFieldSuggestion(aiField, cur) },
+            aiModelBindingContent = {
+              if (node.type == WorkflowNodeType.AI_MODEL) {
+                AiModelNodeInspectorSection(
+                  modelNode = liveDraftNode,
+                  allNodes = allNodes,
+                  connections = connections,
+                  aiModels = aiModels,
+                  selectedConfigId = selectedAiModelConfigId,
+                  parameters = modelParams,
+                  onSelectAiModelConfig = { cfg ->
+                    selectedAiModelConfigId = cfg.id
+                    paramValues =
+                      paramValues +
+                        mapOf(
+                          "modelName" to cfg.modelName,
+                          "integrationId" to cfg.providerId,
+                        )
                   },
-                  label = { Text(method.wireValue) },
+                  onParametersChange = { modelParams = it },
+                  onOpenAgentNode = { agent ->
+                    onSaveNode(buildDraftNode())
+                    onOpenNode(agent)
+                  },
+                  testingAiModelId = testingAiModelId,
+                  onTestAiModelConnection = onTestAiModelConnection,
                 )
               }
-            }
-          }
-
-          if (node.type == WorkflowNodeType.AI_AGENT) {
-            AiAgentInspectorSetupSection(
-              agentNode = node,
-              allNodes = allNodes,
-              connections = connections,
-              aiModels = aiModels,
-              mcpServers = mcpServers,
-              selectedMcpToolIds = selectedMcpToolIds,
-              routingPolicy = routingPolicy,
-              onRoutingPolicyChange = { routingPolicy = it },
-              onAddTypedConnection = onAddTypedConnection,
-              onUpdateConnection = onUpdateConnection,
-              onToggleConnectionEnabled = onToggleConnectionEnabled,
-              onReorderConnection = onReorderConnection,
-              onRemoveConnection = onRemoveConnection,
-              onCreateConnectedResourceNode = onCreateConnectedResourceNode,
-              onOpenNode = { target ->
-                onSaveNode(buildDraftNode())
-                onOpenNode(target)
-              },
-              onEditConnectionOverrides = { edge -> editingEdgeForOverrides = edge },
-            )
-          }
-
-          if (node.type == WorkflowNodeType.AI_MODEL) {
-            AiModelNodeInspectorSection(
-              modelNode = node,
-              allNodes = allNodes,
-              connections = connections,
-              aiModels = aiModels,
-              selectedConfigId = selectedAiModelConfigId,
-              parameters = modelParams,
-              onSelectAiModelConfig = { cfg ->
-                selectedAiModelConfigId = cfg.id
-                endpointOrExpr = cfg.modelName
-                integrationId = cfg.providerId
-                configSummary = cfg.resolvedProviderName
-              },
-              onParametersChange = { modelParams = it },
-              onOpenAgentNode = { agent ->
-                onSaveNode(buildDraftNode())
-                onOpenNode(agent)
-              },
-            )
-          }
-
-          if (node.type == WorkflowNodeType.MEMORY) {
-            Text("AI Memory Configuration", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            OutlinedTextField(
-              value = memoryNamespace,
-              onValueChange = { memoryNamespace = it },
-              label = { Text("Memory Namespace (isolated per workspace & user)") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("memory_namespace_input"),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              FilterChip(
-                selected = memoryMode == "read_write",
-                onClick = { memoryMode = "read_write" },
-                label = { Text("Read / Write") },
-              )
-              FilterChip(
-                selected = memoryMode == "read_only",
-                onClick = { memoryMode = "read_only" },
-                label = { Text("Read-Only") },
-              )
-            }
-            OutlinedTextField(
-              value = memoryLimitInput,
-              onValueChange = { memoryLimitInput = it.filter(Char::isDigit) },
-              label = { Text("Retrieval Limit (entries)") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth(),
-            )
-          }
-
-          OutlinedTextField(
-            value = endpointOrExpr,
-            onValueChange = { endpointOrExpr = it },
-            label = {
-              Text(
-                when (node.type) {
-                  WorkflowNodeType.ACTION_HTTP -> "HTTPS URL (supports {{ \$json.* }})"
-                  WorkflowNodeType.TRIGGER_SCHEDULE -> "Cron Expression (e.g. 0 * * * *)"
-                  WorkflowNodeType.LOGIC_IF, WorkflowNodeType.DATA_FILTER -> "Condition Expression"
-                  WorkflowNodeType.TRIGGER_WEBHOOK -> "Webhook Path (e.g. /hooks/orders)"
-                  WorkflowNodeType.AI_MODEL, WorkflowNodeType.AI_AGENT -> "Connected Model Name or ID"
-                  else -> "Endpoint / Expression / Tool Name"
-                }
-              )
             },
-            trailingIcon = {
-              IconButton(
-                onClick = { triggerFieldSuggestion("endpoint", endpointOrExpr) },
-                enabled = loadingAiField == null,
-                modifier = Modifier.testTag("ai_suggest_endpoint_button"),
-              ) {
-                if (loadingAiField == "endpoint") {
-                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                  Icon(Icons.Default.AutoAwesome, contentDescription = "AI suggest endpoint", tint = MaterialTheme.colorScheme.primary)
-                }
+            aiAgentBindingContent = {
+              if (node.type == WorkflowNodeType.AI_AGENT) {
+                AiAgentInspectorSetupSection(
+                  agentNode = liveDraftNode,
+                  allNodes = allNodes,
+                  connections = connections,
+                  aiModels = aiModels,
+                  mcpServers = mcpServers,
+                  selectedMcpToolIds = selectedMcpToolIds,
+                  routingPolicy = routingPolicy,
+                  onRoutingPolicyChange = { routingPolicy = it },
+                  onAddTypedConnection = onAddTypedConnection,
+                  onUpdateConnection = onUpdateConnection,
+                  onToggleConnectionEnabled = onToggleConnectionEnabled,
+                  onReorderConnection = onReorderConnection,
+                  onRemoveConnection = onRemoveConnection,
+                  onCreateConnectedResourceNode = onCreateConnectedResourceNode,
+                  onOpenNode = { target ->
+                    onSaveNode(buildDraftNode())
+                    onOpenNode(target)
+                  },
+                  onEditConnectionOverrides = { edge -> editingEdgeForOverrides = edge },
+                )
               }
             },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("inspector_endpoint_input"),
-          )
-
-          OutlinedTextField(
-            value = configSummary,
-            onValueChange = { configSummary = it },
-            label = {
-              Text(
-                if (node.type == WorkflowNodeType.AI_MODEL || node.type == WorkflowNodeType.AI_AGENT)
-                  "Prompt / Instruction"
-                else
-                  "Configuration Summary"
-              )
-            },
-            trailingIcon = {
-              IconButton(
-                onClick = { triggerFieldSuggestion("config", configSummary) },
-                enabled = loadingAiField == null,
-                modifier = Modifier.testTag("ai_suggest_config_button"),
-              ) {
-                if (loadingAiField == "config") {
-                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                  Icon(Icons.Default.AutoAwesome, contentDescription = "AI suggest configuration", tint = MaterialTheme.colorScheme.primary)
-                }
-              }
-            },
-            minLines = 2,
-            maxLines = 4,
-            modifier = Modifier.fillMaxWidth(),
-          )
-
-          OutlinedTextField(
-            value = integrationId,
-            onValueChange = { integrationId = it },
-            label = { Text("Linked Integration / Server ID (optional)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-
-          OutlinedTextField(
-            value = payloadTemplate,
-            onValueChange = { payloadTemplate = it },
-            label = { Text("JSON Payload Template") },
-            trailingIcon = {
-              IconButton(
-                onClick = { triggerFieldSuggestion("payload", payloadTemplate) },
-                enabled = loadingAiField == null,
-                modifier = Modifier.testTag("ai_suggest_payload_button"),
-              ) {
-                if (loadingAiField == "payload") {
-                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                  Icon(Icons.Default.AutoAwesome, contentDescription = "AI suggest payload JSON", tint = MaterialTheme.colorScheme.primary)
-                }
-              }
-            },
-            minLines = 3,
-            maxLines = 6,
-            modifier = Modifier.fillMaxWidth(),
           )
 
           // Incoming & Outgoing Connections
@@ -791,52 +903,12 @@ fun NodeInspectorSheet(
         }
 
         1 -> {
-          // ---- TAB 2: OPTIONS ----
-          Text("Execution & Reliability Options", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-          OutlinedTextField(
-            value = timeoutMsInput,
-            onValueChange = { timeoutMsInput = it.filter { ch -> ch.isDigit() } },
-            label = { Text("Timeout (milliseconds)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("inspector_timeout_input"),
+          // ---- TAB 2: SETTINGS (Dynamic Schema-Driven n8n Node Settings Tab) ----
+          UniversalNodeSettingsTab(
+            schema = initialSnapshot.schema,
+            settings = runtimeSettings,
+            onSettingsChange = { runtimeSettings = it },
           )
-          OutlinedTextField(
-            value = retryCountInput,
-            onValueChange = { retryCountInput = it.filter { ch -> ch.isDigit() } },
-            label = { Text("Retry Attempts (0–5)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("inspector_retry_input"),
-          )
-          LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(14.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Node Enabled", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text("Disabled nodes and their attached bindings are skipped during execution.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              }
-              Switch(
-                checked = nodeEnabled,
-                onCheckedChange = { nodeEnabled = it },
-                modifier = Modifier.testTag("inspector_node_enabled_switch"),
-              )
-            }
-          }
-          LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(14.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Continue Workflow on Error", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text("Allow downstream error branches to run cleanly if this node fails.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              }
-              Switch(checked = continueOnError, onCheckedChange = { continueOnError = it })
-            }
-          }
         }
 
         2 -> {
@@ -879,7 +951,7 @@ fun NodeInspectorSheet(
         }
 
         3 -> {
-          // ---- TAB 4: RESULTS ----
+          // ---- TAB 4: RESULTS & DEBUG ----
           val displayError = localTestResult?.errorMessage?.takeIf { it.isNotBlank() } ?: node.lastTestError.takeIf { it.isNotBlank() }
           val displayOutput = localTestResult?.outputPreview?.takeIf { it.isNotBlank() } ?: node.lastTestOutput.takeIf { it.isNotBlank() }
           Row(
@@ -895,12 +967,19 @@ fun NodeInspectorSheet(
               )
             }
           }
+          NodeExecutionDebugCard(
+            node = node,
+            snapshot = debugSnapshot,
+            isDiagnosingWithAi = isDiagnosingWithAi,
+            onRetryFailedNode = { onRetryFailedNode(node.id) },
+            onDiagnoseWithAi = { onDiagnoseNodeWithAi(buildDraftNode()) },
+          )
           if (displayError != null) {
             ErrorStateCard(message = displayError)
           }
           if (displayOutput != null) {
             JsonCodeBlock(title = "NODE OUTPUT PREVIEW", code = displayOutput, onCopied = {})
-          } else if (displayError == null) {
+          } else if (displayError == null && debugSnapshot == null) {
             Text(
               text = "No test output captured yet for this node. Open the Test tab and tap 'Run Node Test'.",
               style = MaterialTheme.typography.bodySmall,
@@ -910,16 +989,57 @@ fun NodeInspectorSheet(
         }
 
         else -> {
-          // ---- TAB 5: HELP ----
+          // ---- TAB 5: DOCS & PARAMETER SCHEMA REFERENCE ----
           val guide = remember(node.type) { NodeCategoryCatalog.helpGuideFor(node.type) }
           LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Text("${node.type.label} Documentation", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text("${initialSnapshot.schema.displayName} Docs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                StatusPill(
+                  label = initialSnapshot.effectiveStatus.label,
+                  tone =
+                    if (initialSnapshot.effectiveStatus == NodeImplementationStatus.IMPLEMENTED) PillTone.SUCCESS
+                    else PillTone.WARNING,
+                )
+              }
+              initialSnapshot.catalogItem?.let { cat ->
+                Text(
+                  text = "${cat.categoryNumber}. ${cat.categoryTitle} • ${cat.name}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
               Text("Purpose: ${guide.purpose}", style = MaterialTheme.typography.bodySmall)
               Text("Inputs: ${guide.inputs}", style = MaterialTheme.typography.bodySmall)
               Text("Outputs: ${guide.outputs}", style = MaterialTheme.typography.bodySmall)
               Text("Example Config: ${guide.exampleConfig}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
               Text("Common Errors: ${guide.commonErrors}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+          }
+
+          LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = "Parameter Schema (${initialSnapshot.schema.parameters.size} fields)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+              )
+              initialSnapshot.schema.parameters.forEach { p ->
+                val badges = buildList {
+                  add(if (p.required) "Required" else "Optional")
+                  if (p.isAdvanced) add("Advanced")
+                  if (p.supportsExpressions) add("Expressions")
+                }.joinToString(" • ")
+                Text(
+                  text = "• ${p.label} [$badges]",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
             }
           }
         }
@@ -929,14 +1049,13 @@ fun NodeInspectorSheet(
       Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
           onClick = {
+            val resetSnap = NodeConfigurationEngine.readSnapshot(node)
             label = node.label
-            integrationId = node.integrationId
-            endpointOrExpr = node.endpointOrExpression
-            configSummary = node.configSummary
-            payloadTemplate = node.payloadTemplate
-            timeoutMsInput = node.timeoutMs.toString()
-            retryCountInput = node.retryCount.toString()
-            continueOnError = node.continueOnError
+            paramValues = resetSnap.values.toMap()
+            runtimeSettings = resetSnap.settings
+            routingPolicy = node.parsedAgentRoutingPolicy()
+            modelParams = node.parsedModelParameters()
+            selectedAiModelConfigId = node.parsedConfigObject().optString("aiModelConfigId")
             stagedRemovedEdgeIds = emptySet()
             stagedAddedConnections = emptyList()
           },
