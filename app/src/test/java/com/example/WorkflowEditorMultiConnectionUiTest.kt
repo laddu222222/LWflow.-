@@ -171,6 +171,7 @@ class WorkflowEditorMultiConnectionUiTest {
       "inspector_delete_icon_button",
       "inspector_close_button",
       "inspector_reset_button",
+      "inspector_connect_node_button",
       "inspector_apply_button",
     )
     WorkflowNodeType.entries.forEach { type ->
@@ -179,6 +180,18 @@ class WorkflowEditorMultiConnectionUiTest {
       sharedControls.forEach { tag ->
         assertTrue("Missing shared inspector control $tag for $type", composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty())
       }
+    }
+    composeRule.runOnIdle { activeType.value = WorkflowNodeType.AI_AGENT }
+    composeRule.waitForIdle()
+    listOf(
+      "inspector_agent_identity_section",
+      "inspector_agent_instructions_section",
+      "agent_model_section",
+      "agent_tools_section",
+      "agent_memory_section",
+      "agent_execution_section",
+    ).forEach { tag ->
+      assertTrue("Missing AI Agent section $tag", composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty())
     }
   }
 

@@ -242,6 +242,12 @@ fun AiAgentInspectorSetupSection(
     }
   }
 
+  ExpandableInspectorSection(
+    title = "Model",
+    description = "Set the primary model and any supported fallback or specialized model connections.",
+    initiallyExpanded = true,
+    testTag = "agent_model_section",
+  ) {
   // ---- Connected AI Models (one primary, optional fallbacks) ----
   Row(
     modifier = Modifier.fillMaxWidth(),
@@ -483,7 +489,14 @@ fun AiAgentInspectorSetupSection(
       }
     }
   }
+  }
 
+  ExpandableInspectorSection(
+    title = "Tools",
+    description = "Connect flow nodes or MCP tools and review their permission scopes.",
+    initiallyExpanded = false,
+    testTag = "agent_tools_section",
+  ) {
   // ---- Connected Tools & MCP Tools ----
   Text(
     text = "Connected Tools & MCP Tools (${toolConnections.size})",
@@ -571,7 +584,14 @@ fun AiAgentInspectorSetupSection(
       }
     }
   }
+  }
 
+  ExpandableInspectorSection(
+    title = "Memory",
+    description = "Connect memory stores used by this agent during execution.",
+    initiallyExpanded = false,
+    testTag = "agent_memory_section",
+  ) {
   // ---- Connected Memory Nodes ----
   Text(
     text = "Connected Memory (${memoryConnections.size})",
@@ -628,7 +648,14 @@ fun AiAgentInspectorSetupSection(
       Text("Create & Connect Memory Node")
     }
   }
+  }
 
+  ExpandableInspectorSection(
+    title = "Execution",
+    description = "Configure model routing, safety limits, structured output, and human approval.",
+    initiallyExpanded = false,
+    testTag = "agent_execution_section",
+  ) {
   // ---- Collapsible Advanced Routing & Guardrails ----
   OutlinedButton(
     onClick = { showAdvanced = !showAdvanced },
@@ -720,6 +747,7 @@ fun AiAgentInspectorSetupSection(
         }
       }
     }
+  }
   }
 }
 

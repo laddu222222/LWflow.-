@@ -337,12 +337,7 @@ private fun UniversalParameterField(
     }
     NodeParameterType.AI_AGENT_BINDING -> {
       Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-      ExpandableInspectorSection(
-        title = "Model, Memory & Tools",
-        description = "Connect compatible model, memory, and tool nodes to this agent.",
-        initiallyExpanded = true,
-        testTag = "inspector_agent_resources_section",
-      ) { aiAgentBindingContent() }
+      aiAgentBindingContent()
     }
 
     NodeParameterType.BOOLEAN -> {

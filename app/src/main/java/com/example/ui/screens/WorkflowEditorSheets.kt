@@ -1118,7 +1118,7 @@ fun NodeInspectorContent(
         }
       }
 
-      // Shared Footer: Reset & Apply Changes
+      // Shared Footer: Connect, Reset & Apply Changes
       Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
           onClick = {
@@ -1132,11 +1132,21 @@ fun NodeInspectorContent(
             stagedRemovedEdgeIds = emptySet()
             stagedAddedConnections = emptyList()
           },
-          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("inspector_reset_button"),
+          modifier = Modifier.weight(0.85f).defaultMinSize(minHeight = 48.dp).testTag("inspector_reset_button"),
         ) {
           Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
           Text("Reset")
+        }
+        OutlinedButton(
+          onClick = {
+            selectedTab = 0
+            showTargetPicker = true
+          },
+          enabled = availableTargets.isNotEmpty(),
+          modifier = Modifier.weight(1.05f).defaultMinSize(minHeight = 48.dp).testTag("inspector_connect_node_button"),
+        ) {
+          Icon(Icons.Default.AddLink, contentDescription = "Connect to another node", modifier = Modifier.size(16.dp))
+          Text("Connect")
         }
         Button(
           onClick = {
@@ -1148,7 +1158,7 @@ fun NodeInspectorContent(
             onDismiss()
           },
           enabled = liveValidationErrors.none { it.isBlocking },
-          modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("inspector_apply_button"),
+          modifier = Modifier.weight(1.35f).defaultMinSize(minHeight = 48.dp).testTag("inspector_apply_button"),
         ) {
           Text("Apply Changes")
         }
