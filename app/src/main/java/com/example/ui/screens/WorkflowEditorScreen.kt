@@ -587,21 +587,37 @@ fun WorkflowEditorScreen(
 
       editorState.validationResult?.let { validation ->
         if (validation.issues.isNotEmpty()) {
+          val hasBlockingIssues = validation.issues.any { it.isBlocking }
+          val bannerColor =
+            if (hasBlockingIssues) MaterialTheme.colorScheme.errorContainer
+            else MaterialTheme.colorScheme.secondaryContainer
+          val bannerContentColor =
+            if (hasBlockingIssues) MaterialTheme.colorScheme.onErrorContainer
+            else MaterialTheme.colorScheme.onSecondaryContainer
           Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            color =
-              if (validation.passed) MaterialTheme.colorScheme.tertiaryContainer
-              else MaterialTheme.colorScheme.errorContainer,
+            color = bannerColor,
+            contentColor = bannerContentColor,
             shape = MaterialTheme.shapes.small,
           ) {
             Column(modifier = Modifier.padding(10.dp)) {
+              Text(
+                text = if (hasBlockingIssues) "Cannot run yet" else "Needs attention",
+                style = MaterialTheme.typography.labelLarge,
+                color = bannerContentColor,
+              )
               validation.issues.take(3).forEach { issue ->
                 Text(
                   text = "• ${issue.message}",
                   style = MaterialTheme.typography.bodySmall,
-                  color =
-                    if (validation.passed) MaterialTheme.colorScheme.onTertiaryContainer
-                    else MaterialTheme.colorScheme.onErrorContainer,
+                  color = bannerContentColor,
+                )
+              }
+              if (validation.issues.size > 3) {
+                Text(
+                  text = "And ${validation.issues.size - 3} more",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = bannerContentColor,
                 )
               }
             }
@@ -636,6 +652,12 @@ fun WorkflowEditorScreen(
             // Center Interactive Visual Canvas
             val density = LocalDensity.current
             val byId = remember(editorState.nodes) { editorState.nodes.associateBy { it.id } }
+          val validationIssuesByNodeId =
+            remember(editorState.validationResult) {
+              editorState.validationResult?.issues.orEmpty()
+                .mapNotNull { issue -> issue.nodeId?.let { nodeId -> nodeId to issue } }
+                .groupBy({ it.first }, { it.second })
+            }
 
             fun screenPosForPort(node: WorkflowNode, portId: String, direction: PortDirection): Offset {
               val allPorts = WorkflowGraphValidator.portsForNode(node)
@@ -964,6 +986,7 @@ fun WorkflowEditorScreen(
                   panOffset = panOffset,
                   dragDeltaPx = dragDelta,
                   runtimeSnap = editorState.nodeRuntimeStates[node.id],
+                  validationIssues = validationIssuesByNodeId[node.id].orEmpty(),
                   connectedOutPorts = connectedOut,
                   connectedInPorts = connectedIn,
                   hoveredInputTarget = hoveredInputTarget,

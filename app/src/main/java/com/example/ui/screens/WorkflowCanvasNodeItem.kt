@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,6 +62,7 @@ import com.example.domain.model.NodePortSpec
 import com.example.domain.model.PortDirection
 import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
+import com.example.domain.model.WorkflowValidationIssue
 import com.example.domain.model.WorkflowPortType
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
@@ -252,6 +254,7 @@ fun N8nCanvasNodeItem(
   panOffset: Offset,
   dragDeltaPx: Offset,
   runtimeSnap: NodeExecutionDebugSnapshot?,
+  validationIssues: List<WorkflowValidationIssue> = emptyList(),
   connectedOutPorts: Set<String>,
   connectedInPorts: Set<String>,
   hoveredInputTarget: Pair<WorkflowNode, NodePortSpec>?,
@@ -308,6 +311,8 @@ fun N8nCanvasNodeItem(
   val borderColor =
     when {
       runtimeSnap?.status == CanvasNodeRuntimeStatus.FAILED -> MaterialTheme.colorScheme.error
+      validationIssues.any { it.isBlocking } -> MaterialTheme.colorScheme.error
+      validationIssues.isNotEmpty() -> MaterialTheme.colorScheme.secondary
       runtimeSnap?.status == CanvasNodeRuntimeStatus.RUNNING -> Color(0xFF06B6D4)
       runtimeSnap?.status == CanvasNodeRuntimeStatus.SUCCEEDED -> Color(0xFF22C55E)
       !node.enabled -> MaterialTheme.colorScheme.outlineVariant
@@ -436,6 +441,7 @@ fun N8nCanvasNodeItem(
               snapshot = runtimeSnap,
               nodeEnabled = node.enabled,
               modifier = Modifier.align(Alignment.TopEnd),
+              validationIssues = validationIssues,
             )
           }
         }
@@ -498,7 +504,7 @@ fun N8nCanvasNodeItem(
                   overflow = TextOverflow.Ellipsis,
                 )
               }
-              NodeRuntimeCornerIndicator(snapshot = runtimeSnap, nodeEnabled = node.enabled)
+              NodeRuntimeCornerIndicator(snapshot = runtimeSnap, nodeEnabled = node.enabled, validationIssues = validationIssues)
             }
 
             // Bottom n8n sub-node dock labels aligned over the 5 diamond ports
@@ -569,6 +575,7 @@ fun N8nCanvasNodeItem(
               snapshot = runtimeSnap,
               nodeEnabled = node.enabled,
               modifier = Modifier.align(Alignment.BottomEnd),
+              validationIssues = validationIssues,
             )
           }
 
@@ -667,7 +674,7 @@ fun N8nCanvasNodeItem(
                     overflow = TextOverflow.Ellipsis,
                   )
                 }
-                NodeRuntimeCornerIndicator(snapshot = runtimeSnap, nodeEnabled = node.enabled)
+                NodeRuntimeCornerIndicator(snapshot = runtimeSnap, nodeEnabled = node.enabled, validationIssues = validationIssues)
               }
 
               // Inline right-aligned branch/port mini-labels for multi-output nodes (True/False, Done/Each, Tool, Err)
@@ -901,13 +908,25 @@ private fun NodeRuntimeCornerIndicator(
   snapshot: NodeExecutionDebugSnapshot?,
   nodeEnabled: Boolean,
   modifier: Modifier = Modifier,
+  validationIssues: List<WorkflowValidationIssue> = emptyList(),
 ) {
   val status =
     when {
       !nodeEnabled -> CanvasNodeRuntimeStatus.DISABLED
       snapshot != null -> snapshot.status
-      else -> return
+      else -> CanvasNodeRuntimeStatus.IDLE
     }
+
+  if (validationIssues.isNotEmpty() && status != CanvasNodeRuntimeStatus.FAILED) {
+    val isBlocking = validationIssues.any { it.isBlocking }
+    Icon(
+      imageVector = Icons.Default.WarningAmber,
+      contentDescription = "${validationIssues.size} configuration issues",
+      tint = if (isBlocking) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
+      modifier = modifier.size(16.dp),
+    )
+    return
+  }
   if (status == CanvasNodeRuntimeStatus.IDLE) return
 
   when (status) {

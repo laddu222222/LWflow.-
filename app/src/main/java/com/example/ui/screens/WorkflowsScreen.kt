@@ -304,16 +304,12 @@ fun WorkflowsScreen(
               list.maxByOrNull { it.startedAt?.seconds ?: 0L }
             }
           }
-        val failedWorkflowIds =
-          remember(data.executions) {
-            data.executions.filter { it.parsedStatus() == ExecutionStatus.FAILED }.map { it.workflowId }.toSet()
-          }
         val attentionWorkflowIds =
-          remember(data.workflows, failedWorkflowIds) {
+          remember(data.workflows, latestExecByWorkflow) {
             data.workflows
               .filter { wf ->
-                wf.workflowId in failedWorkflowIds ||
-                  !WorkflowEngine.validateWorkflow(wf.parsedNodes(), wf.parsedConnections()).passed
+                latestExecByWorkflow[wf.workflowId]?.parsedStatus() == ExecutionStatus.FAILED ||
+                  WorkflowEngine.validateWorkflow(wf.parsedNodes(), wf.parsedConnections()).issues.isNotEmpty()
               }
               .map { it.workflowId }
               .toSet()
@@ -708,7 +704,7 @@ private fun WorkflowCard(
             StatusPill(label = execStatus.label, tone = execStatus.pillTone())
           }
           if (needsAttention) {
-            StatusPill(label = "Attention", tone = PillTone.ERROR)
+            StatusPill(label = "Attention", tone = if (latestExecution?.parsedStatus() == ExecutionStatus.FAILED) PillTone.ERROR else PillTone.WARNING)
           }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
