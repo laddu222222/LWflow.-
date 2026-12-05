@@ -484,21 +484,34 @@ fun WorkflowEditorScreen(
 
       editorState.validationResult?.let { validation ->
         if (validation.issues.isNotEmpty()) {
+          val hasBlockingIssues = validation.issues.any { it.isBlocking }
+          val bannerColor =
+            when {
+              hasBlockingIssues -> MaterialTheme.colorScheme.errorContainer
+              else -> MaterialTheme.colorScheme.secondaryContainer
+            }
+          val bannerContentColor =
+            when {
+              hasBlockingIssues -> MaterialTheme.colorScheme.onErrorContainer
+              else -> MaterialTheme.colorScheme.onSecondaryContainer
+            }
           Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            color =
-              if (validation.passed) MaterialTheme.colorScheme.tertiaryContainer
-              else MaterialTheme.colorScheme.errorContainer,
+            color = bannerColor,
+            contentColor = bannerContentColor,
             shape = MaterialTheme.shapes.small,
           ) {
             Column(modifier = Modifier.padding(10.dp)) {
+              Text(
+                text = if (hasBlockingIssues) "Cannot run yet" else "Needs attention",
+                style = MaterialTheme.typography.labelLarge,
+                color = bannerContentColor,
+              )
               validation.issues.take(3).forEach { issue ->
                 Text(
                   text = "• ${issue.message}",
                   style = MaterialTheme.typography.bodySmall,
-                  color =
-                    if (validation.passed) MaterialTheme.colorScheme.onTertiaryContainer
-                    else MaterialTheme.colorScheme.onErrorContainer,
+                  color = bannerContentColor,
                 )
               }
             }
