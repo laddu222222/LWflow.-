@@ -1007,6 +1007,14 @@ private fun LwflowMainShell(
                         role = role,
                         mcpServer = mcpSrv,
                       )
+                      Unit
+                    },
+                    onQuickAddAgentAttachment = { consumerId, resourceType, role ->
+                      viewModel.createConnectedResourceNode(
+                        consumerNodeId = consumerId,
+                        resourceNodeType = resourceType,
+                        role = role,
+                      )
                     },
                   )
                 }

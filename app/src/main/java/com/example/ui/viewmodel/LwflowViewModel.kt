@@ -1710,9 +1710,9 @@ class LwflowViewModel(
     label: String? = null,
     role: AiModelRole = AiModelRole.FALLBACK,
     mcpServer: McpServerConnection? = null,
-  ) {
+  ): String? {
     val state = _editorState.value
-    val consumer = state.nodes.firstOrNull { it.id == consumerNodeId } ?: return
+    val consumer = state.nodes.firstOrNull { it.id == consumerNodeId } ?: return null
     val newNodeId = "node_${UUID.randomUUID().toString().replace("-", "").take(8)}"
     val siblingResourceCount = state.connections.count { it.targetId == consumerNodeId && it.parsedConnectionType().isAiResource }
 
@@ -1780,6 +1780,7 @@ class LwflowViewModel(
       val nextNodes = latest.nodes + newNode
       latest.copy(
         nodes = nextNodes,
+        selectedNodeId = newNodeId,
         isDirty = true,
         undoStack = (latest.undoStack + prev).takeLast(20),
         redoStack = emptyList(),
@@ -1793,6 +1794,7 @@ class LwflowViewModel(
       targetPortId = dstPort,
       settings = AiModelConnectionSettings(role = role),
     )
+    return newNodeId
   }
 
   fun removeEditorConnection(connectionId: String) {

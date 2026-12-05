@@ -151,6 +151,16 @@ private fun connectionLineColor(edge: WorkflowConnection, primaryColor: Color, e
     else -> primaryColor
   }
 
+private val agentDockPortIds = listOf("ai_model", "ai_memory", "ai_tool")
+
+private fun agentDockPortOffsetDp(portId: String, cardWidthDp: Float, rowCount: Int): Pair<Float, Float> {
+  val index = agentDockPortIds.indexOf(portId).coerceAtLeast(0)
+  val innerWidth = (cardWidthDp - 32f).coerceAtLeast(1f)
+  val x = 16f + innerWidth * (index + 0.5f) / agentDockPortIds.size
+  val y = 76f + rowCount * 20f
+  return x to y
+}
+
 private fun localPortOffsetDp(portIndex: Int, direction: PortDirection, cardWidthDp: Float): Pair<Float, Float> {
   val x = if (direction == PortDirection.INPUT) 0f else cardWidthDp
   val y = 30f + portIndex * 22f
@@ -201,6 +211,7 @@ fun WorkflowEditorScreen(
     Result.failure(IllegalStateException("Unsupported"))
   },
   onCreateConnectedResourceNode: (consumerNodeId: String, resourceType: WorkflowNodeType, aiModelConfig: AiModelConfig?, role: AiModelRole, mcpServer: McpServerConnection?) -> Unit = { _, _, _, _, _ -> },
+  onQuickAddAgentAttachment: (consumerNodeId: String, resourceType: WorkflowNodeType, role: AiModelRole) -> String? = { _, _, _ -> null },
   modifier: Modifier = Modifier,
 ) {
   var showAddNodeSheet by remember { mutableStateOf(false) }
@@ -211,6 +222,17 @@ fun WorkflowEditorScreen(
   var canvasMode by remember { mutableStateOf(false) }
   var multiSelectMode by remember { mutableStateOf(false) }
   var multiSelectedNodeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var pendingQuickAddedNodeId by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(editorState.nodes, pendingQuickAddedNodeId) {
+    val createdId = pendingQuickAddedNodeId
+    val createdNode = createdId?.let { id -> editorState.nodes.firstOrNull { it.id == id } }
+    if (createdNode != null) {
+      onSelectNode(createdNode.id)
+      inspectedNode = createdNode
+      pendingQuickAddedNodeId = null
+    }
+  }
 
   LaunchedEffect(editorState.nodes) {
     val liveIds = editorState.nodes.map { it.id }.toSet()
@@ -492,9 +514,27 @@ fun WorkflowEditorScreen(
 
         // Precompute screen positions of all node input ports for drag-snap target matching
         fun screenPosForPort(node: WorkflowNode, portId: String, direction: PortDirection): Offset {
+          val canonicalId = WorkflowGraphValidator.canonicalPortId(portId)
           val ports = WorkflowGraphValidator.portsForNode(node).filter { it.direction == direction }
-          val idx = ports.indexOfFirst { it.portId == WorkflowGraphValidator.canonicalPortId(portId) }.coerceAtLeast(0)
-          val (localX, localY) = localPortOffsetDp(idx, direction, cardWidthFloat)
+          val agentResourcePort = node.type == WorkflowNodeType.AI_AGENT && direction == PortDirection.INPUT &&
+            canonicalId in agentDockPortIds
+          val (localX, localY) =
+            if (agentResourcePort) {
+              val visibleInputs = ports.filterNot { it.portId in agentDockPortIds }
+              val outputCount =
+                WorkflowGraphValidator.portsForNode(node).count { it.direction == PortDirection.OUTPUT }
+              val rowCount = maxOf(visibleInputs.size, outputCount).coerceAtLeast(1)
+              agentDockPortOffsetDp(canonicalId, cardWidthFloat, rowCount)
+            } else {
+              val visiblePorts =
+                if (node.type == WorkflowNodeType.AI_AGENT && direction == PortDirection.INPUT) {
+                  ports.filterNot { it.portId in agentDockPortIds }
+                } else {
+                  ports
+                }
+              val idx = visiblePorts.indexOfFirst { it.portId == canonicalId }.coerceAtLeast(0)
+              localPortOffsetDp(idx, direction, cardWidthFloat)
+            }
           val drag = if (node.id == activeDragNodeId) activeDragDeltaPx else Offset.Zero
           return with(density) {
             Offset(
@@ -663,8 +703,20 @@ fun WorkflowEditorScreen(
             val screenY = with(density) { node.posY.dp.toPx() } * zoomScale + panOffset.y + dragDelta.y
             val ports = remember(node.id, node.type) { WorkflowGraphValidator.portsForNode(node) }
             val inPorts = remember(ports) { ports.filter { it.direction == PortDirection.INPUT } }
+            val agentDockPorts =
+              remember(inPorts, node.type) {
+                if (node.type == WorkflowNodeType.AI_AGENT) {
+                  agentDockPortIds.mapNotNull { portId -> inPorts.firstOrNull { it.portId == portId } }
+                } else {
+                  emptyList()
+                }
+              }
+            val leftInPorts =
+              remember(inPorts, node.type) {
+                if (node.type == WorkflowNodeType.AI_AGENT) inPorts.filterNot { it.portId in agentDockPortIds } else inPorts
+              }
             val outPorts = remember(ports) { ports.filter { it.direction == PortDirection.OUTPUT } }
-            val portRowsCount = maxOf(inPorts.size, outPorts.size).coerceAtLeast(1)
+            val portRowsCount = maxOf(leftInPorts.size, outPorts.size).coerceAtLeast(1)
 
             Box(
               modifier =
@@ -751,7 +803,7 @@ fun WorkflowEditorScreen(
                   }
                   Spacer(Modifier.height(4.dp))
                   for (r in 0 until portRowsCount) {
-                    val inP = inPorts.getOrNull(r)
+                    val inP = leftInPorts.getOrNull(r)
                     val outP = outPorts.getOrNull(r)
                     Row(
                       modifier = Modifier.fillMaxWidth().height(20.dp),
@@ -772,11 +824,114 @@ fun WorkflowEditorScreen(
                       )
                     }
                   }
+                  if (node.type == WorkflowNodeType.AI_AGENT && agentDockPorts.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.spacedBy(2.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      agentDockPorts.forEach { port ->
+                        val dockLabel =
+                          when (port.portId) {
+                            "ai_model" -> "Chat Model"
+                            "ai_memory" -> "Memory"
+                            else -> "Tool"
+                          }
+                        val isHovered =
+                          hoveredInputTarget?.let { it.first.id == node.id && it.second.portId == port.portId } == true
+                        val isHoveredCompat =
+                          isHovered && activeWireDrag?.let { drag ->
+                            byId[drag.sourceNodeId]?.let { srcNode ->
+                              WorkflowGraphValidator.arePortsCompatible(srcNode, drag.sourcePortId, node, port.portId).compatible
+                            }
+                          } == true
+                        val dotColor =
+                          when {
+                            isHovered && isHoveredCompat -> Color(0xFF22C55E)
+                            isHovered -> errorLineColor
+                            else -> portHandleColor(port, lineColor, errorLineColor)
+                          }
+                        Column(
+                          modifier = Modifier.weight(1f),
+                          horizontalAlignment = Alignment.CenterHorizontally,
+                          verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                          Text(
+                            dockLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          )
+                          Box(modifier = Modifier.fillMaxWidth().height(24.dp)) {
+                            Box(
+                              modifier =
+                                Modifier.align(Alignment.Center)
+                                  .size(12.dp)
+                                  .background(dotColor, CircleShape)
+                                  .border(1.5.dp, Color.White, CircleShape)
+                                  .clickable {
+                                    val tapSrc = pendingSourcePortTap
+                                    val reconId = reconnectingEdgeId
+                                    if (reconId != null) {
+                                      val oldEdge = editorState.connections.firstOrNull { it.id == reconId }
+                                      if (oldEdge != null) {
+                                        val res =
+                                          onReconnectConnection(
+                                            reconId,
+                                            oldEdge.sourceId,
+                                            oldEdge.effectiveSourcePort,
+                                            node.id,
+                                            port.portId,
+                                          )
+                                        dropFeedbackMessage = res.exceptionOrNull()?.message
+                                        reconnectingEdgeId = null
+                                      }
+                                    } else if (tapSrc != null) {
+                                      val res =
+                                        onAddTypedConnection(
+                                          tapSrc.first,
+                                          tapSrc.second,
+                                          node.id,
+                                          port.portId,
+                                          AiModelConnectionSettings(),
+                                        )
+                                      dropFeedbackMessage = res.exceptionOrNull()?.message
+                                      pendingSourcePortTap = null
+                                    }
+                                  }
+                                  .testTag("port_in_${node.id}_${port.portId}"),
+                            )
+                            IconButton(
+                              onClick = {
+                                val type =
+                                  when (port.portId) {
+                                    "ai_model" -> WorkflowNodeType.AI_MODEL
+                                    "ai_memory" -> WorkflowNodeType.MEMORY
+                                    else -> WorkflowNodeType.ACTION_HTTP
+                                  }
+                                val createdId =
+                                  onQuickAddAgentAttachment(node.id, type, AiModelRole.PRIMARY)
+                                if (createdId != null) pendingQuickAddedNodeId = createdId
+                              },
+                              modifier =
+                                Modifier.align(Alignment.CenterEnd)
+                                  .size(24.dp)
+                                  .testTag("agent_quick_add_${node.id}_${port.portId}"),
+                            ) {
+                              Icon(Icons.Default.Add, contentDescription = "Add $dockLabel", modifier = Modifier.size(14.dp))
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
 
               // Interactive Input Port Handles (Left Edge)
-              inPorts.forEachIndexed { idx, port ->
+              leftInPorts.forEachIndexed { idx, port ->
                 val (_, yDp) = localPortOffsetDp(idx, PortDirection.INPUT, cardWidthFloat)
                 val pColor = portHandleColor(port, lineColor, errorLineColor)
                 val isHovered = hoveredInputTarget?.let { it.first.id == node.id && it.second.portId == port.portId } == true
