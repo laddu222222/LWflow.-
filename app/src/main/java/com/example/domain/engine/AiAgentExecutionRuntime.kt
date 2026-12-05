@@ -656,7 +656,6 @@ object AiAgentExecutionRuntime {
     var finalAnswer = ""
     var totalToolCalls = 0
     var fallbackAttempts = 0
-    var pendingSubAgentApproval: AgentExecutionOutcome? = null
 
     try {
       withTimeout(routingPolicy.executionTimeoutMs.toLong()) {
@@ -758,12 +757,11 @@ object AiAgentExecutionRuntime {
               agentDepth = agentDepth + 1,
             )
             if (childOutcome.status == ExecutionStatus.WAITING) {
-              pendingSubAgentApproval = childOutcome.copy(
+              return childOutcome.copy(
                 requiresApprovalReason = "Approval required for sub-agent '${child.label}': ${childOutcome.requiresApprovalReason.orEmpty()}",
                 approvalSummary = "Coordinator: ${agentNode.label} • Sub-agent: ${child.label}",
                 durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
               )
-              break
             }
             if (childOutcome.status != ExecutionStatus.SUCCEEDED) {
               throw IllegalStateException(childOutcome.errorMessage ?: childOutcome.requiresApprovalReason ?: "Sub-agent '${child.label}' did not complete successfully.")
@@ -832,8 +830,6 @@ object AiAgentExecutionRuntime {
           finalAnswer = sanitizedToolOut
         }
       }
-
-      pendingSubAgentApproval?.let { return it }
 
       // Persist turn to writable AI_MEMORY nodes under workspaceId::userId isolation
       memoryEdges.forEach { memEdge ->
