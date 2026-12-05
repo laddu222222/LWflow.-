@@ -618,7 +618,10 @@ object AiAgentExecutionRuntime {
         append(agentCfgObj.optString("systemPrompt").ifBlank { "You are an LWflow workflow AI Agent." })
         val role = WorkflowEngine.resolveExpressions(agentCfgObj.optString("agentRole"), contextValues).trim()
         val description = WorkflowEngine.resolveExpressions(agentCfgObj.optString("agentDescription"), contextValues).trim()
-        val nodeSystemInstructions = WorkflowEngine.resolveExpressions(contextValues["agentSystemMessage"].orEmpty(), contextValues).trim()
+        val nodeSystemInstructions = WorkflowEngine.resolveExpressions(
+          agentCfgObj.optString("systemMessage").ifBlank { contextValues["agentSystemMessage"].orEmpty() },
+          contextValues,
+        ).trim()
         if (role.isNotBlank()) append("\n\nAgent role: ").append(role)
         if (description.isNotBlank()) append("\nAgent description: ").append(description)
         if (nodeSystemInstructions.isNotBlank()) append("\n\nAdditional system instructions:\n").append(nodeSystemInstructions)
@@ -633,7 +636,7 @@ object AiAgentExecutionRuntime {
         if (subAgents.isNotEmpty()) {
           append("\n\nAvailable sub-agents (delegate via JSON {\"agentCall\":{\"name\":\"...\",\"task\":\"...\"}}):\n")
           subAgents.forEach { (_, child) ->
-            append("- ").append(child.label)
+            append("- ").append(child.label).append(" [node id: ").append(child.id).append(']')
             child.parsedConfigObject().optString("agentDescription").takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
             child.parsedConfigObject().optString("agentRole").takeIf { it.isNotBlank() }?.let { append(" (role: ").append(it).append(')') }
             append('\n')

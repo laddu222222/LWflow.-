@@ -292,9 +292,17 @@ class AiAgentModelMultiConnectionTest {
       AiModelConfig(id = "cfg_parent", mode = AiConnectionMode.CUSTOM, providerId = "openai", modelName = "parent-model", hasKey = true, status = AiModelConnectionStatus.CONNECTED),
       AiModelConfig(id = "cfg_child", mode = AiConnectionMode.CUSTOM, providerId = "openai", modelName = "child-model", hasKey = true, status = AiModelConnectionStatus.CONNECTED),
     )
+    var parentDelegated = false
     val delegate = FakeModelDelegate { cfg, _, _, _, _ ->
       Result.success(AiGenerationResponse(
-        text = if (cfg.id == "cfg_parent") """{"agentCall":{"name":"Researcher","task":"Find the key facts"}}""" else "Research complete",
+        text = when (cfg.id) {
+          "cfg_child" -> "Research complete"
+          "cfg_parent" -> if (!parentDelegated) {
+            parentDelegated = true
+            """{"agentCall":{"name":"Researcher","task":"Find the key facts"}}"""
+          } else "Coordinator complete"
+          else -> "Unexpected model"
+        },
         modelUsed = cfg.modelName,
         latencyMs = 1L,
       ))
@@ -316,8 +324,8 @@ class AiAgentModelMultiConnectionTest {
       enforceApprovalGate = false,
     )
     assertEquals(ExecutionStatus.SUCCEEDED, result.status)
-    assertEquals("Research complete", result.outputText)
-    assertEquals(listOf("cfg_parent", "cfg_child"), delegate.recordedCalls.map { it.first.id })
+    assertEquals("Coordinator complete", result.outputText)
+    assertEquals(listOf("cfg_parent", "cfg_child", "cfg_parent"), delegate.recordedCalls.map { it.first.id })
   }
 
   @Test
