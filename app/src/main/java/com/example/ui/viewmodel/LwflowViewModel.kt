@@ -2087,11 +2087,15 @@ class LwflowViewModel(
     label: String? = null,
     role: AiModelRole = AiModelRole.FALLBACK,
     mcpServer: McpServerConnection? = null,
-  ) {
+  ): String? {
     val state = _editorState.value
-    val consumer = state.nodes.firstOrNull { it.id == consumerNodeId } ?: return
-    val newNodeId = "node_${UUID.randomUUID().toString().replace("-", "").take(8)}"
-    val siblingResourceCount = state.connections.count { it.targetId == consumerNodeId && it.parsedConnectionType().isAiResource }
+    val consumer = state.nodes.firstOrNull { it.id == consumerNodeId } ?: return null
+    val resourceIndex =
+      state.connections.count {
+        it.targetId == consumerNodeId &&
+          WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) in
+            setOf("ai_model", "ai_tool", "mcp_tool", "ai_memory", "ai_knowledge")
+      }
 
     val cfgJson =
       JSONObject().apply {
@@ -2120,6 +2124,14 @@ class LwflowViewModel(
         }
       }.toString()
 
+    val resourceWidth =
+      when (resourceNodeType) {
+        WorkflowNodeType.AI_MODEL,
+        WorkflowNodeType.MEMORY,
+        WorkflowNodeType.MCP_TOOL -> 148f
+        else -> 182f
+      }
+    val newNodeId = "node_${UUID.randomUUID().toString().replace("-", "").take(8)}"
     val newNode =
       WorkflowNode(
         id = newNodeId,
@@ -2139,8 +2151,8 @@ class LwflowViewModel(
         endpointOrExpression =
           aiModelConfig?.modelName
             ?: mcpServer?.parsedTools()?.firstOrNull()?.name.orEmpty(),
-        posX = (consumer.posX - 220f).coerceAtLeast(24f),
-        posY = (consumer.posY + siblingResourceCount * 115f).coerceIn(24f, 2800f),
+        posX = (consumer.posX + (212f - resourceWidth) / 2f + resourceIndex * 200f).coerceAtLeast(24f),
+        posY = (consumer.posY + 130f).coerceIn(24f, 2800f),
         configJson = cfgJson,
       )
 
@@ -2151,25 +2163,68 @@ class LwflowViewModel(
         WorkflowNodeType.MCP_TOOL -> "mcp_tool" to "mcp_tool"
         else -> "ai_tool" to "ai_tool"
       }
+    val compatibility =
+      WorkflowGraphValidator.canAddConnection(
+        nodes = state.nodes + newNode,
+        existingConnections = state.connections,
+        sourceId = newNodeId,
+        sourcePortId = srcPort,
+        targetId = consumerNodeId,
+        targetPortId = dstPort,
+      ).getOrElse { error ->
+        _snackbarMessage.value = error.message ?: "Could not connect the new AI Agent sub-node"
+        return null
+      }
+    val siblingOrder =
+      state.connections.count {
+        it.targetId == consumerNodeId &&
+          WorkflowGraphValidator.canonicalPortId(it.effectiveTargetPort) == compatibility.resolvedTargetPortId
+      }
+    val normalizedRole =
+      if (compatibility.inferredConnectionType == WorkflowConnectionType.AI_MODEL &&
+        siblingOrder > 0 &&
+        role == AiModelRole.PRIMARY
+      ) {
+        AiModelRole.FALLBACK
+      } else {
+        role
+      }
+    val now = System.currentTimeMillis()
+    val newConnection =
+      WorkflowConnection(
+        id = "edge_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+        sourceId = newNodeId,
+        targetId = consumerNodeId,
+        branchLabel = compatibility.resolvedSourcePortId,
+        workflowId = state.workflowId.orEmpty(),
+        sourcePortId = compatibility.resolvedSourcePortId,
+        targetPortId = compatibility.resolvedTargetPortId,
+        connectionType = compatibility.inferredConnectionType.wireValue,
+        displayOrder = siblingOrder,
+        enabled = true,
+        settings = AiModelConnectionSettings(role = normalizedRole, priority = siblingOrder),
+        createdAtEpochMs = now,
+        updatedAtEpochMs = now,
+      )
 
     _editorState.update { latest ->
-      val prev = WorkflowGraphSnapshot(latest.nodes, latest.connections)
+      if (latest.nodes.none { it.id == consumerNodeId }) return@update latest
+      val previous = WorkflowGraphSnapshot(latest.nodes, latest.connections)
       val nextNodes = latest.nodes + newNode
+      val nextConnections = latest.connections + newConnection
       latest.copy(
         nodes = nextNodes,
+        connections = nextConnections,
+        selectedNodeId = newNodeId,
+        selectedNodeIds = setOf(newNodeId),
+        validationResult = WorkflowEngine.validateWorkflow(nextNodes, nextConnections),
         isDirty = true,
-        undoStack = (latest.undoStack + prev).takeLast(20),
+        undoStack = (latest.undoStack + previous).takeLast(20),
         redoStack = emptyList(),
       )
     }
-
-    addEditorTypedConnection(
-      sourceId = newNodeId,
-      sourcePortId = srcPort,
-      targetId = consumerNodeId,
-      targetPortId = dstPort,
-      settings = AiModelConnectionSettings(role = role),
-    )
+    scheduleAutosave()
+    return newNodeId
   }
 
   fun removeEditorConnection(connectionId: String) {

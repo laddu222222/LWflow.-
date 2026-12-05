@@ -90,6 +90,7 @@ import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
 import com.example.ui.viewmodel.NodeExecutionDebugSnapshot
+import com.example.ui.viewmodel.CanvasNodeRuntimeStatus
 import org.json.JSONObject
 
 private enum class NodePaletteFilter(val label: String) {
@@ -601,6 +602,25 @@ fun NodeInspectorContent(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
+            StatusPill(
+              label =
+                when {
+                  isRunningThis -> "Running"
+                  liveValidationErrors.any { it.isBlocking } -> "Needs attention"
+                  !runtimeSettings.enabled -> "Disabled"
+                  debugSnapshot != null -> debugSnapshot.status.label
+                  else -> "Ready"
+                },
+              tone =
+                when {
+                  isRunningThis -> PillTone.PRIMARY
+                  liveValidationErrors.any { it.isBlocking } -> PillTone.ERROR
+                  !runtimeSettings.enabled -> PillTone.WARNING
+                  debugSnapshot?.status == CanvasNodeRuntimeStatus.SUCCEEDED -> PillTone.SUCCESS
+                  debugSnapshot?.status == CanvasNodeRuntimeStatus.FAILED -> PillTone.ERROR
+                  else -> PillTone.NEUTRAL
+                },
+            )
           }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -642,6 +662,9 @@ fun NodeInspectorContent(
             modifier = Modifier.testTag("inspector_delete_icon_button"),
           ) {
             Icon(Icons.Default.DeleteOutline, contentDescription = "Delete node", tint = MaterialTheme.colorScheme.error)
+          }
+          IconButton(onClick = onDismiss, modifier = Modifier.testTag("inspector_close_button")) {
+            Icon(Icons.Default.Close, contentDescription = "Close inspector")
           }
         }
       }
@@ -912,11 +935,34 @@ fun NodeInspectorContent(
         }
 
         2 -> {
-          // ---- TAB 3: TEST ----
+          // ---- TAB 3: INPUT ----
           val isRunningThis = testingNodeId == node.id
-          Text("Single-Node Live Test", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+          Text("Incoming Data", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+          when {
+            debugSnapshot != null && debugSnapshot.inputPreview.isNotBlank() ->
+              JsonCodeBlock(title = "LATEST EXECUTION INPUT", code = debugSnapshot.inputPreview, onCopied = {})
+            incomingEdges.isEmpty() && node.type.isTrigger ->
+              Text("This trigger is the workflow entry point and has no upstream input node.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            incomingEdges.isEmpty() ->
+              Text("No incoming connections are configured.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else ->
+              incomingEdges.forEach { edge ->
+                val source = allNodes.firstOrNull { it.id == edge.sourceId }
+                LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+                  Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(source?.label ?: edge.sourceId, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    when {
+                      !source?.lastTestError.isNullOrBlank() -> ErrorStateCard(message = source?.lastTestError.orEmpty())
+                      !source?.lastTestOutput.isNullOrBlank() -> JsonCodeBlock(title = "LAST CAPTURED UPSTREAM OUTPUT", code = source?.lastTestOutput.orEmpty(), onCopied = {})
+                      else -> Text("No execution data captured from this upstream node yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                  }
+                }
+              }
+          }
+          Text("Test Input", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
           Text(
-            text = "Executes this node independently with your sample JSON input without saving unfinished edits.",
+            text = "Run this node with sample JSON and its current draft parameters. The result appears in Output.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -981,7 +1027,7 @@ fun NodeInspectorContent(
             JsonCodeBlock(title = "NODE OUTPUT PREVIEW", code = displayOutput, onCopied = {})
           } else if (displayError == null && debugSnapshot == null) {
             Text(
-              text = "No test output captured yet for this node. Open the Test tab and tap 'Run Node Test'.",
+            text = "No test output captured yet for this node. Use Execute step or provide input on the Input tab.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1074,6 +1120,7 @@ fun NodeInspectorContent(
             }
             onDismiss()
           },
+          enabled = liveValidationErrors.none { it.isBlocking },
           modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("inspector_apply_button"),
         ) {
           Text("Apply Changes")

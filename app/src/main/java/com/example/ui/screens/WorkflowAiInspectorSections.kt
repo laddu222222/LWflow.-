@@ -92,6 +92,8 @@ fun AiAgentInspectorSetupSection(
   var showAddExistingModel by remember { mutableStateOf(false) }
   var showCreateNewModelNode by remember { mutableStateOf(false) }
   var showAddToolOrMcp by remember { mutableStateOf(false) }
+  var showMemoryPicker by remember { mutableStateOf(false) }
+  var showKnowledgeUnavailable by remember { mutableStateOf(false) }
   var showAdvanced by remember { mutableStateOf(false) }
 
   val byId = remember(allNodes) { allNodes.associateBy { it.id } }
@@ -156,6 +158,89 @@ fun AiAgentInspectorSetupSection(
         candidate.type == WorkflowNodeType.MEMORY &&
         memoryConnections.none { it.sourceId == candidate.id }
     }
+
+  // One horizontal resource launcher keeps the AI Agent's attach actions together.
+  Text("Create & Connect", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+  Text(
+    "Attach compatible resources to this agent. Swipe horizontally to see every resource type on narrow screens.",
+    style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+  )
+  LazyRow(
+    modifier = Modifier.fillMaxWidth().testTag("agent_create_connect_row"),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    items(
+      listOf("AI Model", "Tool", "Memory", "MCP Tool", "Knowledge", "Others"),
+    ) { resource ->
+      val selected =
+        when (resource) {
+          "AI Model" -> showAddExistingModel || showCreateNewModelNode
+          "Tool", "MCP Tool", "Others" -> showAddToolOrMcp
+          "Memory" -> showMemoryPicker
+          else -> showKnowledgeUnavailable
+        }
+      Surface(
+        onClick = {
+          when (resource) {
+            "AI Model" -> showCreateNewModelNode = !showCreateNewModelNode
+            "Tool", "MCP Tool", "Others" -> showAddToolOrMcp = !showAddToolOrMcp
+            "Memory" -> showMemoryPicker = !showMemoryPicker
+            "Knowledge" -> showKnowledgeUnavailable = !showKnowledgeUnavailable
+          }
+        },
+        shape = MaterialTheme.shapes.medium,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.width(112.dp).height(68.dp).testTag("agent_resource_shortcut_${resource.lowercase().replace(' ', '_')}"),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+          Text(resource, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+      }
+    }
+  }
+
+  AnimatedVisibility(visible = showKnowledgeUnavailable) {
+    Surface(
+      color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+      shape = MaterialTheme.shapes.small,
+      modifier = Modifier.fillMaxWidth().testTag("agent_knowledge_unavailable"),
+    ) {
+      Text(
+        "Knowledge has an input port, but this app has no compatible Knowledge node or retrieval backend yet.",
+        modifier = Modifier.padding(12.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+
+  AnimatedVisibility(visible = showMemoryPicker) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      existingUnlinkedMemoryNodes.forEach { memNode ->
+        OutlinedButton(
+          onClick = {
+            onAddTypedConnection(memNode.id, "ai_memory", agentNode.id, "ai_memory", AiModelConnectionSettings())
+            showMemoryPicker = false
+          },
+          modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+        ) { Text("Connect ${memNode.label}") }
+      }
+      OutlinedButton(
+        onClick = {
+          onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MEMORY, null, AiModelRole.PRIMARY, null)
+          showMemoryPicker = false
+        },
+        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+      ) { Text("Create & Connect Memory Node") }
+    }
+  }
 
   // ---- Connected AI Models (1 Agent -> Unlimited AI Models) ----
   Row(
