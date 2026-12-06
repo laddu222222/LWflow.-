@@ -596,10 +596,32 @@ object AiAgentExecutionRuntime {
       agentNode.configSummary.ifBlank { agentNode.payloadTemplate }
         .ifBlank { "Process workflow input and return a concise result." }
     val resolvedUserPrompt = WorkflowEngine.resolveExpressions(rawInstruction, contextValues)
+    val enabledSubAgents = agentNode.parsedSubAgents().filter { it.enabled }
+    val agentRole = agentCfgObj.optString("agentRole").trim()
+    val agentDescription = agentCfgObj.optString("agentDescription").trim()
+    val agentConstraints = agentCfgObj.optString("constraints").trim()
+    val baseSystemMessage =
+      agentCfgObj.optString("systemMessage")
+        .ifBlank { agentCfgObj.optString("systemPrompt") }
+        .ifBlank { "You are an LWflow workflow AI Agent." }
 
     val systemPrompt =
       buildString {
-        append(agentCfgObj.optString("systemPrompt").ifBlank { "You are an LWflow workflow AI Agent." })
+        if (agentRole.isNotEmpty()) append("Role: $agentRole\n")
+        if (agentDescription.isNotEmpty()) append("Description: $agentDescription\n")
+        append(baseSystemMessage)
+        if (agentConstraints.isNotEmpty()) {
+          append("\n\nConstraints & Guardrails:\n").append(agentConstraints)
+        }
+        if (enabledSubAgents.isNotEmpty()) {
+          append("\n\nConfigured Sub AI Agents (coordinate or delegate internally when matching trigger applies):\n")
+          enabledSubAgents.forEachIndexed { idx, sub ->
+            append("${idx + 1}. ${sub.name} [${sub.role}]")
+            if (sub.delegationCondition.isNotBlank()) append(" — When: ${sub.delegationCondition}")
+            if (sub.taskInstruction.isNotBlank()) append(" — Task: ${sub.taskInstruction.take(180)}")
+            append('\n')
+          }
+        }
         if (tools.isNotEmpty()) {
           append("\n\nAvailable tools (call via JSON {\"toolCall\":{\"name\":\"...\",\"arguments\":{...}}} if needed):\n")
           tools.forEach { t ->

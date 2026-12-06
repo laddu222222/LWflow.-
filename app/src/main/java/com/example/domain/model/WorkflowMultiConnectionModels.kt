@@ -111,6 +111,7 @@ data class ModelParameterSupport(
   val topK: Boolean = false,
   val frequencyPenalty: Boolean = false,
   val presencePenalty: Boolean = false,
+  val repetitionPenalty: Boolean = false,
   val stopSequences: Boolean = true,
   val seed: Boolean = false,
   val streaming: Boolean = true,
@@ -124,6 +125,7 @@ data class AiModelParameters(
   val topK: Int? = null,
   val frequencyPenalty: Float? = null,
   val presencePenalty: Float? = null,
+  val repetitionPenalty: Float? = null,
   val stopSequences: List<String> = emptyList(),
   val seed: Int? = null,
   val streaming: Boolean? = null,
@@ -139,6 +141,7 @@ data class AiModelParameters(
       topK = overrides.topK ?: topK,
       frequencyPenalty = overrides.frequencyPenalty ?: frequencyPenalty,
       presencePenalty = overrides.presencePenalty ?: presencePenalty,
+      repetitionPenalty = overrides.repetitionPenalty ?: repetitionPenalty,
       stopSequences = overrides.stopSequences.ifEmpty { stopSequences },
       seed = overrides.seed ?: seed,
       streaming = overrides.streaming ?: streaming,
@@ -155,6 +158,7 @@ data class AiModelParameters(
       topK?.let { put("topK", it) }
       frequencyPenalty?.let { put("frequencyPenalty", it.toDouble()) }
       presencePenalty?.let { put("presencePenalty", it.toDouble()) }
+      repetitionPenalty?.let { put("repetitionPenalty", it.toDouble()) }
       if (stopSequences.isNotEmpty()) put("stopSequences", JSONArray(stopSequences))
       seed?.let { put("seed", it) }
       streaming?.let { put("streaming", it) }
@@ -172,6 +176,7 @@ data class AiModelParameters(
       topK?.let { put("topK", it) }
       frequencyPenalty?.let { put("frequencyPenalty", it.toDouble()) }
       presencePenalty?.let { put("presencePenalty", it.toDouble()) }
+      repetitionPenalty?.let { put("repetitionPenalty", it.toDouble()) }
       if (stopSequences.isNotEmpty()) put("stopSequences", stopSequences.take(8))
       seed?.let { put("seed", it) }
       streaming?.let { put("streaming", it) }
@@ -210,6 +215,7 @@ data class AiModelParameters(
         topK = if (obj.has("topK") && !obj.isNull("topK")) obj.optInt("topK") else null,
         frequencyPenalty = if (obj.has("frequencyPenalty") && !obj.isNull("frequencyPenalty")) obj.optDouble("frequencyPenalty").toFloat() else null,
         presencePenalty = if (obj.has("presencePenalty") && !obj.isNull("presencePenalty")) obj.optDouble("presencePenalty").toFloat() else null,
+        repetitionPenalty = if (obj.has("repetitionPenalty") && !obj.isNull("repetitionPenalty")) obj.optDouble("repetitionPenalty").toFloat() else null,
         stopSequences = stops,
         seed = if (obj.has("seed") && !obj.isNull("seed")) obj.optInt("seed") else null,
         streaming = if (obj.has("streaming") && !obj.isNull("streaming")) obj.optBoolean("streaming") else null,
@@ -237,6 +243,7 @@ data class AiModelParameters(
         topK = (raw["topK"] as? Number)?.toInt(),
         frequencyPenalty = (raw["frequencyPenalty"] as? Number)?.toFloat(),
         presencePenalty = (raw["presencePenalty"] as? Number)?.toFloat(),
+        repetitionPenalty = (raw["repetitionPenalty"] as? Number)?.toFloat(),
         stopSequences = stops,
         seed = (raw["seed"] as? Number)?.toInt(),
         streaming = raw["streaming"] as? Boolean,
@@ -390,6 +397,120 @@ data class AiAgentRoutingPolicy(
         errorBehavior = obj.optString("errorBehavior").ifBlank { "fail" },
       )
     }
+  }
+}
+
+data class SubAgentConfig(
+  val id: String,
+  val name: String,
+  val role: String = "Specialist",
+  val enabled: Boolean = true,
+  val priority: Int = 0,
+  val systemPrompt: String = "",
+  val taskInstruction: String = "",
+  val delegationCondition: String = "",
+  val aiModelConfigId: String = "",
+  val modelRole: AiModelRole = AiModelRole.PRIMARY,
+  val temperature: Float? = null,
+  val maxTokens: Int? = null,
+  val memoryScope: String = "shared",
+  val memoryNamespace: String = "default",
+  val memoryMode: String = "read_write",
+  val retrievalLimit: Int = 10,
+  val allowedMcpServerIds: List<String> = emptyList(),
+  val allowedToolNames: List<String> = emptyList(),
+  val maxIterations: Int = 4,
+  val timeoutMs: Int = 30000,
+  val outputFormat: String = "text",
+  val fallbackBehavior: String = "continue",
+) {
+  fun toJson(): JSONObject =
+    JSONObject().apply {
+      put("id", id)
+      put("name", name)
+      put("role", role)
+      put("enabled", enabled)
+      put("priority", priority)
+      put("systemPrompt", systemPrompt)
+      put("taskInstruction", taskInstruction)
+      put("delegationCondition", delegationCondition)
+      put("aiModelConfigId", aiModelConfigId)
+      put("modelRole", modelRole.wireValue)
+      temperature?.let { put("temperature", it.toDouble()) }
+      maxTokens?.let { put("maxTokens", it) }
+      put("memoryScope", memoryScope)
+      put("memoryNamespace", memoryNamespace)
+      put("memoryMode", memoryMode)
+      put("retrievalLimit", retrievalLimit)
+      put("allowedMcpServerIds", JSONArray(allowedMcpServerIds))
+      put("allowedToolNames", JSONArray(allowedToolNames))
+      put("maxIterations", maxIterations)
+      put("timeoutMs", timeoutMs)
+      put("outputFormat", outputFormat)
+      put("fallbackBehavior", fallbackBehavior)
+    }
+
+  companion object {
+    fun fromJson(obj: JSONObject?): SubAgentConfig? {
+      if (obj == null) return null
+      val id = obj.optString("id").trim()
+      val name = obj.optString("name").trim()
+      if (id.isEmpty() && name.isEmpty()) return null
+      val mcpArr = obj.optJSONArray("allowedMcpServerIds")
+      val mcpIds =
+        buildList {
+          if (mcpArr != null) {
+            for (i in 0 until mcpArr.length()) {
+              mcpArr.optString(i).trim().takeIf(String::isNotEmpty)?.let(::add)
+            }
+          }
+        }
+      val toolArr = obj.optJSONArray("allowedToolNames")
+      val toolNames =
+        buildList {
+          if (toolArr != null) {
+            for (i in 0 until toolArr.length()) {
+              toolArr.optString(i).trim().takeIf(String::isNotEmpty)?.let(::add)
+            }
+          }
+        }
+      return SubAgentConfig(
+        id = id.ifBlank { "sub_${System.currentTimeMillis()}" },
+        name = name.ifBlank { "Sub Agent" },
+        role = obj.optString("role").ifBlank { "Specialist" },
+        enabled = obj.optBoolean("enabled", true),
+        priority = obj.optInt("priority", 0),
+        systemPrompt = obj.optString("systemPrompt"),
+        taskInstruction = obj.optString("taskInstruction"),
+        delegationCondition = obj.optString("delegationCondition"),
+        aiModelConfigId = obj.optString("aiModelConfigId"),
+        modelRole = AiModelRole.fromWire(obj.optString("modelRole")),
+        temperature = if (obj.has("temperature") && !obj.isNull("temperature")) obj.optDouble("temperature").toFloat() else null,
+        maxTokens = if (obj.has("maxTokens") && !obj.isNull("maxTokens")) obj.optInt("maxTokens") else null,
+        memoryScope = obj.optString("memoryScope").ifBlank { "shared" },
+        memoryNamespace = obj.optString("memoryNamespace").ifBlank { "default" },
+        memoryMode = obj.optString("memoryMode").ifBlank { "read_write" },
+        retrievalLimit = obj.optInt("retrievalLimit", 10).coerceIn(1, 200),
+        allowedMcpServerIds = mcpIds,
+        allowedToolNames = toolNames,
+        maxIterations = obj.optInt("maxIterations", 4).coerceIn(1, 20),
+        timeoutMs = obj.optInt("timeoutMs", 30000).coerceIn(1000, 120000),
+        outputFormat = obj.optString("outputFormat").ifBlank { "text" },
+        fallbackBehavior = obj.optString("fallbackBehavior").ifBlank { "continue" },
+      )
+    }
+
+    fun parseList(arr: JSONArray?): List<SubAgentConfig> {
+      if (arr == null) return emptyList()
+      return buildList {
+        for (i in 0 until arr.length()) {
+          fromJson(arr.optJSONObject(i))?.let(::add)
+        }
+      }.sortedBy { it.priority }
+    }
+
+    fun toJsonArray(list: List<SubAgentConfig>): JSONArray =
+      JSONArray().apply { list.forEachIndexed { idx, item -> put(item.copy(priority = idx).toJson()) } }
   }
 }
 

@@ -176,6 +176,7 @@ data class AiModelConfig(
           topK = false,
           frequencyPenalty = false,
           presencePenalty = false,
+          repetitionPenalty = false,
           stopSequences = true,
           seed = false,
           streaming = false,
@@ -189,6 +190,7 @@ data class AiModelConfig(
           topK = true,
           frequencyPenalty = false,
           presencePenalty = false,
+          repetitionPenalty = false,
           stopSequences = true,
           seed = true,
           streaming = true,
@@ -202,6 +204,7 @@ data class AiModelConfig(
           topK = true,
           frequencyPenalty = false,
           presencePenalty = false,
+          repetitionPenalty = false,
           stopSequences = true,
           seed = false,
           streaming = true,
@@ -215,6 +218,10 @@ data class AiModelConfig(
           topK = false,
           frequencyPenalty = true,
           presencePenalty = true,
+          repetitionPenalty = providerId.equals("ollama", ignoreCase = true) ||
+            baseUrl.contains("together", ignoreCase = true) ||
+            baseUrl.contains("huggingface", ignoreCase = true) ||
+            baseUrl.contains("openrouter", ignoreCase = true),
           stopSequences = true,
           seed = true,
           streaming = true,
@@ -228,6 +235,7 @@ data class AiModelConfig(
           topK = true,
           frequencyPenalty = true,
           presencePenalty = true,
+          repetitionPenalty = true,
           stopSequences = true,
           seed = true,
           streaming = true,

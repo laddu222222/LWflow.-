@@ -76,6 +76,7 @@ data class NodeParameterSpec(
   val aiAssistField: String? = null,
   val visibleWhen: NodeVisibilityCondition? = null,
   val testTagOverride: String? = null,
+  val sectionTitle: String = "",
 )
 
 data class NodeSettingsCapabilities(
@@ -98,6 +99,7 @@ data class NodeSchemaDefinition(
   val parameters: List<NodeParameterSpec>,
   val settingsCapabilities: NodeSettingsCapabilities = NodeSettingsCapabilities(),
   val runtimeHandlerStatus: NodeImplementationStatus = NodeImplementationStatus.IMPLEMENTED,
+  val connectionMethods: List<String> = emptyList(),
 )
 
 data class NodeConfigValidationError(

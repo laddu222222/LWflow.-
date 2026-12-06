@@ -231,6 +231,9 @@ data class WorkflowNode(
   fun parsedAgentRoutingPolicy(): AiAgentRoutingPolicy =
     AiAgentRoutingPolicy.fromJson(parsedConfigObject().optJSONObject("routingPolicy") ?: parsedConfigObject())
 
+  fun parsedSubAgents(): List<SubAgentConfig> =
+    SubAgentConfig.parseList(parsedConfigObject().optJSONArray("subAgents"))
+
   fun toFirestoreMap(): Map<String, Any> =
     buildMap {
       SecretSanitizer.stripSecretsFromAnyMap(extraFields).forEach { (k, v) -> put(k, v) }
@@ -248,7 +251,7 @@ data class WorkflowNode(
       put("continueOnError", continueOnError)
       put("enabled", enabled)
       val cleanConfig = SecretSanitizer.stripSecretsFromJsonObject(parsedConfigObject()).toString()
-      if (cleanConfig != "{}") put("configJson", cleanConfig.take(4000))
+      if (cleanConfig != "{}") put("configJson", cleanConfig.take(16000))
       if (inputPorts.isNotEmpty()) put("inputPorts", inputPorts.take(16))
       if (outputPorts.isNotEmpty()) put("outputPorts", outputPorts.take(16))
     }

@@ -77,6 +77,7 @@ import com.example.data.local.LwflowDatabase
 import com.example.data.local.UserPreferencesDataStore
 import com.example.data.remote.AutomationRepository
 import com.example.data.remote.safeFirebaseAuth
+import com.example.domain.model.AiConnectionMode
 import com.example.domain.model.ApprovalRequestStatus
 import com.example.domain.model.ThemePreference
 import com.example.domain.model.UiState
@@ -1066,6 +1067,34 @@ private fun LwflowMainShell(
                     ownerWorkflowId = editorState.workflowId.orEmpty(),
                     connectedAccounts = connectionsSnapshot,
                     availableWorkflows = workflowsSnapshot,
+                    directApiState = directApiState,
+                    onConnectAndFetchDirectModels = { rawKey, rawUrl, formatOverride, authOverride, headers, useStoredIfBlank ->
+                      viewModel.connectAndFetchDirectModels(
+                        rawApiKey = rawKey,
+                        rawBaseUrl = rawUrl,
+                        formatOverride = formatOverride,
+                        authOverride = authOverride,
+                        customHeaders = headers,
+                        useStoredKeyIfBlank = useStoredIfBlank,
+                      )
+                    },
+                    onSelectDirectCatalogModel = { catalogModel, onSelected ->
+                      viewModel.selectAndVerifyDirectModel(catalogModel) { outcome ->
+                        onSelected(outcome.savedConfig)
+                      }
+                    },
+                    onSaveAndTestCustomModel = { modelName, rawApiKey, rawBaseUrl, apiFormat, onSaved ->
+                      viewModel.saveAndTestAiModel(
+                        editingModelId = null,
+                        mode = AiConnectionMode.CUSTOM,
+                        modelName = modelName,
+                        rawApiKey = rawApiKey,
+                        rawBaseUrl = rawBaseUrl,
+                        apiFormat = apiFormat,
+                      ) { outcome ->
+                        onSaved(outcome.savedConfig)
+                      }
+                    },
                   )
                 }
 

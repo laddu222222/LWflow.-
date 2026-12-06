@@ -114,12 +114,15 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AutomationRepository
+import com.example.data.remote.ai.AiCatalogModel
 import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.engine.AiWorkflowGenerator
 import com.example.domain.engine.WorkflowGraphValidator
+import com.example.domain.model.AiAuthScheme
 import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionSettings
 import com.example.domain.model.AiModelRole
+import com.example.domain.model.AiProtocol
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.McpServerConnection
 import com.example.domain.model.NodeCatalogItem
@@ -140,6 +143,7 @@ import com.example.ui.components.icon
 import com.example.ui.components.isDarkSurfaceTheme
 import com.example.ui.components.pillTone
 import com.example.ui.viewmodel.CanvasNodeRuntimeStatus
+import com.example.ui.viewmodel.DirectApiConnectionUiState
 import com.example.ui.viewmodel.WorkflowEditorState
 import kotlin.math.hypot
 import kotlin.math.max
@@ -264,6 +268,23 @@ fun WorkflowEditorScreen(
   ownerWorkflowId: String = editorState.workflowId.orEmpty(),
   connectedAccounts: List<ConnectedAccount> = emptyList(),
   availableWorkflows: List<WorkflowDocument> = emptyList(),
+  directApiState: DirectApiConnectionUiState = DirectApiConnectionUiState(),
+  onConnectAndFetchDirectModels: (
+    rawApiKey: String,
+    rawBaseUrl: String,
+    formatOverride: AiProtocol?,
+    authOverride: AiAuthScheme?,
+    customHeaders: Map<String, String>,
+    useStoredKeyIfBlank: Boolean,
+  ) -> Unit = { _, _, _, _, _, _ -> },
+  onSelectDirectCatalogModel: (AiCatalogModel, onSelected: (AiModelConfig?) -> Unit) -> Unit = { _, _ -> },
+  onSaveAndTestCustomModel: (
+    modelName: String,
+    rawApiKey: String,
+    rawBaseUrl: String,
+    apiFormat: AiProtocol?,
+    onSaved: (AiModelConfig?) -> Unit,
+  ) -> Unit = { _, _, _, _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   var showAddNodeSheet by remember { mutableStateOf(false) }
@@ -1284,6 +1305,10 @@ fun WorkflowEditorScreen(
                   ownerWorkflowId = ownerWorkflowId,
                   connectedAccounts = connectedAccounts,
                   availableWorkflows = availableWorkflows,
+                  directApiState = directApiState,
+                  onConnectAndFetchDirectModels = onConnectAndFetchDirectModels,
+                  onSelectDirectCatalogModel = onSelectDirectCatalogModel,
+                  onSaveAndTestCustomModel = onSaveAndTestCustomModel,
                 )
               }
             }
@@ -1472,6 +1497,10 @@ fun WorkflowEditorScreen(
         ownerWorkflowId = ownerWorkflowId,
         connectedAccounts = connectedAccounts,
         availableWorkflows = availableWorkflows,
+        directApiState = directApiState,
+        onConnectAndFetchDirectModels = onConnectAndFetchDirectModels,
+        onSelectDirectCatalogModel = onSelectDirectCatalogModel,
+        onSaveAndTestCustomModel = onSaveAndTestCustomModel,
       )
     }
   }

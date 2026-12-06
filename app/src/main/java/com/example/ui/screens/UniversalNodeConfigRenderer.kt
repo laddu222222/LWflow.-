@@ -3,16 +3,18 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
@@ -31,6 +33,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,7 +53,10 @@ import com.example.domain.model.NodeParameterType
 import com.example.domain.model.NodeRuntimeSettingsValues
 import com.example.domain.model.NodeSchemaDefinition
 import com.example.domain.model.WorkflowDocument
+import com.example.domain.model.WorkflowNodeType
 import com.example.ui.components.LwflowGlassCard
+import com.example.ui.components.PillTone
+import com.example.ui.components.StatusPill
 
 @Composable
 fun PlannedNodeStatusBanner(
@@ -92,6 +98,188 @@ fun PlannedNodeStatusBanner(
 }
 
 @Composable
+internal fun UniversalExpandableSectionCard(
+  sectionNumber: Int,
+  title: String,
+  subtitle: String = "",
+  expanded: Boolean,
+  onToggle: () -> Unit,
+  errorCount: Int = 0,
+  badgeText: String? = null,
+  toggleTestTag: String? = null,
+  highlightBorder: Boolean = false,
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  LwflowGlassCard(
+    modifier = modifier.fillMaxWidth(),
+    highlightBorder = highlightBorder || errorCount > 0,
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Surface(
+        onClick = onToggle,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+        modifier =
+          Modifier.fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .let { if (toggleTestTag != null) it.testTag(toggleTestTag) else it },
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color =
+              if (errorCount > 0) MaterialTheme.colorScheme.errorContainer
+              else if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+              else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            border =
+              BorderStroke(
+                width = 1.dp,
+                color =
+                  if (errorCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                  else if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                  else MaterialTheme.colorScheme.outlineVariant,
+              ),
+          ) {
+            Box(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = "$sectionNumber.",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color =
+                  if (errorCount > 0) MaterialTheme.colorScheme.error
+                  else if (expanded) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color =
+                  if (errorCount > 0) MaterialTheme.colorScheme.error
+                  else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+              )
+              if (errorCount > 0) {
+                StatusPill(label = "$errorCount issue", tone = PillTone.ERROR)
+              } else if (!badgeText.isNullOrBlank()) {
+                StatusPill(label = badgeText, tone = PillTone.NEUTRAL)
+              }
+            }
+            if (subtitle.isNotBlank()) {
+              Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+
+          Icon(
+            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      AnimatedVisibility(visible = expanded) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          content()
+        }
+      }
+    }
+  }
+}
+
+@Composable
+internal fun FieldRequirementBadge(
+  required: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    modifier = modifier,
+    shape = RoundedCornerShape(999.dp),
+    color =
+      if (required) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+      else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+    border =
+      BorderStroke(
+        width = 0.8.dp,
+        color =
+          if (required) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+          else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+      ),
+  ) {
+    Text(
+      text = if (required) "Required *" else "Optional",
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = if (required) FontWeight.Bold else FontWeight.Medium,
+      color =
+        if (required) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+    )
+  }
+}
+
+@Composable
+internal fun AiPromptEnhanceIconButton(
+  fieldKey: String,
+  fieldLabel: String,
+  loadingAiField: String?,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  IconButton(
+    onClick = onClick,
+    enabled = loadingAiField == null,
+    modifier = modifier.size(48.dp).testTag("ai_suggest_${fieldKey}_button"),
+  ) {
+    if (loadingAiField == fieldKey) {
+      CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+    } else {
+      Icon(
+        imageVector = Icons.Default.AutoAwesome,
+        contentDescription = "Enhance $fieldLabel with AI",
+        tint = MaterialTheme.colorScheme.primary,
+      )
+    }
+  }
+}
+
+private fun defaultSectionTitleFor(nodeType: WorkflowNodeType): String =
+  when {
+    nodeType.isTrigger -> "Trigger Configuration"
+    nodeType == WorkflowNodeType.ACTION_HTTP || nodeType == WorkflowNodeType.ACTION_APP -> "Endpoint & Authentication"
+    nodeType == WorkflowNodeType.MCP_TOOL -> "MCP Server & Tool Selection"
+    nodeType == WorkflowNodeType.MEMORY -> "Memory Store Configuration"
+    nodeType == WorkflowNodeType.SUB_WORKFLOW -> "Sub-Workflow Target"
+    else -> "Core Configuration"
+  }
+
+@Composable
 fun UniversalNodeParametersSection(
   schema: NodeSchemaDefinition,
   effectiveStatus: NodeImplementationStatus,
@@ -110,6 +298,7 @@ fun UniversalNodeParametersSection(
   modifier: Modifier = Modifier,
 ) {
   var showAdditionalOptions by remember(schema.schemaId) { mutableStateOf(false) }
+  val expandedSections = remember(schema.schemaId) { mutableStateMapOf<String, Boolean>() }
 
   val basicParams = remember(schema, values) { NodeConfigurationEngine.basicParameters(schema, values) }
   val advancedParams = remember(schema, values) { NodeConfigurationEngine.advancedParameters(schema, values) }
@@ -128,90 +317,90 @@ fun UniversalNodeParametersSection(
       )
     }
 
-    basicParams.forEach { param ->
-      UniversalParameterField(
-        spec = param,
-        value = values[param.key] ?: param.defaultValue,
-        allValues = values,
-        ownerWorkflowId = ownerWorkflowId,
-        error = errorsByKey[param.key],
-        connectedAccounts = connectedAccounts,
-        mcpServers = mcpServers,
-        availableWorkflows = availableWorkflows,
-        loadingAiField = loadingAiField,
-        onValueChange = { next -> onValueChange(param.key, next) },
-        onMultiValueUpdate = { key, next -> onValueChange(key, next) },
-        onTriggerAiSuggest = onTriggerAiSuggest,
-        aiModelBindingContent = aiModelBindingContent,
-        aiAgentBindingContent = aiAgentBindingContent,
-      )
+    // Specialized 7-section AI Model Inspector and Main/Sub AI Agent Inspector
+    when (schema.nodeType) {
+      WorkflowNodeType.AI_MODEL -> {
+        aiModelBindingContent()
+        return@Column
+      }
+      WorkflowNodeType.AI_AGENT -> {
+        aiAgentBindingContent()
+        return@Column
+      }
+      else -> Unit
+    }
+
+    // Group basic parameters into numbered single-column expandable sections
+    val groupedBasic =
+      remember(basicParams, schema.nodeType) {
+        basicParams.groupBy { param ->
+          param.sectionTitle.ifBlank { defaultSectionTitleFor(schema.nodeType) }
+        }
+      }
+
+    var sectionIndex = 1
+    groupedBasic.forEach { (sectionTitle, sectionParams) ->
+      val currentNumber = sectionIndex++
+      val sectionErrors = sectionParams.count { errorsByKey.containsKey(it.key) }
+      val isExpanded = expandedSections[sectionTitle] ?: true
+      UniversalExpandableSectionCard(
+        sectionNumber = currentNumber,
+        title = sectionTitle,
+        subtitle = "${sectionParams.size} field(s) • Fill Required * fields",
+        expanded = isExpanded,
+        onToggle = { expandedSections[sectionTitle] = !isExpanded },
+        errorCount = sectionErrors,
+      ) {
+        sectionParams.forEach { param ->
+          UniversalParameterField(
+            spec = param,
+            value = values[param.key] ?: param.defaultValue,
+            allValues = values,
+            ownerWorkflowId = ownerWorkflowId,
+            error = errorsByKey[param.key],
+            connectedAccounts = connectedAccounts,
+            mcpServers = mcpServers,
+            availableWorkflows = availableWorkflows,
+            loadingAiField = loadingAiField,
+            onValueChange = { next -> onValueChange(param.key, next) },
+            onMultiValueUpdate = { key, next -> onValueChange(key, next) },
+            onTriggerAiSuggest = onTriggerAiSuggest,
+            aiModelBindingContent = aiModelBindingContent,
+            aiAgentBindingContent = aiAgentBindingContent,
+          )
+        }
+      }
     }
 
     if (advancedParams.isNotEmpty()) {
       val advancedErrorCount = advancedParams.count { errorsByKey.containsKey(it.key) }
-      LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-          Surface(
-            onClick = { showAdditionalOptions = !showAdditionalOptions },
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-            modifier = Modifier.fillMaxWidth().testTag("inspector_additional_options_toggle"),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text =
-                    if (advancedErrorCount > 0) "Additional Options ($advancedErrorCount issue)"
-                    else "Additional Options (${advancedParams.size})",
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.SemiBold,
-                  color =
-                    if (advancedErrorCount > 0) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                  text = if (showAdditionalOptions) "Hide advanced parameters" else "Headers, system prompt, input mapping & notes",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-              Icon(
-                imageVector = if (showAdditionalOptions) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (showAdditionalOptions) "Collapse additional options" else "Expand additional options",
-              )
-            }
-          }
-
-          AnimatedVisibility(visible = showAdditionalOptions) {
-            Column(
-              modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              advancedParams.forEach { param ->
-                UniversalParameterField(
-                  spec = param,
-                  value = values[param.key] ?: param.defaultValue,
-                  allValues = values,
-                  ownerWorkflowId = ownerWorkflowId,
-                  error = errorsByKey[param.key],
-                  connectedAccounts = connectedAccounts,
-                  mcpServers = mcpServers,
-                  availableWorkflows = availableWorkflows,
-                  loadingAiField = loadingAiField,
-                  onValueChange = { next -> onValueChange(param.key, next) },
-                  onMultiValueUpdate = { key, next -> onValueChange(key, next) },
-                  onTriggerAiSuggest = onTriggerAiSuggest,
-                  aiModelBindingContent = aiModelBindingContent,
-                  aiAgentBindingContent = aiAgentBindingContent,
-                )
-              }
-            }
-          }
+      UniversalExpandableSectionCard(
+        sectionNumber = sectionIndex,
+        title = "Additional Options",
+        subtitle = if (showAdditionalOptions) "Optional headers, mappings & notes" else "${advancedParams.size} optional field(s) (collapsed)",
+        expanded = showAdditionalOptions,
+        onToggle = { showAdditionalOptions = !showAdditionalOptions },
+        errorCount = advancedErrorCount,
+        badgeText = "${advancedParams.size}",
+        toggleTestTag = "inspector_additional_options_toggle",
+      ) {
+        advancedParams.forEach { param ->
+          UniversalParameterField(
+            spec = param,
+            value = values[param.key] ?: param.defaultValue,
+            allValues = values,
+            ownerWorkflowId = ownerWorkflowId,
+            error = errorsByKey[param.key],
+            connectedAccounts = connectedAccounts,
+            mcpServers = mcpServers,
+            availableWorkflows = availableWorkflows,
+            loadingAiField = loadingAiField,
+            onValueChange = { next -> onValueChange(param.key, next) },
+            onMultiValueUpdate = { key, next -> onValueChange(key, next) },
+            onTriggerAiSuggest = onTriggerAiSuggest,
+            aiModelBindingContent = aiModelBindingContent,
+            aiAgentBindingContent = aiAgentBindingContent,
+          )
         }
       }
     }
@@ -220,7 +409,7 @@ fun UniversalNodeParametersSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UniversalParameterField(
+internal fun UniversalParameterField(
   spec: NodeParameterSpec,
   value: String,
   allValues: Map<String, String>,
@@ -233,11 +422,10 @@ private fun UniversalParameterField(
   onValueChange: (String) -> Unit,
   onMultiValueUpdate: (String, String) -> Unit,
   onTriggerAiSuggest: (aiFieldKey: String, currentValue: String) -> Unit,
-  aiModelBindingContent: @Composable () -> Unit,
-  aiAgentBindingContent: @Composable () -> Unit,
+  aiModelBindingContent: @Composable () -> Unit = {},
+  aiAgentBindingContent: @Composable () -> Unit = {},
 ) {
   val fieldTag = spec.testTagOverride ?: "inspector_param_${spec.key}"
-  val labelText = if (spec.required) "${spec.label} *" else spec.label
   val isExpr = value.contains("{{")
 
   when (spec.type) {
@@ -247,21 +435,18 @@ private fun UniversalParameterField(
     NodeParameterType.BOOLEAN -> {
       val checked = value.equals("true", ignoreCase = true)
       N8nSettingToggleCard(
-        title = labelText,
+        title = spec.label,
         description = spec.helperText.ifBlank { "Toggle parameter value." },
         checked = checked,
         onCheckedChange = { onValueChange(if (it) "true" else "false") },
         switchTestTag = fieldTag,
+        required = spec.required,
       )
     }
 
     NodeParameterType.SELECT -> {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-          text = labelText,
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = FontWeight.SemiBold,
-        )
+        FieldLabelHeader(label = spec.label, required = spec.required)
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -271,7 +456,7 @@ private fun UniversalParameterField(
               selected = value.equals(opt.value, ignoreCase = true),
               onClick = { onValueChange(opt.value) },
               label = { Text(opt.label) },
-              modifier = Modifier.testTag("${fieldTag}_${opt.value}"),
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("${fieldTag}_${opt.value}"),
             )
           }
         }
@@ -293,18 +478,25 @@ private fun UniversalParameterField(
 
     NodeParameterType.CREDENTIAL -> {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Icon(
-            imageVector = Icons.Default.Lock,
-            contentDescription = "Android Keystore encrypted credential",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(16.dp),
-          )
-          Text(
-            text = labelText,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-          )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(
+              imageVector = Icons.Default.Lock,
+              contentDescription = "Android Keystore encrypted credential",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = spec.label,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+          FieldRequirementBadge(required = spec.required)
         }
         if (connectedAccounts.isNotEmpty()) {
           FlowRow(
@@ -323,7 +515,7 @@ private fun UniversalParameterField(
                     overflow = TextOverflow.Ellipsis,
                   )
                 },
-                modifier = Modifier.testTag("inspector_cred_${acct.connectionId}"),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("inspector_cred_${acct.connectionId}"),
               )
             }
           }
@@ -343,7 +535,7 @@ private fun UniversalParameterField(
         OutlinedTextField(
           value = value,
           onValueChange = onValueChange,
-          label = { Text("Credential Connection ID") },
+          label = { Text("Credential Connection ID${if (spec.required) " *" else ""}") },
           placeholder = { Text("conn_slack_ws_default") },
           singleLine = true,
           isError = error != null,
@@ -361,7 +553,7 @@ private fun UniversalParameterField(
 
     NodeParameterType.MCP_SERVER -> {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        FieldLabelHeader(label = spec.label, required = spec.required)
         if (mcpServers.isNotEmpty()) {
           FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -379,7 +571,7 @@ private fun UniversalParameterField(
                   }
                 },
                 label = { Text("${server.name} (${server.parsedTools().size} tools)") },
-                modifier = Modifier.testTag("inspector_mcp_server_${server.serverId}"),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("inspector_mcp_server_${server.serverId}"),
               )
             }
           }
@@ -387,7 +579,7 @@ private fun UniversalParameterField(
         OutlinedTextField(
           value = value,
           onValueChange = onValueChange,
-          label = { Text(labelText) },
+          label = { Text("${spec.label}${if (spec.required) " *" else ""}") },
           singleLine = true,
           isError = error != null,
           supportingText = error?.let { { Text(it.message, color = MaterialTheme.colorScheme.error) } },
@@ -403,7 +595,7 @@ private fun UniversalParameterField(
           mcpServers.firstOrNull { it.serverId == selectedServerId }?.parsedTools().orEmpty()
         }
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        FieldLabelHeader(label = spec.label, required = spec.required)
         if (discoveredTools.isNotEmpty()) {
           FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -414,6 +606,7 @@ private fun UniversalParameterField(
                 selected = value == tool.name,
                 onClick = { onValueChange(tool.name) },
                 label = { Text(tool.name) },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
               )
             }
           }
@@ -421,7 +614,7 @@ private fun UniversalParameterField(
         OutlinedTextField(
           value = value,
           onValueChange = onValueChange,
-          label = { Text(labelText) },
+          label = { Text("${spec.label}${if (spec.required) " *" else ""}") },
           placeholder = { Text("search_issues") },
           singleLine = true,
           isError = error != null,
@@ -437,7 +630,7 @@ private fun UniversalParameterField(
           availableWorkflows.filter { it.workflowId.isNotBlank() && it.workflowId != ownerWorkflowId }
         }
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(labelText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        FieldLabelHeader(label = spec.label, required = spec.required)
         if (candidates.isNotEmpty()) {
           FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -448,7 +641,7 @@ private fun UniversalParameterField(
                 selected = value == wf.workflowId,
                 onClick = { onValueChange(wf.workflowId) },
                 label = { Text(wf.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                modifier = Modifier.testTag("inspector_wf_ref_${wf.workflowId}"),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("inspector_wf_ref_${wf.workflowId}"),
               )
             }
           }
@@ -456,7 +649,7 @@ private fun UniversalParameterField(
         OutlinedTextField(
           value = value,
           onValueChange = onValueChange,
-          label = { Text(labelText) },
+          label = { Text("${spec.label}${if (spec.required) " *" else ""}") },
           placeholder = { Text("wf_target_id") },
           singleLine = true,
           isError = error != null,
@@ -467,22 +660,25 @@ private fun UniversalParameterField(
     }
 
     NodeParameterType.NUMBER -> {
-      OutlinedTextField(
-        value = value,
-        onValueChange = { raw -> onValueChange(raw.filter { it.isDigit() || it == '.' || it == '-' }) },
-        label = { Text(labelText) },
-        placeholder = spec.placeholder.takeIf { it.isNotBlank() }?.let { { Text(it) } },
-        singleLine = true,
-        isError = error != null,
-        supportingText = {
-          if (error != null) {
-            Text(error.message, color = MaterialTheme.colorScheme.error)
-          } else if (spec.helperText.isNotBlank()) {
-            Text(spec.helperText)
-          }
-        },
-        modifier = Modifier.fillMaxWidth().testTag(fieldTag),
-      )
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FieldLabelHeader(label = spec.label, required = spec.required)
+        OutlinedTextField(
+          value = value,
+          onValueChange = { raw -> onValueChange(raw.filter { it.isDigit() || it == '.' || it == '-' }) },
+          label = { Text("${spec.label}${if (spec.required) " *" else ""}") },
+          placeholder = spec.placeholder.takeIf { it.isNotBlank() }?.let { { Text(it) } },
+          singleLine = true,
+          isError = error != null,
+          supportingText = {
+            if (error != null) {
+              Text(error.message, color = MaterialTheme.colorScheme.error)
+            } else if (spec.helperText.isNotBlank()) {
+              Text(spec.helperText)
+            }
+          },
+          modifier = Modifier.fillMaxWidth().testTag(fieldTag),
+        )
+      }
     }
 
     NodeParameterType.TEXT,
@@ -492,7 +688,8 @@ private fun UniversalParameterField(
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (spec.supportsExpressions) {
           N8nParameterModeHeader(
-            title = labelText,
+            title = spec.label,
+            required = spec.required,
             isExpression = isExpr,
             onSwitchFixed = {
               onValueChange(value.removePrefix("{{").removeSuffix("}}").trim())
@@ -503,11 +700,13 @@ private fun UniversalParameterField(
               }
             },
           )
+        } else {
+          FieldLabelHeader(label = spec.label, required = spec.required)
         }
         OutlinedTextField(
           value = value,
           onValueChange = onValueChange,
-          label = { Text(labelText) },
+          label = { Text("${spec.label}${if (spec.required) " *" else ""}") },
           placeholder = spec.placeholder.takeIf { it.isNotBlank() }?.let { { Text(it) } },
           singleLine = !multiline,
           minLines = if (spec.type == NodeParameterType.JSON) 3 else if (multiline) 2 else 1,
@@ -523,27 +722,41 @@ private fun UniversalParameterField(
           trailingIcon =
             spec.aiAssistField?.let { aiField ->
               {
-                IconButton(
+                AiPromptEnhanceIconButton(
+                  fieldKey = aiField,
+                  fieldLabel = spec.label,
+                  loadingAiField = loadingAiField,
                   onClick = { onTriggerAiSuggest(aiField, value) },
-                  enabled = loadingAiField == null,
-                  modifier = Modifier.testTag("ai_suggest_${aiField}_button"),
-                ) {
-                  if (loadingAiField == aiField) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                  } else {
-                    Icon(
-                      imageVector = Icons.Default.AutoAwesome,
-                      contentDescription = "AI suggest ${spec.label}",
-                      tint = MaterialTheme.colorScheme.primary,
-                    )
-                  }
-                }
+                )
               }
             },
           modifier = Modifier.fillMaxWidth().testTag(fieldTag),
         )
       }
     }
+  }
+}
+
+@Composable
+internal fun FieldLabelHeader(
+  label: String,
+  required: Boolean,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = FontWeight.SemiBold,
+      modifier = Modifier.weight(1f),
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Spacer(Modifier.width(8.dp))
+    FieldRequirementBadge(required = required)
   }
 }
 
@@ -565,45 +778,82 @@ fun UniversalNodeSettingsTab(
     mutableStateOf(settings.timeoutMs.toString())
   }
 
+  var expandExecution by remember(schema.schemaId) { mutableStateOf(true) }
+  var expandRetry by remember(schema.schemaId) { mutableStateOf(true) }
+  var expandError by remember(schema.schemaId) { mutableStateOf(true) }
+  var expandNotes by remember(schema.schemaId) { mutableStateOf(true) }
+
+  var sectionCounter = 1
+
   Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    Text("Node Settings", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    Text(
+      text = "Node Runtime Settings",
+      style = MaterialTheme.typography.titleSmall,
+      fontWeight = FontWeight.Bold,
+    )
 
-    if (caps.supportsAlwaysOutputData) {
+    UniversalExpandableSectionCard(
+      sectionNumber = sectionCounter++,
+      title = "Execution & Output",
+      subtitle = "Node enabled state & item emission controls",
+      expanded = expandExecution,
+      onToggle = { expandExecution = !expandExecution },
+    ) {
       N8nSettingToggleCard(
-        title = "Always Output Data",
-        description = "If active, emits a single empty item when output would otherwise be empty so downstream steps keep running.",
-        checked = settings.alwaysOutputData,
-        onCheckedChange = { onSettingsChange(settings.copy(alwaysOutputData = it)) },
-        switchTestTag = "inspector_always_output_data_switch",
+        title = "Node Enabled",
+        description = "Disabled nodes and their attached bindings are skipped during execution.",
+        checked = settings.enabled,
+        onCheckedChange = { onSettingsChange(settings.copy(enabled = it)) },
+        switchTestTag = "inspector_node_enabled_switch",
+        required = false,
       )
+
+      if (caps.supportsAlwaysOutputData) {
+        N8nSettingToggleCard(
+          title = "Always Output Data",
+          description = "If active, emits a single empty item when output would otherwise be empty so downstream steps keep running.",
+          checked = settings.alwaysOutputData,
+          onCheckedChange = { onSettingsChange(settings.copy(alwaysOutputData = it)) },
+          switchTestTag = "inspector_always_output_data_switch",
+          required = false,
+        )
+      }
+
+      if (caps.supportsExecuteOnce) {
+        N8nSettingToggleCard(
+          title = "Execute Once",
+          description = "If active, the node executes only once using data from the first received item.",
+          checked = settings.executeOnce,
+          onCheckedChange = { onSettingsChange(settings.copy(executeOnce = it)) },
+          switchTestTag = "inspector_execute_once_switch",
+          required = false,
+        )
+      }
     }
 
-    if (caps.supportsExecuteOnce) {
-      N8nSettingToggleCard(
-        title = "Execute Once",
-        description = "If active, the node executes only once using data from the first received item.",
-        checked = settings.executeOnce,
-        onCheckedChange = { onSettingsChange(settings.copy(executeOnce = it)) },
-        switchTestTag = "inspector_execute_once_switch",
-      )
-    }
-
-    if (caps.supportsRetryOnFail) {
-      LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    if (caps.supportsRetryOnFail || caps.supportsTimeout) {
+      UniversalExpandableSectionCard(
+        sectionNumber = sectionCounter++,
+        title = "Retry & Timeout",
+        subtitle = "Transient failure recovery and per-step timeout guard",
+        expanded = expandRetry,
+        onToggle = { expandRetry = !expandRetry },
+      ) {
+        if (caps.supportsRetryOnFail) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Column(modifier = Modifier.weight(1f)) {
-              Text("Retry On Fail", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+              FieldLabelHeader(label = "Retry On Fail", required = false)
               Text(
                 "Automatically retry node execution when transient failures occur.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
+            Spacer(Modifier.width(8.dp))
             Switch(
               checked = settings.retryOnFail,
               onCheckedChange = { enabled ->
@@ -644,55 +894,82 @@ fun UniversalNodeSettingsTab(
             }
           }
         }
+
+        if (caps.supportsTimeout) {
+          val parsedTimeout = timeoutInput.toIntOrNull()
+          val timeoutInvalid = timeoutInput.isBlank() || parsedTimeout == null || parsedTimeout !in 1000..120000
+          FieldLabelHeader(label = "Step Timeout (ms)", required = false)
+          OutlinedTextField(
+            value = timeoutInput,
+            onValueChange = { raw ->
+              val clean = raw.filter(Char::isDigit)
+              timeoutInput = clean
+              val ms = clean.toIntOrNull()?.coerceIn(1000, 120000)
+              if (ms != null) {
+                onSettingsChange(settings.copy(timeoutMs = ms))
+              }
+            },
+            label = { Text("Timeout (ms)") },
+            singleLine = true,
+            isError = timeoutInvalid,
+            supportingText = {
+              if (timeoutInvalid) {
+                Text("Timeout must be between 1,000 and 120,000 ms", color = MaterialTheme.colorScheme.error)
+              } else {
+                Text("Valid range: 1,000 - 120,000 ms")
+              }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("inspector_timeout_input"),
+          )
+        }
       }
     }
 
     if (caps.supportsErrorBehavior) {
-      LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("On Error", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-          Text(
-            "Action to take when the node execution fails.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(
-              Triple("fail", "Stop Workflow", "Halt execution and raise failure"),
-              Triple("continue", "Continue", "Pass error JSON on main output branch"),
-              Triple("fallback", "Continue (using error output)", "Route failed execution to error branch"),
-            ).forEach { (key, title, desc) ->
-              val selected = settings.errorBehavior == key
-              Surface(
-                onClick = { onSettingsChange(settings.copy(errorBehavior = key)) },
-                shape = MaterialTheme.shapes.small,
-                color =
-                  if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                  else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border =
-                  BorderStroke(
-                    width = if (selected) 1.5.dp else 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                  ),
-                modifier = Modifier.fillMaxWidth().testTag("inspector_error_behavior_$key"),
+      UniversalExpandableSectionCard(
+        sectionNumber = sectionCounter++,
+        title = "On Error Behavior",
+        subtitle = "Control workflow routing if this node fails",
+        expanded = expandError,
+        onToggle = { expandError = !expandError },
+      ) {
+        FieldLabelHeader(label = "Failure Handling Strategy", required = false)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf(
+            Triple("fail", "Stop Workflow", "Halt execution and raise failure"),
+            Triple("continue", "Continue", "Pass error JSON on main output branch"),
+            Triple("fallback", "Continue (using error output)", "Route failed execution to error branch"),
+          ).forEach { (key, title, desc) ->
+            val selected = settings.errorBehavior == key
+            Surface(
+              onClick = { onSettingsChange(settings.copy(errorBehavior = key)) },
+              shape = MaterialTheme.shapes.small,
+              color =
+                if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+              border =
+                BorderStroke(
+                  width = if (selected) 1.5.dp else 1.dp,
+                  color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+              modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("inspector_error_behavior_$key"),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                    Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                  }
-                  if (selected) {
-                    Icon(
-                      Icons.Default.Check,
-                      contentDescription = "Selected",
-                      tint = MaterialTheme.colorScheme.primary,
-                      modifier = Modifier.size(18.dp),
-                    )
-                  }
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                  Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (selected) {
+                  Icon(
+                    Icons.Default.Check,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                  )
                 }
               }
             }
@@ -701,70 +978,42 @@ fun UniversalNodeSettingsTab(
       }
     }
 
-    if (caps.supportsTimeout) {
-      val parsedTimeout = timeoutInput.toIntOrNull()
-      val timeoutInvalid = timeoutInput.isBlank() || parsedTimeout == null || parsedTimeout !in 1000..120000
-      OutlinedTextField(
-        value = timeoutInput,
-        onValueChange = { raw ->
-          val clean = raw.filter(Char::isDigit)
-          timeoutInput = clean
-          val ms = clean.toIntOrNull()?.coerceIn(1000, 120000)
-          if (ms != null) {
-            onSettingsChange(settings.copy(timeoutMs = ms))
-          }
-        },
-        label = { Text("Timeout (ms)") },
-        singleLine = true,
-        isError = timeoutInvalid,
-        supportingText = {
-          if (timeoutInvalid) {
-            Text("Timeout must be between 1,000 and 120,000 ms", color = MaterialTheme.colorScheme.error)
-          }
-        },
-        modifier = Modifier.fillMaxWidth().testTag("inspector_timeout_input"),
-      )
-    }
-
-    N8nSettingToggleCard(
-      title = "Node Enabled",
-      description = "Disabled nodes and their attached bindings are skipped during execution.",
-      checked = settings.enabled,
-      onCheckedChange = { onSettingsChange(settings.copy(enabled = it)) },
-      switchTestTag = "inspector_node_enabled_switch",
-    )
-
     if (caps.supportsNotes) {
-      LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          OutlinedTextField(
-            value = settings.notes,
-            onValueChange = { onSettingsChange(settings.copy(notes = it)) },
-            label = { Text("Notes") },
-            placeholder = { Text("Add a note to document what this node does...") },
-            minLines = 2,
-            maxLines = 4,
-            modifier = Modifier.fillMaxWidth().testTag("inspector_settings_notes_input"),
-          )
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("Display Note in Flow?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-              Text(
-                "Show note subtitle beneath this node on the canvas.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Switch(
-              checked = settings.displayNoteInFlow,
-              onCheckedChange = { onSettingsChange(settings.copy(displayNoteInFlow = it)) },
-              modifier = Modifier.testTag("inspector_display_note_switch"),
+      UniversalExpandableSectionCard(
+        sectionNumber = sectionCounter,
+        title = "Notes & Canvas Display",
+        subtitle = "Document behavior and show subtitle on canvas",
+        expanded = expandNotes,
+        onToggle = { expandNotes = !expandNotes },
+      ) {
+        FieldLabelHeader(label = "Documentation Note", required = false)
+        OutlinedTextField(
+          value = settings.notes,
+          onValueChange = { onSettingsChange(settings.copy(notes = it)) },
+          label = { Text("Notes") },
+          placeholder = { Text("Add a note to document what this node does...") },
+          minLines = 2,
+          maxLines = 4,
+          modifier = Modifier.fillMaxWidth().testTag("inspector_settings_notes_input"),
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Display Note in Flow?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+              "Show note subtitle beneath this node on the canvas.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
+          Switch(
+            checked = settings.displayNoteInFlow,
+            onCheckedChange = { onSettingsChange(settings.copy(displayNoteInFlow = it)) },
+            modifier = Modifier.testTag("inspector_display_note_switch"),
+          )
         }
       }
     }
@@ -778,6 +1027,7 @@ internal fun N8nSettingToggleCard(
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
   switchTestTag: String,
+  required: Boolean = false,
 ) {
   LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
     Row(
@@ -785,8 +1035,19 @@ internal fun N8nSettingToggleCard(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          FieldRequirementBadge(required = required)
+        }
         Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
       Spacer(Modifier.width(12.dp))
@@ -802,6 +1063,7 @@ internal fun N8nSettingToggleCard(
 @Composable
 internal fun N8nParameterModeHeader(
   title: String,
+  required: Boolean = false,
   isExpression: Boolean,
   onSwitchFixed: () -> Unit,
   onSwitchExpression: () -> Unit,
@@ -811,7 +1073,22 @@ internal fun N8nParameterModeHeader(
     horizontalArrangement = Arrangement.SpaceBetween,
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+    Row(
+      modifier = Modifier.weight(1f),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false),
+      )
+      FieldRequirementBadge(required = required)
+    }
+    Spacer(Modifier.width(6.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
       Surface(
         onClick = onSwitchFixed,
