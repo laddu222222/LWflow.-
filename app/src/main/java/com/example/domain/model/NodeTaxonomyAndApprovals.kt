@@ -45,7 +45,7 @@ object NodeCategoryCatalog {
       NodeCategorySpec(3, "http_webhook", "HTTP / API / Webhook Nodes", "REST requests, GraphQL, outbound webhooks"),
       NodeCategorySpec(4, "logic_flow", "Logic & Flow Control Nodes", "IF branches, switch routers, loops, wait & merge"),
       NodeCategorySpec(5, "data_transform", "Data Transformation & Filtering Nodes", "Filter records, map fields, JSON formatting"),
-      NodeCategorySpec(6, "ai_models_agents", "AI Model & Agent Nodes", "Gemini reasoning, structured extraction, autonomous steps"),
+      NodeCategorySpec(6, "ai_models_agents", "AI Model & Agent Nodes", "AI reasoning, structured extraction, autonomous steps"),
       NodeCategorySpec(7, "prompt_memory", "Prompt & Memory Nodes", "Context memory, system templates, session buffers"),
       NodeCategorySpec(8, "mcp_tools", "MCP & Tool Nodes", "Invoke discovered Model Context Protocol tools"),
       NodeCategorySpec(9, "browser_chrome", "Browser & Chrome Automation Nodes", "DOM extraction, snapshots, guarded browser relay"),

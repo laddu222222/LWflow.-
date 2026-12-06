@@ -307,6 +307,12 @@ object AiProviderRegistry {
     }
   }
 
+  /**
+   * Infers the wire protocol for a custom Base URL from its host/path alone — the
+   * URL-only path used when no API key has been entered yet.
+   */
+  fun detectProtocolFromUrl(baseUrl: String): AiProtocol = inferProtocolFromUrlAndKey(baseUrl, apiKey = "")
+
   fun deriveEndpointLabel(
     baseUrl: String,
     protocol: AiProtocol,

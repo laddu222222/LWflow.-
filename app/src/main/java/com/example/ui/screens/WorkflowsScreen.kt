@@ -124,7 +124,7 @@ private val starterBlueprints =
       nodes =
         listOf(
           WorkflowNode("n1", WorkflowNodeType.TRIGGER_APP_EVENT, "New Email Trigger", integrationId = "gmail", configSummary = "Triggers on incoming inbox email", posX = 80f, posY = 120f),
-          WorkflowNode("n2", WorkflowNodeType.AI_MODEL, "Gemini Email Summarizer", configSummary = "Summarize sender, topic, and action items in 3 bullets", posX = 320f, posY = 120f),
+          WorkflowNode("n2", WorkflowNodeType.AI_MODEL, "Email Summarizer", configSummary = "Summarize sender, topic, and action items in 3 bullets", posX = 320f, posY = 120f),
           WorkflowNode("n3", WorkflowNodeType.ACTION_APP, "Send Telegram Summary", integrationId = "telegram", configSummary = "Deliver summary to target Telegram chat", posX = 560f, posY = 120f),
         ),
       edges = listOf(WorkflowConnection("e1", "n1", "n2"), WorkflowConnection("e2", "n2", "n3")),
@@ -148,7 +148,7 @@ private val starterBlueprints =
       nodes =
         listOf(
           WorkflowNode("n1", WorkflowNodeType.TRIGGER_WEBHOOK, "Incoming Webhook", endpointOrExpression = "/hooks/triage", posX = 80f, posY = 120f),
-          WorkflowNode("n2", WorkflowNodeType.AI_MODEL, "Gemini Classifier", configSummary = "Summarize incoming event JSON and assign urgency.", posX = 320f, posY = 120f),
+          WorkflowNode("n2", WorkflowNodeType.AI_MODEL, "Event Classifier", configSummary = "Summarize incoming event JSON and assign urgency.", posX = 320f, posY = 120f),
           WorkflowNode("n3", WorkflowNodeType.ACTION_HTTP, "Post Alert Webhook", endpointOrExpression = "https://httpbin.org/post", posX = 560f, posY = 120f),
         ),
       edges = listOf(WorkflowConnection("e1", "n1", "n2"), WorkflowConnection("e2", "n2", "n3")),

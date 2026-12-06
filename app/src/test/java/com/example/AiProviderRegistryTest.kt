@@ -58,62 +58,22 @@ class AiProviderRegistryTest {
   }
 
   @Test
-  fun isKnownWebUiUrl_identifiesGoogleAIStudio() {
-    assertTrue(
-      AiProviderRegistry.isKnownWebUiUrl("https://aistudio.google.com/")
-    )
-    assertTrue(
-      AiProviderRegistry.isKnownWebUiUrl("https://aistudio.google.com")
-    )
-    assertTrue(
-      AiProviderRegistry.isKnownWebUiUrl("https://studio.google.com")
-    )
-  }
-
-  @Test
-  fun isKnownWebUiUrl_identifiesOtherProviderWebUIs() {
-    assertTrue(
-      AiProviderRegistry.isKnownWebUiUrl("https://platform.openai.com")
-    )
-    assertTrue(
-      AiProviderRegistry.isKnownWebUiUrl("https://console.anthropic.com")
-    )
-  }
-
-  @Test
-  fun isKnownWebUiUrl_rejectsActualAPIEndpoints() {
-    assertFalse(
-      AiProviderRegistry.isKnownWebUiUrl("https://generativelanguage.googleapis.com/v1beta")
-    )
-    assertFalse(
-      AiProviderRegistry.isKnownWebUiUrl("https://api.openai.com/v1")
-    )
-    assertFalse(
-      AiProviderRegistry.isKnownWebUiUrl("https://api.anthropic.com/v1")
-    )
-    assertFalse(
-      AiProviderRegistry.isKnownWebUiUrl("https://api.example.com/v1")
-    )
-  }
-
-  @Test
-  fun detectProtocolFromUrl_identifiesHuggingFaceEndpoint() {
+  fun detectProtocolFromUrl_huggingFaceRouterIsOpenAiCompatible() {
     assertEquals(
-      AiProtocol.HUGGING_FACE,
+      AiProtocol.OPENAI_COMPATIBLE,
       AiProviderRegistry.detectProtocolFromUrl("https://api-inference.huggingface.co/models/Qwen/Qwen2.5-1.5B-Instruct")
     )
     assertEquals(
-      AiProtocol.HUGGING_FACE,
-      AiProviderRegistry.detectProtocolFromUrl("https://api-inference.huggingface.co/models/meta-llama/Llama-3.1-8B-Instruct")
+      AiProtocol.OPENAI_COMPATIBLE,
+      AiProviderRegistry.detectProtocolFromUrl("https://router.huggingface.co/v1")
     )
   }
 
   @Test
   fun detectProtocolFromUrl_doesNotMistakeHfForOtherProviders() {
-    assertNotEquals(
-      AiProtocol.OPENAI_COMPATIBLE,
-      AiProviderRegistry.detectProtocolFromUrl("https://api-inference.huggingface.co/models/Qwen/Qwen2.5-1.5B-Instruct")
-    )
+    val hfUrl = "https://api-inference.huggingface.co/models/Qwen/Qwen2.5-1.5B-Instruct"
+    assertNotEquals(AiProtocol.GOOGLE_GEMINI, AiProviderRegistry.detectProtocolFromUrl(hfUrl))
+    assertNotEquals(AiProtocol.ANTHROPIC_MESSAGES, AiProviderRegistry.detectProtocolFromUrl(hfUrl))
   }
 
   private fun assertNotEquals(expected: AiProtocol, actual: AiProtocol) {

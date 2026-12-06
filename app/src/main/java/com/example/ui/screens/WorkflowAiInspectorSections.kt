@@ -63,6 +63,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AutomationRepository
@@ -858,6 +859,7 @@ fun AiAgentInspectorSetupSection(
   var showAddExistingModel by remember { mutableStateOf(false) }
   var showCreateNewModelNode by remember { mutableStateOf(false) }
   var showAddToolOrMcp by remember { mutableStateOf(false) }
+  var showCreateNewMemoryNode by remember { mutableStateOf(false) }
 
   val visibleKeys = remember(schema, values) {
     NodeConfigurationEngine.visibleParameters(schema, values).map { it.key }.toSet()
@@ -1478,14 +1480,71 @@ fun AiAgentInspectorSetupSection(
             }
           }
           OutlinedButton(
-            onClick = {
-              onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MEMORY, null, AiModelRole.PRIMARY, null)
-            },
+            onClick = { showCreateNewMemoryNode = !showCreateNewMemoryNode },
             modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_create_memory_node_button"),
           ) {
             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Create & Connect Memory Node")
+            Text(if (showCreateNewMemoryNode) "Hide Memory Options" else "Create & Connect Memory Node")
+          }
+        }
+
+        AnimatedVisibility(visible = showCreateNewMemoryNode) {
+          OutlinedButton(
+            onClick = {
+              onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MEMORY, null, AiModelRole.PRIMARY, null)
+              showCreateNewMemoryNode = false
+            },
+            modifier =
+              Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                .testTag("agent_create_memory_confirm_button"),
+          ) {
+            Text("Create Blank Memory Node & Connect")
+          }
+        }
+      }
+    }
+
+    // One horizontal Create & Connect row (Model / Tool / Memory): equal-size buttons on
+    // normal widths, horizontally scrollable when the inspector is too narrow for all three.
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+      val useEqualWeight = maxWidth >= 320.dp
+      Row(
+        modifier =
+          if (useEqualWeight) Modifier.fillMaxWidth()
+          else Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        listOf(
+          Triple("Model", "agent_create_connect_model") {
+            selectedResourceTab = "model"
+            showCreateNewModelNode = true
+          },
+          Triple("Tool", "agent_create_connect_tool") {
+            selectedResourceTab = "tool"
+            showAddToolOrMcp = true
+          },
+          Triple("Memory", "agent_create_connect_memory") {
+            selectedResourceTab = "memory"
+            showCreateNewMemoryNode = true
+          },
+        ).forEach { (label, tag, action) ->
+          OutlinedButton(
+            onClick = action,
+            modifier =
+              (if (useEqualWeight) Modifier.weight(1f) else Modifier.width(132.dp))
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag(tag),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+          ) {
+            Text(
+              text = "Create & Connect\n$label",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              textAlign = TextAlign.Center,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         }
       }
