@@ -172,7 +172,7 @@ val primaryTabs =
     PrimaryTab(LwflowRoutes.HOME, "Home", "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
     PrimaryTab(LwflowRoutes.WORKFLOWS, "Workflows", "Workflows", Icons.Filled.AccountTree, Icons.Outlined.AccountTree),
     PrimaryTab(LwflowRoutes.AI_HUB, "AI", "AI", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
-    PrimaryTab(LwflowRoutes.INTEGRATIONS, "Apps", "App Integration", Icons.Filled.Extension, Icons.Outlined.Extension),
+    PrimaryTab(LwflowRoutes.INTEGRATIONS, "App Plugin", "App Plugin", Icons.Filled.Extension, Icons.Outlined.Extension),
     PrimaryTab(LwflowRoutes.CHROME, "Chrome", "Chrome", Icons.Filled.Language, Icons.Outlined.Language),
     PrimaryTab(LwflowRoutes.TERMINAL, "Terminal", "Terminal", Icons.Filled.Terminal, Icons.Outlined.Terminal),
   )
