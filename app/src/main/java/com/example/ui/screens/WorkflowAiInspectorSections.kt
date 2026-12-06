@@ -1829,164 +1829,237 @@ fun AiAgentInspectorSetupSection(
       )
     }
 
-    // Sub-Agent 3. Model Connection
+    // Sub-Agent 3, 4, 5. Model Connection, Tool & Memory (Single Horizontal Layout Selector Row)
+    var selectedSubResourceTab by remember(activeSubAgent.id) { mutableStateOf("model") }
+    var expSubResources by remember(activeSubAgent.id) { mutableStateOf(false) }
+
     UniversalExpandableSectionCard(
       sectionNumber = 3,
-      title = "Model Connection",
-      subtitle = "Model & sampling override for '${activeSubAgent.name}'",
-      expanded = expSubModel,
-      onToggle = { expSubModel = !expSubModel },
-      toggleTestTag = "sub_agent_section_toggle_3",
+      title = "Model, Tool & Memory",
+      subtitle = "Model connection, permitted tools & memory scope for '${activeSubAgent.name}'",
+      expanded = expSubResources,
+      onToggle = { expSubResources = !expSubResources },
+      toggleTestTag = "sub_agent_section_toggle_resources",
     ) {
-      FieldLabelHeader(label = "Sub-Agent Model", required = false)
-      LazyRow(
-        modifier = Modifier.fillMaxWidth().clipToBounds().testTag("sub_agent_model_row"),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        item(key = "inherit_main") {
-          FilterChip(
-            selected = activeSubAgent.aiModelConfigId.isBlank(),
-            onClick = { updateSubAgent(activeSubAgent.id) { it.copy(aiModelConfigId = "") } },
-            label = { Text("Inherit Main", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("sub_agent_model_inherit"),
-          )
+      FieldLabelHeader(label = "Sub-Agent Resource", required = false)
+      val subResourceOptions =
+        listOf(
+          Triple("model", "Model Connection", Icons.Default.AutoAwesome),
+          Triple("tool", "Tool", Icons.Default.Build),
+          Triple("memory", "Memory", Icons.Default.Storage),
+        )
+
+      BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val useEqualWeight = maxWidth >= 270.dp
+        val rowModifier =
+          if (useEqualWeight) {
+            Modifier.fillMaxWidth()
+          } else {
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+          }
+
+        Row(
+          modifier = rowModifier,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          subResourceOptions.forEach { (tabKey, label, icon) ->
+            val selected = selectedSubResourceTab == tabKey
+            val cardModifier =
+              (if (useEqualWeight) Modifier.weight(1f) else Modifier.width(106.dp))
+                .height(66.dp)
+                .testTag("sub_agent_selector_$tabKey")
+
+            Surface(
+              onClick = { selectedSubResourceTab = tabKey },
+              shape = RoundedCornerShape(14.dp),
+              color =
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+              border =
+                BorderStroke(
+                  width = if (selected) 1.5.dp else 1.dp,
+                  color =
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outlineVariant,
+                ),
+              modifier = cardModifier,
+            ) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+              ) {
+                Icon(
+                  imageVector = icon,
+                  contentDescription = "$label configuration",
+                  tint =
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                  color =
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
         }
-        items(aiModels, key = { it.id }) { cfg ->
-          FilterChip(
-            selected = activeSubAgent.aiModelConfigId == cfg.id,
-            onClick = { updateSubAgent(activeSubAgent.id) { it.copy(aiModelConfigId = cfg.id) } },
-            label = {
+      }
+
+      Spacer(Modifier.height(4.dp))
+
+      when (selectedSubResourceTab) {
+        "model" -> {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            FieldLabelHeader(label = "Sub-Agent Model", required = false)
+            LazyRow(
+              modifier = Modifier.fillMaxWidth().clipToBounds().testTag("sub_agent_model_row"),
+              contentPadding = PaddingValues(horizontal = 2.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              item(key = "inherit_main") {
+                FilterChip(
+                  selected = activeSubAgent.aiModelConfigId.isBlank(),
+                  onClick = { updateSubAgent(activeSubAgent.id) { it.copy(aiModelConfigId = "") } },
+                  label = { Text("Inherit Main", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("sub_agent_model_inherit"),
+                )
+              }
+              items(aiModels, key = { it.id }) { cfg ->
+                FilterChip(
+                  selected = activeSubAgent.aiModelConfigId == cfg.id,
+                  onClick = { updateSubAgent(activeSubAgent.id) { it.copy(aiModelConfigId = cfg.id) } },
+                  label = {
+                    Text(
+                      text = "${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})",
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  },
+                  modifier = Modifier.widthIn(max = 260.dp).defaultMinSize(minHeight = 48.dp).testTag("sub_agent_model_${cfg.id}"),
+                )
+              }
+            }
+            if (aiModels.isEmpty()) {
               Text(
-                text = "${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = "Inherits Main Agent's connected model (no standalone models in vault yet).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-            },
-            modifier = Modifier.widthIn(max = 260.dp).defaultMinSize(minHeight = 48.dp).testTag("sub_agent_model_${cfg.id}"),
-          )
+            }
+            FieldLabelHeader(label = "Preferred Role", required = false)
+            LazyRow(
+              modifier = Modifier.fillMaxWidth().clipToBounds().testTag("sub_agent_preferred_role_row"),
+              contentPadding = PaddingValues(horizontal = 2.dp),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              items(AiModelRole.entries, key = { it.wireValue }) { role ->
+                FilterChip(
+                  selected = activeSubAgent.modelRole == role,
+                  onClick = { updateSubAgent(activeSubAgent.id) { it.copy(modelRole = role) } },
+                  label = { Text(role.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("sub_agent_role_${role.wireValue}"),
+                )
+              }
+            }
+            FieldLabelHeader(label = "Sampling Overrides", required = false)
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedTextField(
+                value = activeSubAgent.temperature?.toString().orEmpty(),
+                onValueChange = { raw ->
+                  updateSubAgent(activeSubAgent.id) { it.copy(temperature = raw.toFloatOrNull()?.coerceIn(0f, 2f)) }
+                },
+                label = { Text("Temperature") },
+                placeholder = { Text("0.2") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedTextField(
+                value = activeSubAgent.maxTokens?.toString().orEmpty(),
+                onValueChange = { raw ->
+                  updateSubAgent(activeSubAgent.id) { it.copy(maxTokens = raw.filter(Char::isDigit).toIntOrNull()) }
+                },
+                label = { Text("Max Tokens") },
+                placeholder = { Text("1024") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+            }
+          }
         }
-      }
-      if (aiModels.isEmpty()) {
-        Text(
-          text = "Inherits Main Agent's connected model (no standalone models in vault yet).",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      FieldLabelHeader(label = "Preferred Role", required = false)
-      LazyRow(
-        modifier = Modifier.fillMaxWidth().clipToBounds().testTag("sub_agent_preferred_role_row"),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        items(AiModelRole.entries, key = { it.wireValue }) { role ->
-          FilterChip(
-            selected = activeSubAgent.modelRole == role,
-            onClick = { updateSubAgent(activeSubAgent.id) { it.copy(modelRole = role) } },
-            label = { Text(role.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("sub_agent_role_${role.wireValue}"),
-          )
-        }
-      }
-      FieldLabelHeader(label = "Sampling Overrides", required = false)
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        OutlinedTextField(
-          value = activeSubAgent.temperature?.toString().orEmpty(),
-          onValueChange = { raw ->
-            updateSubAgent(activeSubAgent.id) { it.copy(temperature = raw.toFloatOrNull()?.coerceIn(0f, 2f)) }
-          },
-          label = { Text("Temperature") },
-          placeholder = { Text("0.2") },
-          singleLine = true,
-          modifier = Modifier.weight(1f),
-        )
-        OutlinedTextField(
-          value = activeSubAgent.maxTokens?.toString().orEmpty(),
-          onValueChange = { raw ->
-            updateSubAgent(activeSubAgent.id) { it.copy(maxTokens = raw.filter(Char::isDigit).toIntOrNull()) }
-          },
-          label = { Text("Max Tokens") },
-          placeholder = { Text("1024") },
-          singleLine = true,
-          modifier = Modifier.weight(1f),
-        )
-      }
-    }
 
-    // Sub-Agent 4. Memory
-    UniversalExpandableSectionCard(
-      sectionNumber = 4,
-      title = "Memory",
-      subtitle = "Memory scope & namespace for '${activeSubAgent.name}'",
-      expanded = expSubMemory,
-      onToggle = { expSubMemory = !expSubMemory },
-      toggleTestTag = "sub_agent_section_toggle_4",
-    ) {
-      FieldLabelHeader(label = "Memory Scope", required = false)
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("shared" to "Shared with Main Agent", "isolated" to "Isolated Namespace").forEach { (key, lbl) ->
-          FilterChip(
-            selected = activeSubAgent.memoryScope == key,
-            onClick = { updateSubAgent(activeSubAgent.id) { it.copy(memoryScope = key) } },
-            label = { Text(lbl) },
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-          )
+        "tool" -> {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (mcpServers.isEmpty()) {
+              Text(
+                text = "No MCP Servers registered yet. Connect MCP servers to assign scoped tool access.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              FieldLabelHeader(label = "Allowed MCP Servers", required = false)
+              FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                mcpServers.forEach { srv ->
+                  val checked = srv.serverId in activeSubAgent.allowedMcpServerIds
+                  FilterChip(
+                    selected = checked,
+                    onClick = {
+                      val nextIds =
+                        if (checked) activeSubAgent.allowedMcpServerIds - srv.serverId
+                        else activeSubAgent.allowedMcpServerIds + srv.serverId
+                      updateSubAgent(activeSubAgent.id) { it.copy(allowedMcpServerIds = nextIds) }
+                    },
+                    label = { Text(srv.name) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                  )
+                }
+              }
+            }
+          }
         }
-      }
-      FieldLabelHeader(label = "Namespace", required = false)
-      OutlinedTextField(
-        value = activeSubAgent.memoryNamespace,
-        onValueChange = { v -> updateSubAgent(activeSubAgent.id) { it.copy(memoryNamespace = v) } },
-        label = { Text("Namespace") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-      FieldLabelHeader(label = "Retrieval Limit", required = false)
-      OutlinedTextField(
-        value = activeSubAgent.retrievalLimit.toString(),
-        onValueChange = { v ->
-          updateSubAgent(activeSubAgent.id) { it.copy(retrievalLimit = v.filter(Char::isDigit).toIntOrNull()?.coerceIn(1, 200) ?: 10) }
-        },
-        label = { Text("Retrieval Limit") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-    }
 
-    // Sub-Agent 5. Tools
-    UniversalExpandableSectionCard(
-      sectionNumber = 5,
-      title = "Tools",
-      subtitle = "Permitted MCP Servers & tool access for '${activeSubAgent.name}'",
-      expanded = expSubTools,
-      onToggle = { expSubTools = !expSubTools },
-      toggleTestTag = "sub_agent_section_toggle_5",
-    ) {
-      if (mcpServers.isEmpty()) {
-        Text(
-          text = "No MCP Servers registered yet. Connect MCP servers to assign scoped tool access.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      } else {
-        FieldLabelHeader(label = "Allowed MCP Servers", required = false)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          mcpServers.forEach { srv ->
-            val checked = srv.serverId in activeSubAgent.allowedMcpServerIds
-            FilterChip(
-              selected = checked,
-              onClick = {
-                val nextIds =
-                  if (checked) activeSubAgent.allowedMcpServerIds - srv.serverId
-                  else activeSubAgent.allowedMcpServerIds + srv.serverId
-                updateSubAgent(activeSubAgent.id) { it.copy(allowedMcpServerIds = nextIds) }
+        else -> {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            FieldLabelHeader(label = "Memory Scope", required = false)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              listOf("shared" to "Shared with Main Agent", "isolated" to "Isolated Namespace").forEach { (key, lbl) ->
+                FilterChip(
+                  selected = activeSubAgent.memoryScope == key,
+                  onClick = { updateSubAgent(activeSubAgent.id) { it.copy(memoryScope = key) } },
+                  label = { Text(lbl) },
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                )
+              }
+            }
+            FieldLabelHeader(label = "Namespace", required = false)
+            OutlinedTextField(
+              value = activeSubAgent.memoryNamespace,
+              onValueChange = { v -> updateSubAgent(activeSubAgent.id) { it.copy(memoryNamespace = v) } },
+              label = { Text("Namespace") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+            FieldLabelHeader(label = "Retrieval Limit", required = false)
+            OutlinedTextField(
+              value = activeSubAgent.retrievalLimit.toString(),
+              onValueChange = { v ->
+                updateSubAgent(activeSubAgent.id) { it.copy(retrievalLimit = v.filter(Char::isDigit).toIntOrNull()?.coerceIn(1, 200) ?: 10) }
               },
-              label = { Text(srv.name) },
-              modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+              label = { Text("Retrieval Limit") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
             )
           }
         }
