@@ -33,6 +33,7 @@ import com.example.domain.model.WorkflowNode
 import com.example.domain.model.WorkflowNodeType
 import com.example.domain.model.WorkflowStatus
 import com.example.ui.screens.NodeInspectorSheet
+import com.example.ui.screens.NodeLibraryPanelContent
 import com.example.ui.screens.WorkflowEditorScreen
 import com.example.ui.theme.LWflowTheme
 import com.example.ui.viewmodel.WorkflowEditorState
@@ -693,6 +694,10 @@ class UniversalNodeConfigSystemTest {
       }
     }
 
+    // Primary parameter section starts collapsed by default; expand it before checking fields
+    composeRule.onNodeWithTag("inspector_param_method_POST").assertDoesNotExist()
+    composeRule.onNodeWithTag("inspector_section_toggle_1").performScrollTo().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("inspector_param_method_POST").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("inspector_endpoint_input").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithText("URL must use https:// (or localhost/10.0.2.2 for local dev).").assertIsDisplayed()
@@ -775,8 +780,72 @@ class UniversalNodeConfigSystemTest {
     }
 
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("tablet_docked_node_library_toggle").assertIsDisplayed()
     composeRule.onNodeWithTag("tablet_docked_inspector").assertIsDisplayed()
+    composeRule.onNodeWithTag("inspector_section_toggle_1").performScrollTo().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("inspector_param_cases").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("inspector_param_method_POST").assertDoesNotExist()
+  }
+
+  @Test
+  fun nodeLibraryUsesSimplifiedNamesAndFlatUnifiedListWithoutCategories() {
+    val names = NodeCategoryCatalog.items.map { it.name.trim() }
+    assertEquals("All catalog item names should be unique", names.distinct().size, names.size)
+    assertTrue("AI Model node must exist", names.contains("AI Model"))
+    assertTrue("AI Agent node must exist", names.contains("AI Agent"))
+    assertFalse("Legacy Gemini AI Step name must not exist", names.any { it.equals("Gemini AI Step", ignoreCase = true) })
+    assertFalse("Legacy AI Agent Runner name must not exist", names.any { it.equals("AI Agent Runner", ignoreCase = true) })
+
+    composeRule.setContent {
+      LWflowTheme {
+        NodeLibraryPanelContent(
+          onAddNode = {},
+          selectedNodeLabel = "AI Agent",
+          selectedNodeType = WorkflowNodeType.AI_AGENT,
+          onAddCatalogItemWithOptions = { _, _ -> },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("palette_filter_all").assertIsDisplayed()
+    composeRule.onNodeWithTag("palette_filter_favorites").assertIsDisplayed()
+    composeRule.onNodeWithTag("palette_filter_recent").assertIsDisplayed()
+    composeRule.onNodeWithTag("palette_filter_runnable").assertIsDisplayed()
+    composeRule.onNodeWithTag("palette_filter_planned").assertIsDisplayed()
+    composeRule.onNodeWithTag("node_palette_list").assertIsDisplayed()
+    composeRule.onNodeWithText("Trigger Nodes").assertDoesNotExist()
+  }
+
+  @Test
+  fun aiAgentInspectorDisplaysSingleHorizontalModelToolMemoryRow() {
+    val agentNode = WorkflowNode("ag_ui", WorkflowNodeType.AI_AGENT, "AI Agent")
+
+    composeRule.setContent {
+      LWflowTheme {
+        NodeInspectorSheet(
+          node = agentNode,
+          allNodes = listOf(agentNode),
+          connections = emptyList(),
+          onDismiss = {},
+          onSaveNode = {},
+          onDeleteNode = {},
+          onAddConnection = { _, _, _ -> },
+          onRemoveConnection = {},
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("agent_section_toggle_3").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("agent_selector_model").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("agent_selector_tool").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("agent_selector_memory").performScrollTo().assertIsDisplayed()
+
+    composeRule.onNodeWithTag("agent_selector_tool").performClick()
+    composeRule.onNodeWithTag("agent_add_tool_button").performScrollTo().assertIsDisplayed()
+
+    composeRule.onNodeWithTag("agent_selector_memory").performClick()
+    composeRule.onNodeWithTag("agent_create_memory_node_button").performScrollTo().assertIsDisplayed()
   }
 }

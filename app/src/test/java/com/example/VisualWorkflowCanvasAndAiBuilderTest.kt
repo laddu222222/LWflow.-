@@ -453,6 +453,8 @@ class VisualWorkflowCanvasAndAiBuilderTest {
       }
     }
 
+    composeRule.onNodeWithTag("model_section_toggle_6").performScrollTo().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("model_node_test_connection_button").performScrollTo().performClick()
     assertEquals("cfg_claude", testedModelId)
 
@@ -465,12 +467,23 @@ class VisualWorkflowCanvasAndAiBuilderTest {
 
     composeRule.onNodeWithTag("inspector_tab_options").performClick()
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("settings_section_toggle_1").performScrollTo().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("inspector_always_output_data_switch").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("inspector_execute_once_switch").performScrollTo().assertIsDisplayed()
+
+    composeRule.onNodeWithTag("settings_section_toggle_2").performScrollTo().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("inspector_retry_on_fail_switch").performScrollTo().assertIsDisplayed().performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("inspector_retry_backoff_input").performScrollTo().assertIsDisplayed()
+
+    composeRule.onNodeWithTag("settings_section_toggle_3").performScrollTo().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("inspector_error_behavior_fallback").performScrollTo().assertIsDisplayed()
+
+    composeRule.onNodeWithTag("settings_section_toggle_4").performScrollTo().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("inspector_display_note_switch").performScrollTo().assertIsDisplayed()
 
     composeRule.onNodeWithTag("inspector_tab_results").performClick()

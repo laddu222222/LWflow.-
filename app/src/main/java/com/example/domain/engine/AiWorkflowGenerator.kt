@@ -820,7 +820,7 @@ object AiWorkflowGenerator {
     if (isEmailTelegram) {
       structured = "Create an automation that detects each new incoming email from the configured Gmail account, extracts the sender, subject and message content, creates a concise 3-bullet AI summary using Gemini, and sends that summary to the connected Telegram channel. Prevent duplicate notifications, handle failed delivery with retry, and record execution results."
       trigger = "Gmail: On New Incoming Email (triggers in real-time)"
-      actions = "1. Parse email metadata -> 2. Summarize with Gemini AI -> 3. Send Telegram Markdown message -> 4. Record audit trace"
+      actions = "1. Parse email metadata -> 2. Summarize with AI Model -> 3. Send Telegram Markdown message -> 4. Record audit trace"
       assumptions.add("Email account requires Gmail authorization in App Integration Hub.")
       assumptions.add("Telegram bot token and destination Chat ID must be configured.")
       clarification = "Which Telegram Chat ID or Channel should receive the email summaries?"
@@ -874,7 +874,7 @@ object AiWorkflowGenerator {
 
     if (isEmailTelegram) {
       title = "Gmail to Telegram AI Summarizer"
-      description = "Listens for incoming emails, generates an AI summary using Gemini, and forwards the alert to Telegram."
+      description = "Listens for incoming emails, generates an AI summary, and forwards the alert to Telegram."
       requiredApps.addAll(listOf("gmail", "telegram", "gemini"))
 
       val n1 = WorkflowNode(
@@ -898,7 +898,7 @@ object AiWorkflowGenerator {
       )
       val n3 = WorkflowNode(
         id = "node_ai_summarize",
-        label = "Gemini AI Summarizer",
+        label = "AI Summarizer",
         type = WorkflowNodeType.AI_MODEL,
         integrationId = "gemini",
         posX = 60f,

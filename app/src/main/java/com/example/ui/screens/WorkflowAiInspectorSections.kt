@@ -2,7 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -10,18 +13,21 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Hub
@@ -29,6 +35,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -156,13 +163,13 @@ fun AiModelNodeInspectorSection(
 
   val connectionMethod = values["connectionMethod"]?.ifBlank { "model" } ?: "model"
 
-  // Expand/collapse state for the 7 sections (Advanced & Additional collapsed by default)
-  var expandConnection by remember(modelNode.id) { mutableStateOf(true) }
-  var expandPrompts by remember(modelNode.id) { mutableStateOf(true) }
-  var expandModelParams by remember(modelNode.id) { mutableStateOf(true) }
+  // Expand/collapse state for the 7 sections (all collapsed by default for clean scanning)
+  var expandConnection by remember(modelNode.id) { mutableStateOf(false) }
+  var expandPrompts by remember(modelNode.id) { mutableStateOf(false) }
+  var expandModelParams by remember(modelNode.id) { mutableStateOf(false) }
   var expandAdvanced by remember(modelNode.id) { mutableStateOf(false) }
-  var expandCapabilities by remember(modelNode.id) { mutableStateOf(true) }
-  var expandConnectionTest by remember(modelNode.id) { mutableStateOf(true) }
+  var expandCapabilities by remember(modelNode.id) { mutableStateOf(false) }
+  var expandConnectionTest by remember(modelNode.id) { mutableStateOf(false) }
   var expandAdditional by remember(modelNode.id) { mutableStateOf(false) }
 
   // Direct API & Custom Model local transient input buffers (secrets passed only to Android Keystore handlers)
@@ -201,6 +208,7 @@ fun AiModelNodeInspectorSection(
     expanded = expandConnection,
     onToggle = { expandConnection = !expandConnection },
     errorCount = connErrors,
+    toggleTestTag = "model_section_toggle_1",
     badgeText =
       when (connectionMethod) {
         "direct_api" -> "Direct API"
@@ -542,6 +550,7 @@ fun AiModelNodeInspectorSection(
     expanded = expandPrompts,
     onToggle = { expandPrompts = !expandPrompts },
     errorCount = promptErrors,
+    toggleTestTag = "model_section_toggle_2",
   ) {
     RenderSchemaField("systemPrompt")
     RenderSchemaField("prompt")
@@ -556,6 +565,7 @@ fun AiModelNodeInspectorSection(
     subtitle = "Sampling, token limits, penalties & streaming supported by this model",
     expanded = expandModelParams,
     onToggle = { expandModelParams = !expandModelParams },
+    toggleTestTag = "model_section_toggle_3",
   ) {
     ModelParametersEditorBlock(
       title = "Sampling & Generation Controls",
@@ -575,6 +585,7 @@ fun AiModelNodeInspectorSection(
     onToggle = { expandAdvanced = !expandAdvanced },
     errorCount = advErrors,
     badgeText = "Optional",
+    toggleTestTag = "model_section_toggle_4",
   ) {
     RenderSchemaField("responseFormat")
     RenderSchemaField("customHeaders")
@@ -588,6 +599,7 @@ fun AiModelNodeInspectorSection(
     subtitle = "Supported modalities & features detected for this model",
     expanded = expandCapabilities,
     onToggle = { expandCapabilities = !expandCapabilities },
+    toggleTestTag = "model_section_toggle_5",
   ) {
     val activeCaps = selectedConfig?.capabilities ?: setOf(AiCapability.CHAT)
     val capabilityRows =
@@ -617,6 +629,7 @@ fun AiModelNodeInspectorSection(
     subtitle = "Verify live provider authentication, latency & prompt response",
     expanded = expandConnectionTest,
     onToggle = { expandConnectionTest = !expandConnectionTest },
+    toggleTestTag = "model_section_toggle_6",
   ) {
     if (selectedConfig != null) {
       Row(
@@ -801,17 +814,16 @@ fun AiAgentInspectorSetupSection(
   val paramsByKey = remember(schema) { schema.parameters.associateBy { it.key } }
   val byId = remember(allNodes) { allNodes.associateBy { it.id } }
 
-  // Main Agent expand states (expanded for core configuration)
-  var expMainIdentity by remember(agentNode.id) { mutableStateOf(true) }
-  var expMainInstructions by remember(agentNode.id) { mutableStateOf(true) }
-  var expMainModel by remember(agentNode.id) { mutableStateOf(true) }
-  var expMainMemory by remember(agentNode.id) { mutableStateOf(true) }
-  var expMainTools by remember(agentNode.id) { mutableStateOf(true) }
+  // Main Agent expand states (all collapsed by default)
+  var expMainIdentity by remember(agentNode.id) { mutableStateOf(false) }
+  var expMainInstructions by remember(agentNode.id) { mutableStateOf(false) }
+  var expMainResources by remember(agentNode.id) { mutableStateOf(false) }
+  var selectedResourceTab by remember(agentNode.id) { mutableStateOf("model") }
   var expMainExecution by remember(agentNode.id) { mutableStateOf(false) }
 
-  // Sub AI Agents expand states & active index
+  // Sub AI Agents expand states & active index (all collapsed by default)
   var selectedSubAgentId by remember(agentNode.id) { mutableStateOf(subAgents.firstOrNull()?.id) }
-  var expSubMgmt by remember(agentNode.id) { mutableStateOf(true) }
+  var expSubMgmt by remember(agentNode.id) { mutableStateOf(false) }
   var expSubInstructions by remember(agentNode.id) { mutableStateOf(false) }
   var expSubModel by remember(agentNode.id) { mutableStateOf(false) }
   var expSubMemory by remember(agentNode.id) { mutableStateOf(false) }
@@ -925,6 +937,7 @@ fun AiAgentInspectorSetupSection(
     subtitle = "Main agent role, specialization & summary",
     expanded = expMainIdentity,
     onToggle = { expMainIdentity = !expMainIdentity },
+    toggleTestTag = "agent_section_toggle_1",
   ) {
     RenderAgentField("agentRole")
     RenderAgentField("agentDescription")
@@ -939,6 +952,7 @@ fun AiAgentInspectorSetupSection(
     expanded = expMainInstructions,
     onToggle = { expMainInstructions = !expMainInstructions },
     errorCount = instrErrors,
+    toggleTestTag = "agent_section_toggle_2",
   ) {
     RenderAgentField("promptSource")
     RenderAgentField("systemMessage")
@@ -946,397 +960,488 @@ fun AiAgentInspectorSetupSection(
     RenderAgentField("constraints")
   }
 
-  // 3. Model
+  // 3. Model, Tool & Memory (single horizontal equal-size selector row)
+  val totalResourceLinks = modelConnections.size + toolConnections.size + memoryConnections.size
   UniversalExpandableSectionCard(
     sectionNumber = 3,
-    title = "Model",
-    subtitle = "Connected AI Models (${modelConnections.size}) & priority fallback routing",
-    expanded = expMainModel,
-    onToggle = { expMainModel = !expMainModel },
-    badgeText = "${modelConnections.size}",
+    title = "Model, Tool & Memory",
+    subtitle = "${modelConnections.size} models • ${toolConnections.size} tools • ${memoryConnections.size} memory",
+    expanded = expMainResources,
+    onToggle = { expMainResources = !expMainResources },
+    badgeText = "$totalResourceLinks",
+    toggleTestTag = "agent_section_toggle_3",
   ) {
-    if (modelConnections.isEmpty()) {
-      Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        shape = MaterialTheme.shapes.small,
+    val resourceOptions =
+      listOf(
+        Triple("model", "Model", modelConnections.size to Icons.Default.AutoAwesome),
+        Triple("tool", "Tool", toolConnections.size to Icons.Default.Build),
+        Triple("memory", "Memory", memoryConnections.size to Icons.Default.Storage),
+      )
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+      val useEqualWeight = maxWidth >= 300.dp
+      val rowModifier =
+        if (useEqualWeight) {
+          Modifier.fillMaxWidth()
+        } else {
+          Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        }
+
+      Row(
+        modifier = rowModifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Text(
-          text = "No AI Model nodes wired to this agent yet. Connect an existing model node or create one below.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
-        )
-      }
-    } else {
-      modelConnections.forEachIndexed { idx, edge ->
-        val modelNode = byId[edge.sourceId]
-        val nodeCfg = modelNode?.parsedConfigObject()
-        val cfgId = nodeCfg?.optString("aiModelConfigId").orEmpty()
-        val linkedConfig =
-          aiModels.firstOrNull { cfgId.isNotEmpty() && it.id == cfgId }
-            ?: aiModels.firstOrNull {
-              val ref = modelNode?.endpointOrExpression.orEmpty()
-              ref.isNotEmpty() && (it.id == ref || it.modelName.equals(ref, ignoreCase = true))
-            }
+        resourceOptions.forEach { (tabKey, label, meta) ->
+          val (count, icon) = meta
+          val selected = selectedResourceTab == tabKey
+          val cardModifier =
+            (if (useEqualWeight) Modifier.weight(1f) else Modifier.width(96.dp))
+              .defaultMinSize(minHeight = 58.dp)
+              .testTag("agent_selector_$tabKey")
 
-        LwflowGlassCard(
-          modifier = Modifier.fillMaxWidth().testTag("agent_model_binding_${edge.id}"),
-          highlightBorder = edge.enabled && idx == 0,
-        ) {
-          Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
+          Surface(
+            onClick = { selectedResourceTab = tabKey },
+            shape = RoundedCornerShape(14.dp),
+            color =
+              if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+              else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border =
+              BorderStroke(
+                width = if (selected) 1.5.dp else 1.dp,
+                color =
+                  if (selected) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.outlineVariant,
+              ),
+            modifier = cardModifier,
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Row(
-                  horizontalArrangement = Arrangement.spacedBy(6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  StatusPill(
-                    label = "#${idx + 1}",
-                    tone = if (idx == 0 && edge.enabled) PillTone.SUCCESS else PillTone.NEUTRAL,
-                  )
-                  Text(
-                    text = modelNode?.label ?: edge.sourceId,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-                Text(
-                  text =
-                    buildString {
-                      append(linkedConfig?.resolvedProviderName ?: modelNode?.configSummary?.ifBlank { "AI Model" } ?: "AI Model")
-                      val mName = linkedConfig?.modelName ?: modelNode?.endpointOrExpression.orEmpty()
-                      if (mName.isNotBlank()) append(" • $mName")
-                    },
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-              Switch(
-                checked = edge.enabled,
-                onCheckedChange = { onToggleConnectionEnabled(edge.id) },
-                modifier = Modifier.testTag("agent_model_toggle_${edge.id}"),
+              Icon(
+                imageVector = icon,
+                contentDescription = "$label configuration",
+                tint =
+                  if (selected) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
               )
-            }
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              items(AiModelRole.entries) { role ->
-                FilterChip(
-                  selected = edge.settings.role == role,
-                  onClick = {
-                    onUpdateConnection(edge.id) { cur ->
-                      cur.copy(settings = cur.settings.copy(role = role))
-                    }
-                  },
-                  label = { Text(role.label, maxLines = 1) },
-                )
-              }
-            }
-
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              IconButton(
-                onClick = { onReorderConnection(edge.id, -1) },
-                enabled = idx > 0,
-                modifier = Modifier.size(48.dp).testTag("agent_model_up_${edge.id}"),
-              ) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = "Move model up")
-              }
-              IconButton(
-                onClick = { onReorderConnection(edge.id, 1) },
-                enabled = idx < modelConnections.lastIndex,
-                modifier = Modifier.size(48.dp).testTag("agent_model_down_${edge.id}"),
-              ) {
-                Icon(Icons.Default.ArrowDownward, contentDescription = "Move model down")
-              }
-              OutlinedButton(
-                onClick = { onEditConnectionOverrides(edge) },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_model_overrides_${edge.id}"),
-              ) {
-                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(if (edge.settings.parameterOverrides != null) "Overrides *" else "Overrides")
-              }
-              if (modelNode != null) {
-                OutlinedButton(
-                  onClick = { onOpenNode(modelNode) },
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_model_open_${edge.id}"),
-                ) {
-                  Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(Modifier.width(4.dp))
-                  Text("Open")
-                }
-              }
-              IconButton(
-                onClick = { onRemoveConnection(edge.id) },
-                modifier = Modifier.size(48.dp).testTag("agent_model_disconnect_${edge.id}"),
-              ) {
-                Icon(Icons.Default.LinkOff, contentDescription = "Disconnect model", tint = MaterialTheme.colorScheme.error)
-              }
+              Text(
+                text = if (count > 0) "$label ($count)" else label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color =
+                  if (selected) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
             }
           }
         }
       }
     }
 
-    FlowRow(
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      if (existingUnlinkedModelNodes.isNotEmpty()) {
+    when (selectedResourceTab) {
+      "model" -> {
+        if (modelConnections.isEmpty()) {
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            shape = MaterialTheme.shapes.small,
+          ) {
+            Text(
+              text = "No AI Model nodes wired to this agent yet. Connect an existing model node or create one below.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+            )
+          }
+        } else {
+          modelConnections.forEachIndexed { idx, edge ->
+            val modelNode = byId[edge.sourceId]
+            val nodeCfg = modelNode?.parsedConfigObject()
+            val cfgId = nodeCfg?.optString("aiModelConfigId").orEmpty()
+            val linkedConfig =
+              aiModels.firstOrNull { cfgId.isNotEmpty() && it.id == cfgId }
+                ?: aiModels.firstOrNull {
+                  val ref = modelNode?.endpointOrExpression.orEmpty()
+                  ref.isNotEmpty() && (it.id == ref || it.modelName.equals(ref, ignoreCase = true))
+                }
+
+            LwflowGlassCard(
+              modifier = Modifier.fillMaxWidth().testTag("agent_model_binding_${edge.id}"),
+              highlightBorder = edge.enabled && idx == 0,
+            ) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      StatusPill(
+                        label = "#${idx + 1}",
+                        tone = if (idx == 0 && edge.enabled) PillTone.SUCCESS else PillTone.NEUTRAL,
+                      )
+                      Text(
+                        text = modelNode?.label ?: edge.sourceId,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    Text(
+                      text =
+                        buildString {
+                          append(linkedConfig?.resolvedProviderName ?: modelNode?.configSummary?.ifBlank { "AI Model" } ?: "AI Model")
+                          val mName = linkedConfig?.modelName ?: modelNode?.endpointOrExpression.orEmpty()
+                          if (mName.isNotBlank()) append(" • $mName")
+                        },
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  Switch(
+                    checked = edge.enabled,
+                    onCheckedChange = { onToggleConnectionEnabled(edge.id) },
+                    modifier = Modifier.testTag("agent_model_toggle_${edge.id}"),
+                  )
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  items(AiModelRole.entries) { role ->
+                    FilterChip(
+                      selected = edge.settings.role == role,
+                      onClick = {
+                        onUpdateConnection(edge.id) { cur ->
+                          cur.copy(settings = cur.settings.copy(role = role))
+                        }
+                      },
+                      label = { Text(role.label, maxLines = 1) },
+                    )
+                  }
+                }
+
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  IconButton(
+                    onClick = { onReorderConnection(edge.id, -1) },
+                    enabled = idx > 0,
+                    modifier = Modifier.size(48.dp).testTag("agent_model_up_${edge.id}"),
+                  ) {
+                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move model up")
+                  }
+                  IconButton(
+                    onClick = { onReorderConnection(edge.id, 1) },
+                    enabled = idx < modelConnections.lastIndex,
+                    modifier = Modifier.size(48.dp).testTag("agent_model_down_${edge.id}"),
+                  ) {
+                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move model down")
+                  }
+                  OutlinedButton(
+                    onClick = { onEditConnectionOverrides(edge) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_model_overrides_${edge.id}"),
+                  ) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (edge.settings.parameterOverrides != null) "Overrides *" else "Overrides")
+                  }
+                  if (modelNode != null) {
+                    OutlinedButton(
+                      onClick = { onOpenNode(modelNode) },
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_model_open_${edge.id}"),
+                    ) {
+                      Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Open")
+                    }
+                  }
+                  IconButton(
+                    onClick = { onRemoveConnection(edge.id) },
+                    modifier = Modifier.size(48.dp).testTag("agent_model_disconnect_${edge.id}"),
+                  ) {
+                    Icon(Icons.Default.LinkOff, contentDescription = "Disconnect model", tint = MaterialTheme.colorScheme.error)
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (existingUnlinkedModelNodes.isNotEmpty()) {
+            OutlinedButton(
+              onClick = { showAddExistingModel = !showAddExistingModel },
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_link_existing_model_button"),
+            ) {
+              Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Link Existing Model Node")
+            }
+          }
+          OutlinedButton(
+            onClick = { showCreateNewModelNode = !showCreateNewModelNode },
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_create_model_node_button"),
+          ) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Create & Connect Model Node")
+          }
+        }
+
+        AnimatedVisibility(visible = showAddExistingModel && existingUnlinkedModelNodes.isNotEmpty()) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            existingUnlinkedModelNodes.forEach { mNode ->
+              OutlinedButton(
+                onClick = {
+                  val nextRole = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
+                  onAddTypedConnection(
+                    mNode.id,
+                    "ai_model",
+                    agentNode.id,
+                    "ai_model",
+                    AiModelConnectionSettings(role = nextRole),
+                  )
+                  showAddExistingModel = false
+                },
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_pick_model_${mNode.id}"),
+              ) {
+                Text("Connect ${mNode.label} (${mNode.endpointOrExpression.ifBlank { "AI Model" }})")
+              }
+            }
+          }
+        }
+
+        AnimatedVisibility(visible = showCreateNewModelNode) {
+          val usable = remember(aiModels) { aiModels.filter { it.isUsableForInference }.ifEmpty { aiModels } }
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Select a Provider Model for the New Node:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            if (usable.isEmpty()) {
+              OutlinedButton(
+                onClick = {
+                  val role = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
+                  onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.AI_MODEL, null, role, null)
+                  showCreateNewModelNode = false
+                },
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+              ) {
+                Text("Create Blank AI Model Node & Connect")
+              }
+            } else {
+              usable.forEach { cfg ->
+                OutlinedButton(
+                  onClick = {
+                    val role = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
+                    onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.AI_MODEL, cfg, role, null)
+                    showCreateNewModelNode = false
+                  },
+                  modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_create_from_cfg_${cfg.id}"),
+                ) {
+                  Text("+ ${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})")
+                }
+              }
+            }
+          }
+        }
+
+        N8nSettingToggleCard(
+          title = "Fallback on Retryable Errors",
+          description = "Switches to next enabled model on timeout, rate-limit, or 5xx errors.",
+          checked = routingPolicy.fallbackEnabled,
+          onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(fallbackEnabled = it)) },
+          switchTestTag = "agent_fallback_switch",
+        )
+        N8nSettingToggleCard(
+          title = "Auto-Select Best Model",
+          description = "Prioritizes role/capability matches (Vision, JSON, Fast) over manual order.",
+          checked = routingPolicy.autoSelectModel,
+          onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(autoSelectModel = it)) },
+          switchTestTag = "agent_autoselect_switch",
+        )
+      }
+
+      "tool" -> {
+        if (toolConnections.isEmpty()) {
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            shape = MaterialTheme.shapes.small,
+          ) {
+            Text(
+              text = "No Tool or MCP Server nodes linked to this agent yet. Attach a workflow tool or MCP server below.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+            )
+          }
+        } else {
+          toolConnections.forEach { edge ->
+            val srcNode = byId[edge.sourceId]
+            val isMcp = srcNode?.type == WorkflowNodeType.MCP_TOOL || edge.parsedConnectionType() == WorkflowConnectionType.MCP_TOOL
+            LwflowGlassCard(modifier = Modifier.fillMaxWidth().testTag("agent_tool_binding_${edge.id}")) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill(
+                      label = if (isMcp) "MCP" else "Tool",
+                      tone = if (edge.enabled) PillTone.PRIMARY else PillTone.NEUTRAL,
+                    )
+                    Text(srcNode?.label ?: edge.sourceId, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                  Text(
+                    text = "Scope: ${edge.settings.permissionScope} • ${if (edge.settings.requiresApproval) "Approval Required" else "Auto-allowed"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(checked = edge.enabled, onCheckedChange = { onToggleConnectionEnabled(edge.id) })
+                IconButton(onClick = { onEditConnectionOverrides(edge) }, modifier = Modifier.size(48.dp)) {
+                  Icon(Icons.Default.Tune, contentDescription = "Tool connection settings")
+                }
+                IconButton(onClick = { onRemoveConnection(edge.id) }, modifier = Modifier.size(48.dp)) {
+                  Icon(Icons.Default.LinkOff, contentDescription = "Disconnect tool", tint = MaterialTheme.colorScheme.error)
+                }
+              }
+            }
+          }
+        }
+
         OutlinedButton(
-          onClick = { showAddExistingModel = !showAddExistingModel },
-          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_link_existing_model_button"),
+          onClick = { showAddToolOrMcp = !showAddToolOrMcp },
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_add_tool_button"),
         ) {
           Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
-          Text("Link Existing Model Node")
+          Text(if (showAddToolOrMcp) "Hide Tool Sources" else "Attach Tool / MCP")
         }
-      }
-      OutlinedButton(
-        onClick = { showCreateNewModelNode = !showCreateNewModelNode },
-        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_create_model_node_button"),
-      ) {
-        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(4.dp))
-        Text("Create & Connect Model Node")
-      }
-    }
 
-    AnimatedVisibility(visible = showAddExistingModel && existingUnlinkedModelNodes.isNotEmpty()) {
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        existingUnlinkedModelNodes.forEach { mNode ->
-          OutlinedButton(
-            onClick = {
-              val nextRole = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
-              onAddTypedConnection(
-                mNode.id,
-                "ai_model",
-                agentNode.id,
-                "ai_model",
-                AiModelConnectionSettings(role = nextRole),
-              )
-              showAddExistingModel = false
-            },
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_pick_model_${mNode.id}"),
-          ) {
-            Text("Connect ${mNode.label} (${mNode.endpointOrExpression.ifBlank { "AI Model" }})")
+        AnimatedVisibility(visible = showAddToolOrMcp) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            existingUnlinkedToolNodes.forEach { tNode ->
+              OutlinedButton(
+                onClick = {
+                  val isMcp = tNode.type == WorkflowNodeType.MCP_TOOL
+                  onAddTypedConnection(
+                    tNode.id,
+                    if (isMcp) "mcp_tool" else "ai_tool",
+                    agentNode.id,
+                    if (isMcp) "mcp_tool" else "ai_tool",
+                    AiModelConnectionSettings(requiresApproval = true),
+                  )
+                  showAddToolOrMcp = false
+                },
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+              ) {
+                Text("Link ${tNode.label} (${tNode.type.label})")
+              }
+            }
+            val connectedMcp = mcpServers.filter { it.parsedStatus() == McpServerStatus.CONNECTED }
+            connectedMcp.forEach { srv ->
+              val enabledCount =
+                srv.parsedTools().count { selectedMcpToolIds.isEmpty() || "${srv.serverId}::${it.name}" in selectedMcpToolIds }
+              OutlinedButton(
+                onClick = {
+                  onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MCP_TOOL, null, AiModelRole.PRIMARY, srv)
+                  showAddToolOrMcp = false
+                },
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_attach_mcp_${srv.serverId}"),
+              ) {
+                Text("+ Create MCP Node: ${srv.name} ($enabledCount tools ready)")
+              }
+            }
           }
         }
       }
-    }
 
-    AnimatedVisibility(visible = showCreateNewModelNode) {
-      val usable = remember(aiModels) { aiModels.filter { it.isUsableForInference }.ifEmpty { aiModels } }
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Select a Provider Model for the New Node:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        if (usable.isEmpty()) {
-          OutlinedButton(
-            onClick = {
-              val role = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
-              onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.AI_MODEL, null, role, null)
-              showCreateNewModelNode = false
-            },
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+      else -> {
+        if (memoryConnections.isEmpty()) {
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            shape = MaterialTheme.shapes.small,
           ) {
-            Text("Create Blank AI Model Node & Connect")
+            Text(
+              text = "No Memory stores connected yet. Link an existing Memory node or create one below.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+            )
           }
         } else {
-          usable.forEach { cfg ->
+          memoryConnections.forEach { edge ->
+            val memNode = byId[edge.sourceId]
+            LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(memNode?.label ?: edge.sourceId, style = MaterialTheme.typography.titleSmall)
+                  Text(
+                    text = "Namespace: ${edge.settings.memoryNamespace} • Mode: ${edge.settings.memoryMode} • Limit: ${edge.settings.retrievalLimit}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(checked = edge.enabled, onCheckedChange = { onToggleConnectionEnabled(edge.id) })
+                if (memNode != null) {
+                  IconButton(onClick = { onOpenNode(memNode) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = "Open memory node")
+                  }
+                }
+                IconButton(onClick = { onRemoveConnection(edge.id) }, modifier = Modifier.size(48.dp)) {
+                  Icon(Icons.Default.DeleteOutline, contentDescription = "Disconnect memory", tint = MaterialTheme.colorScheme.error)
+                }
+              }
+            }
+          }
+        }
+
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          existingUnlinkedMemoryNodes.forEach { memNode ->
             OutlinedButton(
               onClick = {
-                val role = if (modelConnections.isEmpty()) AiModelRole.PRIMARY else AiModelRole.FALLBACK
-                onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.AI_MODEL, cfg, role, null)
-                showCreateNewModelNode = false
+                onAddTypedConnection(memNode.id, "ai_memory", agentNode.id, "ai_memory", AiModelConnectionSettings())
               },
-              modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_create_from_cfg_${cfg.id}"),
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp),
             ) {
-              Text("+ ${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})")
+              Text("Link ${memNode.label}")
             }
+          }
+          OutlinedButton(
+            onClick = {
+              onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MEMORY, null, AiModelRole.PRIMARY, null)
+            },
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_create_memory_node_button"),
+          ) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Create & Connect Memory Node")
           }
         }
       }
     }
-
-    N8nSettingToggleCard(
-      title = "Fallback on Retryable Errors",
-      description = "Switches to next enabled model on timeout, rate-limit, or 5xx errors.",
-      checked = routingPolicy.fallbackEnabled,
-      onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(fallbackEnabled = it)) },
-      switchTestTag = "agent_fallback_switch",
-    )
-    N8nSettingToggleCard(
-      title = "Auto-Select Best Model",
-      description = "Prioritizes role/capability matches (Vision, JSON, Fast) over manual order.",
-      checked = routingPolicy.autoSelectModel,
-      onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(autoSelectModel = it)) },
-      switchTestTag = "agent_autoselect_switch",
-    )
   }
 
-  // 4. Memory
+  // 4. Execution
   UniversalExpandableSectionCard(
     sectionNumber = 4,
-    title = "Memory",
-    subtitle = "Conversation & context memory stores (${memoryConnections.size})",
-    expanded = expMainMemory,
-    onToggle = { expMainMemory = !expMainMemory },
-    badgeText = "${memoryConnections.size}",
-  ) {
-    memoryConnections.forEach { edge ->
-      val memNode = byId[edge.sourceId]
-      LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(memNode?.label ?: edge.sourceId, style = MaterialTheme.typography.titleSmall)
-            Text(
-              text = "Namespace: ${edge.settings.memoryNamespace} • Mode: ${edge.settings.memoryMode} • Limit: ${edge.settings.retrievalLimit}",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-          Switch(checked = edge.enabled, onCheckedChange = { onToggleConnectionEnabled(edge.id) })
-          if (memNode != null) {
-            IconButton(onClick = { onOpenNode(memNode) }, modifier = Modifier.size(48.dp)) {
-              Icon(Icons.Default.OpenInNew, contentDescription = "Open memory node")
-            }
-          }
-          IconButton(onClick = { onRemoveConnection(edge.id) }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Default.DeleteOutline, contentDescription = "Disconnect memory", tint = MaterialTheme.colorScheme.error)
-          }
-        }
-      }
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      existingUnlinkedMemoryNodes.forEach { memNode ->
-        OutlinedButton(
-          onClick = {
-            onAddTypedConnection(memNode.id, "ai_memory", agentNode.id, "ai_memory", AiModelConnectionSettings())
-          },
-          modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-        ) {
-          Text("Link ${memNode.label}")
-        }
-      }
-      OutlinedButton(
-        onClick = {
-          onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MEMORY, null, AiModelRole.PRIMARY, null)
-        },
-        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_create_memory_node_button"),
-      ) {
-        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(4.dp))
-        Text("Create & Connect Memory Node")
-      }
-    }
-  }
-
-  // 5. Tools
-  UniversalExpandableSectionCard(
-    sectionNumber = 5,
-    title = "Tools",
-    subtitle = "Connected Tools & MCP Servers (${toolConnections.size})",
-    expanded = expMainTools,
-    onToggle = { expMainTools = !expMainTools },
-    badgeText = "${toolConnections.size}",
-  ) {
-    toolConnections.forEach { edge ->
-      val srcNode = byId[edge.sourceId]
-      val isMcp = srcNode?.type == WorkflowNodeType.MCP_TOOL || edge.parsedConnectionType() == WorkflowConnectionType.MCP_TOOL
-      LwflowGlassCard(modifier = Modifier.fillMaxWidth().testTag("agent_tool_binding_${edge.id}")) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-              StatusPill(
-                label = if (isMcp) "MCP" else "Tool",
-                tone = if (edge.enabled) PillTone.PRIMARY else PillTone.NEUTRAL,
-              )
-              Text(srcNode?.label ?: edge.sourceId, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Text(
-              text = "Scope: ${edge.settings.permissionScope} • ${if (edge.settings.requiresApproval) "Approval Required" else "Auto-allowed"}",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-          Switch(checked = edge.enabled, onCheckedChange = { onToggleConnectionEnabled(edge.id) })
-          IconButton(onClick = { onEditConnectionOverrides(edge) }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Default.Tune, contentDescription = "Tool connection settings")
-          }
-          IconButton(onClick = { onRemoveConnection(edge.id) }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Default.LinkOff, contentDescription = "Disconnect tool", tint = MaterialTheme.colorScheme.error)
-          }
-        }
-      }
-    }
-
-    OutlinedButton(
-      onClick = { showAddToolOrMcp = !showAddToolOrMcp },
-      modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_add_tool_button"),
-    ) {
-      Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-      Spacer(Modifier.width(4.dp))
-      Text(if (showAddToolOrMcp) "Hide Tool Sources" else "Attach Tool / MCP")
-    }
-
-    AnimatedVisibility(visible = showAddToolOrMcp) {
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        existingUnlinkedToolNodes.forEach { tNode ->
-          OutlinedButton(
-            onClick = {
-              val isMcp = tNode.type == WorkflowNodeType.MCP_TOOL
-              onAddTypedConnection(
-                tNode.id,
-                if (isMcp) "mcp_tool" else "ai_tool",
-                agentNode.id,
-                if (isMcp) "mcp_tool" else "ai_tool",
-                AiModelConnectionSettings(requiresApproval = true),
-              )
-              showAddToolOrMcp = false
-            },
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
-          ) {
-            Text("Link ${tNode.label} (${tNode.type.label})")
-          }
-        }
-        val connectedMcp = mcpServers.filter { it.parsedStatus() == McpServerStatus.CONNECTED }
-        connectedMcp.forEach { srv ->
-          val enabledCount =
-            srv.parsedTools().count { selectedMcpToolIds.isEmpty() || "${srv.serverId}::${it.name}" in selectedMcpToolIds }
-          OutlinedButton(
-            onClick = {
-              onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.MCP_TOOL, null, AiModelRole.PRIMARY, srv)
-              showAddToolOrMcp = false
-            },
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("agent_attach_mcp_${srv.serverId}"),
-          ) {
-            Text("+ Create MCP Node: ${srv.name} ($enabledCount tools ready)")
-          }
-        }
-      }
-    }
-  }
-
-  // 6. Execution
-  UniversalExpandableSectionCard(
-    sectionNumber = 6,
     title = "Execution",
     subtitle = "Iterations, tool limits, JSON output & human approval gate",
     expanded = expMainExecution,

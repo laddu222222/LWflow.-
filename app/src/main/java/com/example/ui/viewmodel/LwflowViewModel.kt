@@ -1563,8 +1563,14 @@ class LwflowViewModel(
         if (!connectFromSelected) null
         else connectFromNodeId ?: state.selectedNodeId ?: state.nodes.lastOrNull()?.id
       val sourceNode = state.nodes.firstOrNull { it.id == sourceId }
+      val forbidAutoAiLink =
+        sourceNode != null &&
+          ((newNode.type == WorkflowNodeType.AI_MODEL && sourceNode.type == WorkflowNodeType.AI_AGENT) ||
+            (newNode.type == WorkflowNodeType.AI_AGENT && sourceNode.type == WorkflowNodeType.AI_MODEL) ||
+            (newNode.type == WorkflowNodeType.AI_MODEL && sourceNode.type == WorkflowNodeType.AI_MODEL) ||
+            (newNode.type == WorkflowNodeType.AI_AGENT && sourceNode.type == WorkflowNodeType.AI_AGENT))
       val newEdges =
-        if (sourceNode != null && !type.isTrigger) {
+        if (sourceNode != null && !type.isTrigger && !forbidAutoAiLink) {
           val (srcPort, dstPort) =
             if (newNode.type.isAiResourceNode && sourceNode.type == WorkflowNodeType.AI_AGENT) {
               WorkflowGraphValidator.inferDefaultPorts(newNode, sourceNode, "main", null)

@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -55,6 +57,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,9 +67,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.AutomationRepository
 import com.example.data.remote.ai.AiCatalogModel
@@ -100,13 +108,11 @@ import com.example.ui.viewmodel.NodeExecutionDebugSnapshot
 import org.json.JSONObject
 
 private enum class NodePaletteFilter(val label: String) {
-  ALL("All (40)"),
+  ALL("All"),
   FAVORITES("Favorites"),
   RECENT("Recent"),
   RUNNABLE("Runnable"),
   PLANNED("Planned"),
-  TRIGGERS("Triggers"),
-  AI_MCP("AI & MCP"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -119,9 +125,17 @@ fun AddWorkflowNodeSheet(
   favoriteCatalogIds: Set<String> = emptySet(),
   onToggleFavorite: (String) -> Unit = {},
   selectedNodeLabel: String? = null,
+  selectedNodeType: WorkflowNodeType? = null,
   onAddCatalogItemWithOptions: ((NodeCatalogItem, connectFromSelected: Boolean) -> Unit)? = null,
 ) {
-  ModalBottomSheet(onDismissRequest = onDismiss) {
+  // Expand directly and disable drag handle so scrolling inside the Node Library list
+  // never collapses or dismisses the modal sheet accidentally.
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    dragHandle = null,
+  ) {
     NodeLibraryPanelContent(
       onAddNode = onAddNode,
       onAddCatalogItem = onAddCatalogItem,
@@ -129,8 +143,15 @@ fun AddWorkflowNodeSheet(
       favoriteCatalogIds = favoriteCatalogIds,
       onToggleFavorite = onToggleFavorite,
       selectedNodeLabel = selectedNodeLabel,
+      selectedNodeType = selectedNodeType,
       onAddCatalogItemWithOptions = onAddCatalogItemWithOptions,
-      modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp),
+      onClose = onDismiss,
+      modifier =
+        Modifier.fillMaxWidth()
+          .fillMaxHeight(0.88f)
+          .navigationBarsPadding()
+          .imePadding()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
     )
   }
 }
@@ -143,21 +164,42 @@ fun NodeLibraryPanelContent(
   favoriteCatalogIds: Set<String> = emptySet(),
   onToggleFavorite: (String) -> Unit = {},
   selectedNodeLabel: String? = null,
+  selectedNodeType: WorkflowNodeType? = null,
   onAddCatalogItemWithOptions: ((NodeCatalogItem, connectFromSelected: Boolean) -> Unit)? = null,
+  onClose: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
+  var showSearch by remember { mutableStateOf(false) }
   var filter by remember { mutableStateOf(NodePaletteFilter.ALL) }
-  var selectedCategoryNumber by remember { mutableStateOf<Int?>(null) }
-  var connectFromSelected by remember(selectedNodeLabel) { mutableStateOf(selectedNodeLabel != null) }
-  val expandedCategories = remember { mutableStateMapOf(1 to true, 3 to true, 15 to true) }
+  val isSelectedAiNode =
+    selectedNodeType == WorkflowNodeType.AI_MODEL || selectedNodeType == WorkflowNodeType.AI_AGENT
+  var connectFromSelected by
+    remember(selectedNodeLabel, selectedNodeType) {
+      mutableStateOf(selectedNodeLabel != null && !isSelectedAiNode)
+    }
+
+  val allCatalogNodes =
+    remember {
+      NodeCategoryCatalog.items.distinctBy { it.name.trim().lowercase() }
+    }
+
+  val filterCounts =
+    remember(allCatalogNodes, recentCatalogIds, favoriteCatalogIds) {
+      mapOf(
+        NodePaletteFilter.ALL to allCatalogNodes.size,
+        NodePaletteFilter.FAVORITES to allCatalogNodes.count { it.id in favoriteCatalogIds },
+        NodePaletteFilter.RECENT to allCatalogNodes.count { it.id in recentCatalogIds },
+        NodePaletteFilter.RUNNABLE to allCatalogNodes.count { it.status == NodeImplementationStatus.IMPLEMENTED },
+        NodePaletteFilter.PLANNED to allCatalogNodes.count { it.status == NodeImplementationStatus.PLANNED },
+      )
+    }
 
   val filteredItems =
-    remember(searchQuery, filter, selectedCategoryNumber, recentCatalogIds, favoriteCatalogIds) {
+    remember(allCatalogNodes, searchQuery, filter, recentCatalogIds, favoriteCatalogIds) {
       val q = searchQuery.trim().lowercase()
       val base =
-        NodeCategoryCatalog.items.filter { item ->
-          val matchesCategory = selectedCategoryNumber == null || item.categoryNumber == selectedCategoryNumber
+        allCatalogNodes.filter { item ->
           val matchesFilter =
             when (filter) {
               NodePaletteFilter.ALL -> true
@@ -165,19 +207,12 @@ fun NodeLibraryPanelContent(
               NodePaletteFilter.RECENT -> item.id in recentCatalogIds
               NodePaletteFilter.RUNNABLE -> item.status == NodeImplementationStatus.IMPLEMENTED
               NodePaletteFilter.PLANNED -> item.status == NodeImplementationStatus.PLANNED
-              NodePaletteFilter.TRIGGERS -> item.nodeType.isTrigger
-              NodePaletteFilter.AI_MCP ->
-                item.nodeType == WorkflowNodeType.AI_MODEL ||
-                  item.nodeType == WorkflowNodeType.AI_AGENT ||
-                  item.nodeType == WorkflowNodeType.MEMORY ||
-                  item.nodeType == WorkflowNodeType.MCP_TOOL
             }
           val matchesSearch =
             q.isEmpty() ||
               item.name.lowercase().contains(q) ||
-              item.categoryTitle.lowercase().contains(q) ||
               item.description.lowercase().contains(q)
-          matchesCategory && matchesFilter && matchesSearch
+          matchesFilter && matchesSearch
         }
       if (filter == NodePaletteFilter.RECENT) {
         val orderMap = recentCatalogIds.withIndex().associate { it.value to it.index }
@@ -187,134 +222,163 @@ fun NodeLibraryPanelContent(
       }
     }
 
-  val groupedCategories =
-    remember(filteredItems) {
-      filteredItems.groupBy { it.categoryNumber to it.categoryTitle }.toList().sortedBy { it.first.first }
-    }
-  val autoExpandAllMatches = searchQuery.isNotBlank() || filter != NodePaletteFilter.ALL || selectedCategoryNumber != null
+  // Consume leftover vertical scroll/fling deltas so downward scrolling never bubbles up
+  // to dismiss a parent bottom sheet or pan an underlying canvas.
+  val consumeOverscrollConnection =
+    remember {
+      object : NestedScrollConnection {
+        override fun onPostScroll(
+          consumed: Offset,
+          available: Offset,
+          source: NestedScrollSource,
+        ): Offset = Offset(0f, available.y)
 
-  LazyColumn(
+        override suspend fun onPostFling(
+          consumed: Velocity,
+          available: Velocity,
+        ): Velocity = Velocity(0f, available.y)
+      }
+    }
+
+  Column(
     modifier = modifier,
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    item {
+    // Compact Header: Title + Node count + Search toggle + Explicit Close
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = "Node Library",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.weight(1f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      StatusPill(label = "${filteredItems.size}", tone = PillTone.PRIMARY)
+      IconButton(
+        onClick = { showSearch = !showSearch },
+        modifier = Modifier.size(48.dp).testTag("node_palette_search_toggle"),
+      ) {
+        Icon(
+          imageVector = Icons.Default.Search,
+          contentDescription = if (showSearch) "Hide search" else "Show search",
+          tint = if (showSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      if (onClose != null) {
+        IconButton(
+          onClick = onClose,
+          modifier = Modifier.size(48.dp).testTag("node_palette_close_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.Close,
+            contentDescription = "Close Node Library",
+          )
+        }
+      }
+    }
+
+    AnimatedVisibility(visible = showSearch) {
+      OutlinedTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        placeholder = { Text("Search nodes...") },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = {
+          if (searchQuery.isNotEmpty()) {
+            IconButton(
+              onClick = { searchQuery = "" },
+              modifier = Modifier.size(48.dp).testTag("node_palette_clear_search"),
+            ) {
+              Icon(Icons.Default.Close, contentDescription = "Clear search")
+            }
+          }
+        },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("node_palette_search_input"),
+      )
+    }
+
+    if (!selectedNodeLabel.isNullOrBlank() && onAddCatalogItemWithOptions != null) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Node Library",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-          )
-          Text(
-            text = "${NodeCategoryCatalog.categories.size} Categories • ${NodeCategoryCatalog.items.size} Nodes",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        StatusPill(label = "${filteredItems.size} shown", tone = PillTone.PRIMARY)
-      }
-      Spacer(Modifier.height(8.dp))
-      OutlinedTextField(
-        value = searchQuery,
-        onValueChange = { searchQuery = it },
-        label = { Text("Search 40 node categories...") },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("node_palette_search_input"),
-      )
-      if (!selectedNodeLabel.isNullOrBlank() && onAddCatalogItemWithOptions != null) {
-        Spacer(Modifier.height(6.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "Connect from '$selectedNodeLabel'",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Switch(
-            checked = connectFromSelected,
-            onCheckedChange = { connectFromSelected = it },
-            modifier = Modifier.testTag("palette_connect_selected_switch"),
-          )
-        }
-      }
-    }
-
-    item {
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(NodePaletteFilter.entries) { f ->
-          FilterChip(
-            selected = filter == f && selectedCategoryNumber == null,
-            onClick = {
-              filter = f
-              selectedCategoryNumber = null
-            },
-            label = { Text(f.label) },
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("palette_filter_${f.name.lowercase()}"),
-          )
-        }
-      }
-    }
-
-    item {
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(NodeCategoryCatalog.categories) { cat ->
-          FilterChip(
-            selected = selectedCategoryNumber == cat.number,
-            onClick = {
-              selectedCategoryNumber = if (selectedCategoryNumber == cat.number) null else cat.number
-            },
-            label = { Text("${cat.number}. ${cat.title}", maxLines = 1) },
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-          )
-        }
-      }
-    }
-
-    if (groupedCategories.isEmpty()) {
-      item {
         Text(
-          text = "No matching nodes in this view.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.padding(vertical = 8.dp),
+          text = "Connect from '$selectedNodeLabel'",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.weight(1f),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Switch(
+          checked = connectFromSelected,
+          onCheckedChange = { connectFromSelected = it },
+          modifier = Modifier.testTag("palette_connect_selected_switch"),
         )
       }
     }
 
-    items(groupedCategories, key = { "cat_${it.first.first}" }) { (catKey, categoryItems) ->
-      val (catNumber, catTitle) = catKey
-      val isExpanded = autoExpandAllMatches || (expandedCategories[catNumber] ?: false)
-      val runnableCount = categoryItems.count { it.status == NodeImplementationStatus.IMPLEMENTED }
+    // Single-row horizontal scrollable filter bar (All, Favorites, Recent, Runnable, Planned)
+    LazyRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      items(NodePaletteFilter.entries, key = { it.name }) { f ->
+        val count = filterCounts[f] ?: 0
+        FilterChip(
+          selected = filter == f,
+          onClick = { filter = f },
+          label = { Text("${f.label} ($count)", maxLines = 1) },
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("palette_filter_${f.name.lowercase()}"),
+        )
+      }
+    }
 
-      UniversalExpandableSectionCard(
-        sectionNumber = catNumber,
-        title = catTitle,
-        subtitle = "$runnableCount runnable • ${categoryItems.size} total",
-        expanded = isExpanded,
-        onToggle = { expandedCategories[catNumber] = !isExpanded },
-        badgeText = "${categoryItems.size}",
-      ) {
-        categoryItems.forEach { item ->
-          val isFav = item.id in favoriteCatalogIds
-          val ports =
-            remember(item.nodeType) {
-              WorkflowGraphValidator.portsForNode(
-                WorkflowNode(id = "_preview_${item.id}", type = item.nodeType, label = item.name)
+    // Flat unified scrollable node list
+    LazyColumn(
+      modifier =
+        Modifier.fillMaxWidth()
+          .weight(1f)
+          .nestedScroll(consumeOverscrollConnection)
+          .testTag("node_palette_list"),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+      contentPadding = PaddingValues(top = 2.dp, bottom = 20.dp),
+    ) {
+      if (filteredItems.isEmpty()) {
+        item(key = "empty_state") {
+          LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(16.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "No matching nodes found.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+              if (searchQuery.isNotBlank() || filter != NodePaletteFilter.ALL) {
+                TextButton(
+                  onClick = {
+                    searchQuery = ""
+                    filter = NodePaletteFilter.ALL
+                  },
+                ) {
+                  Text("Show All Nodes")
+                }
+              }
             }
-          val inLabels = ports.filter { it.direction == PortDirection.INPUT }.joinToString(", ") { it.label }
-          val outLabels = ports.filter { it.direction == PortDirection.OUTPUT }.joinToString(", ") { it.label }
+          }
+        }
+      } else {
+        items(filteredItems, key = { it.id }) { item ->
+          val isFav = item.id in favoriteCatalogIds
           LwflowGlassCard(
             onClick = {
               when {
@@ -323,49 +387,28 @@ fun NodeLibraryPanelContent(
                 else -> onAddNode(item.nodeType)
               }
             },
-            modifier = Modifier.fillMaxWidth().testTag("palette_node_${item.id}"),
+            modifier =
+              Modifier.fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
+                .testTag("palette_node_${item.id}"),
           ) {
             Row(
-              modifier = Modifier.fillMaxWidth().padding(12.dp),
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               N8nNodeTypeBadge(nodeType = item.nodeType)
-              Spacer(Modifier.width(10.dp))
-              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  StatusPill(
-                    label = item.status.label,
-                    tone =
-                      if (item.status == NodeImplementationStatus.IMPLEMENTED) PillTone.SUCCESS
-                      else PillTone.WARNING,
-                  )
-                }
-                Text(
-                  text = item.description,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                  text = "In: ${inLabels.ifBlank { "Trigger" }} • Out: ${outLabels.ifBlank { "None" }}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+              Spacer(Modifier.width(12.dp))
+              Text(
+                text = item.name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              if (item.status == NodeImplementationStatus.PLANNED) {
+                Spacer(Modifier.width(8.dp))
+                StatusPill(label = item.status.label, tone = PillTone.WARNING)
               }
               IconButton(
                 onClick = { onToggleFavorite(item.id) },
@@ -382,7 +425,6 @@ fun NodeLibraryPanelContent(
         }
       }
     }
-    item { Spacer(Modifier.height(24.dp)) }
   }
 }
 
@@ -1210,11 +1252,13 @@ fun NodeInspectorContent(
                 )
               }
               initialSnapshot.catalogItem?.let { cat ->
-                Text(
-                  text = "${cat.categoryNumber}. ${cat.categoryTitle} • ${cat.name}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.primary,
-                )
+                if (!cat.name.equals(initialSnapshot.schema.displayName, ignoreCase = true)) {
+                  Text(
+                    text = cat.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
               }
               if (initialSnapshot.schema.connectionMethods.isNotEmpty()) {
                 Text(

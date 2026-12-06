@@ -342,7 +342,7 @@ fun UniversalNodeParametersSection(
     groupedBasic.forEach { (sectionTitle, sectionParams) ->
       val currentNumber = sectionIndex++
       val sectionErrors = sectionParams.count { errorsByKey.containsKey(it.key) }
-      val isExpanded = expandedSections[sectionTitle] ?: true
+      val isExpanded = expandedSections[sectionTitle] ?: false
       UniversalExpandableSectionCard(
         sectionNumber = currentNumber,
         title = sectionTitle,
@@ -350,6 +350,7 @@ fun UniversalNodeParametersSection(
         expanded = isExpanded,
         onToggle = { expandedSections[sectionTitle] = !isExpanded },
         errorCount = sectionErrors,
+        toggleTestTag = "inspector_section_toggle_$currentNumber",
       ) {
         sectionParams.forEach { param ->
           UniversalParameterField(
@@ -778,10 +779,10 @@ fun UniversalNodeSettingsTab(
     mutableStateOf(settings.timeoutMs.toString())
   }
 
-  var expandExecution by remember(schema.schemaId) { mutableStateOf(true) }
-  var expandRetry by remember(schema.schemaId) { mutableStateOf(true) }
-  var expandError by remember(schema.schemaId) { mutableStateOf(true) }
-  var expandNotes by remember(schema.schemaId) { mutableStateOf(true) }
+  var expandExecution by remember(schema.schemaId) { mutableStateOf(false) }
+  var expandRetry by remember(schema.schemaId) { mutableStateOf(false) }
+  var expandError by remember(schema.schemaId) { mutableStateOf(false) }
+  var expandNotes by remember(schema.schemaId) { mutableStateOf(false) }
 
   var sectionCounter = 1
 
@@ -798,6 +799,7 @@ fun UniversalNodeSettingsTab(
       subtitle = "Node enabled state & item emission controls",
       expanded = expandExecution,
       onToggle = { expandExecution = !expandExecution },
+      toggleTestTag = "settings_section_toggle_1",
     ) {
       N8nSettingToggleCard(
         title = "Node Enabled",
@@ -838,6 +840,7 @@ fun UniversalNodeSettingsTab(
         subtitle = "Transient failure recovery and per-step timeout guard",
         expanded = expandRetry,
         onToggle = { expandRetry = !expandRetry },
+        toggleTestTag = "settings_section_toggle_2",
       ) {
         if (caps.supportsRetryOnFail) {
           Row(
@@ -932,6 +935,7 @@ fun UniversalNodeSettingsTab(
         subtitle = "Control workflow routing if this node fails",
         expanded = expandError,
         onToggle = { expandError = !expandError },
+        toggleTestTag = "settings_section_toggle_3",
       ) {
         FieldLabelHeader(label = "Failure Handling Strategy", required = false)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -985,6 +989,7 @@ fun UniversalNodeSettingsTab(
         subtitle = "Document behavior and show subtitle on canvas",
         expanded = expandNotes,
         onToggle = { expandNotes = !expandNotes },
+        toggleTestTag = "settings_section_toggle_4",
       ) {
         FieldLabelHeader(label = "Documentation Note", required = false)
         OutlinedTextField(

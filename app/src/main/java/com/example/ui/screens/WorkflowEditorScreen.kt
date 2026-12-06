@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -297,6 +298,7 @@ fun WorkflowEditorScreen(
   var contextMenuNodeId by remember { mutableStateOf<String?>(null) }
 
   var canvasMode by remember { mutableStateOf(initialCanvasMode) }
+  var isTabletNodeLibraryExpanded by remember { mutableStateOf(false) }
   var marqueeSelectMode by remember { mutableStateOf(false) }
   var marqueeStartPx by remember { mutableStateOf<Offset?>(null) }
   var marqueeEndPx by remember { mutableStateOf<Offset?>(null) }
@@ -634,23 +636,51 @@ fun WorkflowEditorScreen(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
           val isExpandedTablet = maxWidth >= 840.dp
           Row(modifier = Modifier.fillMaxSize()) {
-            // Left Docked Node Library on Tablet/Expanded screens
+            // Left Docked Node Library on Tablet/Expanded screens (collapsed by default)
             if (isExpandedTablet) {
-              Surface(
-                tonalElevation = 2.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.width(260.dp).fillMaxHeight().testTag("tablet_docked_node_library"),
-              ) {
-                NodeLibraryPanelContent(
-                  onAddNode = onAddNode,
-                  onAddCatalogItem = onAddCatalogNode,
-                  recentCatalogIds = editorState.recentCatalogIds,
-                  favoriteCatalogIds = editorState.favoriteCatalogIds,
-                  onToggleFavorite = onToggleFavoriteCatalog,
-                  selectedNodeLabel = selectedPrimaryNode?.label,
-                  onAddCatalogItemWithOptions = onAddCatalogItemWithOptions,
-                  modifier = Modifier.fillMaxSize().padding(12.dp),
-                )
+              if (isTabletNodeLibraryExpanded) {
+                Surface(
+                  tonalElevation = 2.dp,
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                  modifier = Modifier.width(260.dp).fillMaxHeight().testTag("tablet_docked_node_library"),
+                ) {
+                  NodeLibraryPanelContent(
+                    onAddNode = onAddNode,
+                    onAddCatalogItem = onAddCatalogNode,
+                    recentCatalogIds = editorState.recentCatalogIds,
+                    favoriteCatalogIds = editorState.favoriteCatalogIds,
+                    onToggleFavorite = onToggleFavoriteCatalog,
+                    selectedNodeLabel = selectedPrimaryNode?.label,
+                    selectedNodeType = selectedPrimaryNode?.type,
+                    onAddCatalogItemWithOptions = onAddCatalogItemWithOptions,
+                    onClose = { isTabletNodeLibraryExpanded = false },
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                  )
+                }
+              } else {
+                Surface(
+                  onClick = { isTabletNodeLibraryExpanded = true },
+                  tonalElevation = 2.dp,
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                  modifier = Modifier.width(48.dp).fillMaxHeight().testTag("tablet_docked_node_library_toggle"),
+                ) {
+                  Column(
+                    modifier = Modifier.fillMaxSize().padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.ChevronRight,
+                      contentDescription = "Expand Node Library",
+                    )
+                    Icon(
+                      imageVector = Icons.Default.Add,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
               }
             }
 
@@ -1446,6 +1476,7 @@ fun WorkflowEditorScreen(
       favoriteCatalogIds = editorState.favoriteCatalogIds,
       onToggleFavorite = onToggleFavoriteCatalog,
       selectedNodeLabel = selectedPrimaryNode?.label,
+      selectedNodeType = selectedPrimaryNode?.type,
       onAddCatalogItemWithOptions =
         if (onAddCatalogItemWithOptions != null) {
           { item, connect ->

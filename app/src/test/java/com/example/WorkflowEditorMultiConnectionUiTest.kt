@@ -171,7 +171,9 @@ class WorkflowEditorMultiConnectionUiTest {
     composeRule.onNodeWithTag("inspector_tab_results").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("inspector_tab_help").performScrollTo().assertIsDisplayed()
 
-    // Multi-model section shows both bound models cleanly
+    // Multi-model section starts collapsed by default; expand it before checking bound models
+    composeRule.onNodeWithTag("agent_section_toggle_3").performScrollTo().performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithTag("agent_model_binding_e_m1").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("agent_model_binding_e_m2").performScrollTo().assertIsDisplayed()
 
