@@ -219,7 +219,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_trigger_schedule_v1",
         nodeType = WorkflowNodeType.TRIGGER_SCHEDULE,
-        displayName = "Schedule / Cron",
+        displayName = "Schedule Trigger",
         subtitle = "Runs workflow automatically on a 5-field cron schedule.",
         defaultTimeoutMs = 5000,
         parameters =
@@ -617,7 +617,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_logic_switch_v1",
         nodeType = WorkflowNodeType.LOGIC_SWITCH,
-        displayName = "Switch Branch",
+        displayName = "Switch",
         subtitle = "Routes items into case_0, case_1, ... or default branch.",
         defaultTimeoutMs = 5000,
         parameters =
@@ -728,7 +728,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_logic_loop_v1",
         nodeType = WorkflowNodeType.LOGIC_LOOP,
-        displayName = "Loop / Iterate",
+        displayName = "Loop",
         subtitle = "Iterates cleanly over array items with safety iteration limits.",
         defaultTimeoutMs = 10000,
         parameters =
@@ -781,7 +781,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_logic_wait_v1",
         nodeType = WorkflowNodeType.LOGIC_WAIT,
-        displayName = "Wait / Delay",
+        displayName = "Wait",
         subtitle = "Pauses flow execution cleanly before continuing downstream.",
         defaultTimeoutMs = 30000,
         parameters =
@@ -884,7 +884,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_data_transform_v1",
         nodeType = WorkflowNodeType.DATA_TRANSFORM,
-        displayName = "Transform / Map JSON",
+        displayName = "Transform JSON",
         subtitle = "Projects and interpolates JSON fields with {{ \$json.* }} bindings.",
         defaultTimeoutMs = 5000,
         parameters =
@@ -1231,7 +1231,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_ai_memory_v1",
         nodeType = WorkflowNodeType.MEMORY,
-        displayName = "AI Memory",
+        displayName = "Memory",
         subtitle = "Workspace- & user-isolated memory store attached to AI Agent nodes.",
         defaultTimeoutMs = 5000,
         parameters =
@@ -1346,7 +1346,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_custom_code_v1",
         nodeType = WorkflowNodeType.CUSTOM_CODE,
-        displayName = "Sandboxed Expression / Block",
+        displayName = "Custom Code",
         subtitle = "Evaluates safe JSON templates & expression rules deterministically.",
         defaultTimeoutMs = 5000,
         parameters =
@@ -1406,7 +1406,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_sub_workflow_v1",
         nodeType = WorkflowNodeType.SUB_WORKFLOW,
-        displayName = "Execute Sub-Workflow",
+        displayName = "Sub-Workflow",
         subtitle = "Invokes another saved workspace workflow cleanly with cycle protection.",
         defaultTimeoutMs = 60000,
         parameters =
@@ -1451,7 +1451,7 @@ object NodeConfigurationEngine {
       NodeSchemaDefinition(
         schemaId = "schema_error_handler_v1",
         nodeType = WorkflowNodeType.ERROR_HANDLER,
-        displayName = "Error Handler / Guard",
+        displayName = "Error Handler",
         subtitle = "Recovers failed upstream branches or acts as an approval policy gate.",
         defaultTimeoutMs = 5000,
         parameters =

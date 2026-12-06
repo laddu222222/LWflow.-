@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,10 +12,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
@@ -32,16 +36,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.domain.engine.NodeConfigurationEngine
 import com.example.domain.model.ConnectedAccount
@@ -57,6 +70,78 @@ import com.example.domain.model.WorkflowNodeType
 import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
+
+internal class TopOverscrollCollapseConnection(
+  private val scrollState: ScrollState,
+  private val thresholdPx: Float,
+  private val isExpanded: () -> Boolean,
+  private val onCollapse: () -> Unit,
+) : NestedScrollConnection {
+  var topOverscrollPx: Float = 0f
+    private set
+  var collapsedInCurrentGesture: Boolean = false
+    private set
+
+  fun reset() {
+    topOverscrollPx = 0f
+    collapsedInCurrentGesture = false
+  }
+
+  override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+    // Scrolling upward (available.y < 0 moves content toward bottom items) cancels any pending top overscroll
+    if (available.y < 0f) {
+      topOverscrollPx = 0f
+      collapsedInCurrentGesture = false
+    }
+    return Offset.Zero
+  }
+
+  override fun onPostScroll(
+    consumed: Offset,
+    available: Offset,
+    source: NestedScrollSource,
+  ): Offset {
+    if (!isExpanded()) return Offset.Zero
+
+    if (available.y > 0f) {
+      if (source != NestedScrollSource.UserInput) {
+        // Momentum flings at the top boundary must never collapse the section
+        // and are consumed at value == 0 so they cannot dismiss parent ModalBottomSheets.
+        topOverscrollPx = 0f
+        return if (scrollState.value == 0) Offset(0f, available.y) else Offset.Zero
+      }
+
+      if (scrollState.value > 0 || consumed.y > 0f) {
+        // Normal scroll returning toward first item OR the frame that reaches value == 0:
+        // hitting the top item never closes the section immediately.
+        topOverscrollPx = 0f
+        return if (scrollState.value == 0) Offset(0f, available.y) else Offset.Zero
+      }
+
+      // Already at top boundary (value == 0) and user continues dragging downward
+      if (!collapsedInCurrentGesture) {
+        topOverscrollPx += available.y
+        if (topOverscrollPx >= thresholdPx) {
+          collapsedInCurrentGesture = true
+          topOverscrollPx = 0f
+          onCollapse()
+        }
+      }
+      return Offset(0f, available.y)
+    }
+
+    if (available.y < 0f) {
+      topOverscrollPx = 0f
+    }
+    return Offset.Zero
+  }
+
+  override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+    topOverscrollPx = 0f
+    collapsedInCurrentGesture = false
+    return if (scrollState.value == 0 && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+  }
+}
 
 @Composable
 fun PlannedNodeStatusBanner(
@@ -108,9 +193,33 @@ internal fun UniversalExpandableSectionCard(
   badgeText: String? = null,
   toggleTestTag: String? = null,
   highlightBorder: Boolean = false,
+  scrollMaxHeight: Dp = 360.dp,
+  collapseThreshold: Dp = 72.dp,
   modifier: Modifier = Modifier,
   content: @Composable () -> Unit,
 ) {
+  val sectionScrollState = rememberScrollState()
+  val density = LocalDensity.current
+  val thresholdPx = with(density) { collapseThreshold.toPx() }
+  val currentExpanded by rememberUpdatedState(expanded)
+  val currentOnToggle by rememberUpdatedState(onToggle)
+  val collapseConnection =
+    remember(sectionScrollState, thresholdPx) {
+      TopOverscrollCollapseConnection(
+        scrollState = sectionScrollState,
+        thresholdPx = thresholdPx,
+        isExpanded = { currentExpanded },
+        onCollapse = { if (currentExpanded) currentOnToggle() },
+      )
+    }
+
+  LaunchedEffect(expanded) {
+    collapseConnection.reset()
+    if (!expanded && sectionScrollState.value != 0) {
+      sectionScrollState.scrollTo(0)
+    }
+  }
+
   LwflowGlassCard(
     modifier = modifier.fillMaxWidth(),
     highlightBorder = highlightBorder || errorCount > 0,
@@ -203,7 +312,13 @@ internal fun UniversalExpandableSectionCard(
 
       AnimatedVisibility(visible = expanded) {
         Column(
-          modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+          modifier =
+            Modifier.fillMaxWidth()
+              .heightIn(max = scrollMaxHeight)
+              .nestedScroll(collapseConnection)
+              .verticalScroll(sectionScrollState)
+              .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
+              .let { if (toggleTestTag != null) it.testTag("${toggleTestTag}_scroll_content") else it },
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           content()

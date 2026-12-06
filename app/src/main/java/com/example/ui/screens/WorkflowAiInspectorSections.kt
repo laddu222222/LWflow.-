@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -57,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -218,7 +221,11 @@ fun AiModelNodeInspectorSection(
       },
   ) {
     FieldLabelHeader(label = "Connection Method", required = true)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyRow(
+      modifier = Modifier.fillMaxWidth().clipToBounds(),
+      contentPadding = PaddingValues(horizontal = 2.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
       val methodItems =
         listOf(
           "model" to "Model",
@@ -230,7 +237,7 @@ fun AiModelNodeInspectorSection(
         FilterChip(
           selected = connectionMethod == methodKey,
           onClick = { onValueChange("connectionMethod", methodKey) },
-          label = { Text(methodLabel, maxLines = 1) },
+          label = { Text(methodLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
           modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("model_conn_method_$methodKey"),
         )
       }
@@ -252,13 +259,23 @@ fun AiModelNodeInspectorSection(
             )
           }
         } else {
-          LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          LazyRow(
+            modifier = Modifier.fillMaxWidth().clipToBounds(),
+            contentPadding = PaddingValues(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
             items(aiModels, key = { it.id }) { cfg ->
               FilterChip(
                 selected = selectedConfig?.id == cfg.id,
                 onClick = { onSelectAiModelConfig(cfg) },
-                label = { Text("${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})") },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("model_node_pick_cfg_${cfg.id}"),
+                label = {
+                  Text(
+                    text = "${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
+                modifier = Modifier.widthIn(max = 260.dp).defaultMinSize(minHeight = 48.dp).testTag("model_node_pick_cfg_${cfg.id}"),
               )
             }
           }
@@ -404,12 +421,17 @@ fun AiModelNodeInspectorSection(
               singleLine = true,
               modifier = Modifier.fillMaxWidth(),
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FieldLabelHeader(label = "API Format", required = false)
+            LazyRow(
+              modifier = Modifier.fillMaxWidth().clipToBounds(),
+              contentPadding = PaddingValues(horizontal = 2.dp),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
               items(AiProtocol.manualFormats(), key = { it.wireValue }) { proto ->
                 FilterChip(
                   selected = customProtocol == proto,
                   onClick = { customProtocol = proto },
-                  label = { Text(proto.displayLabel) },
+                  label = { Text(proto.displayLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                   modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 )
               }
@@ -971,6 +993,7 @@ fun AiAgentInspectorSetupSection(
     badgeText = "$totalResourceLinks",
     toggleTestTag = "agent_section_toggle_3",
   ) {
+    FieldLabelHeader(label = "Create & Connect", required = false)
     val resourceOptions =
       listOf(
         Triple("model", "Model", modelConnections.size to Icons.Default.AutoAwesome),
@@ -979,7 +1002,7 @@ fun AiAgentInspectorSetupSection(
       )
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-      val useEqualWeight = maxWidth >= 300.dp
+      val useEqualWeight = maxWidth >= 270.dp
       val rowModifier =
         if (useEqualWeight) {
           Modifier.fillMaxWidth()
@@ -990,13 +1013,14 @@ fun AiAgentInspectorSetupSection(
       Row(
         modifier = rowModifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
         resourceOptions.forEach { (tabKey, label, meta) ->
           val (count, icon) = meta
           val selected = selectedResourceTab == tabKey
           val cardModifier =
             (if (useEqualWeight) Modifier.weight(1f) else Modifier.width(96.dp))
-              .defaultMinSize(minHeight = 58.dp)
+              .height(66.dp)
               .testTag("agent_selector_$tabKey")
 
           Surface(
@@ -1017,7 +1041,7 @@ fun AiAgentInspectorSetupSection(
             Column(
               modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
               horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(4.dp),
+              verticalArrangement = Arrangement.Center,
             ) {
               Icon(
                 imageVector = icon,
@@ -1027,6 +1051,7 @@ fun AiAgentInspectorSetupSection(
                   else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
               )
+              Spacer(Modifier.height(4.dp))
               Text(
                 text = if (count > 0) "$label ($count)" else label,
                 style = MaterialTheme.typography.labelMedium,
@@ -1116,7 +1141,11 @@ fun AiAgentInspectorSetupSection(
                   )
                 }
 
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyRow(
+                  modifier = Modifier.fillMaxWidth().clipToBounds(),
+                  contentPadding = PaddingValues(horizontal = 2.dp),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                   items(AiModelRole.entries) { role ->
                     FilterChip(
                       selected = edge.settings.role == role,
@@ -1125,7 +1154,8 @@ fun AiAgentInspectorSetupSection(
                           cur.copy(settings = cur.settings.copy(role = role))
                         }
                       },
-                      label = { Text(role.label, maxLines = 1) },
+                      label = { Text(role.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                      modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     )
                   }
                 }
@@ -1271,6 +1301,29 @@ fun AiAgentInspectorSetupSection(
           onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(autoSelectModel = it)) },
           switchTestTag = "agent_autoselect_switch",
         )
+        FieldLabelHeader(label = "Preferred Routing Role", required = false)
+        LazyRow(
+          modifier = Modifier.fillMaxWidth().clipToBounds().testTag("agent_main_preferred_role_row"),
+          contentPadding = PaddingValues(horizontal = 2.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          item(key = "auto_role") {
+            FilterChip(
+              selected = routingPolicy.preferredRole == null,
+              onClick = { onRoutingPolicyChange(routingPolicy.copy(preferredRole = null)) },
+              label = { Text("Auto", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            )
+          }
+          items(AiModelRole.entries, key = { it.wireValue }) { role ->
+            FilterChip(
+              selected = routingPolicy.preferredRole == role,
+              onClick = { onRoutingPolicyChange(routingPolicy.copy(preferredRole = role)) },
+              label = { Text(role.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_main_role_${role.wireValue}"),
+            )
+          }
+        }
       }
 
       "tool" -> {
@@ -1462,7 +1515,11 @@ fun AiAgentInspectorSetupSection(
       onCheckedChange = { onRoutingPolicyChange(routingPolicy.copy(requireApproval = it)) },
       switchTestTag = "agent_require_approval_switch",
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FieldLabelHeader(label = "Iteration & Tool Call Limits", required = false)
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
       OutlinedTextField(
         value = routingPolicy.maxIterations.toString(),
         onValueChange = { v ->
@@ -1482,12 +1539,13 @@ fun AiAgentInspectorSetupSection(
         modifier = Modifier.weight(1f),
       )
     }
+    FieldLabelHeader(label = "Agent Execution Timeout (ms)", required = false)
     OutlinedTextField(
       value = routingPolicy.executionTimeoutMs.toString(),
       onValueChange = { v ->
         onRoutingPolicyChange(routingPolicy.copy(executionTimeoutMs = v.filter(Char::isDigit).toIntOrNull()?.coerceIn(1000, 300000) ?: 45000))
       },
-      label = { Text("Agent Execution Timeout (ms)") },
+      label = { Text("Timeout (ms)") },
       singleLine = true,
       modifier = Modifier.fillMaxWidth(),
     )
@@ -1621,7 +1679,35 @@ fun AiAgentInspectorSetupSection(
         label = { Text("Sub-Agent Name *") },
         singleLine = true,
         isError = activeSubAgent.name.isBlank(),
+        supportingText =
+          if (activeSubAgent.name.isBlank()) {
+            { Text("Sub-Agent Name is required.", color = MaterialTheme.colorScheme.error) }
+          } else {
+            null
+          },
         modifier = Modifier.fillMaxWidth().testTag("sub_agent_name_input"),
+      )
+      FieldLabelHeader(label = "Agent Description", required = false)
+      OutlinedTextField(
+        value = activeSubAgent.description,
+        onValueChange = { next -> updateSubAgent(activeSubAgent.id) { it.copy(description = next) } },
+        label = { Text("Agent Description") },
+        placeholder = { Text("Summarize what subtasks this specialized agent handles") },
+        minLines = 2,
+        maxLines = 4,
+        trailingIcon = {
+          AiPromptEnhanceIconButton(
+            fieldKey = "sub_${activeSubAgent.id}_description",
+            fieldLabel = "Sub-Agent Description",
+            loadingAiField = loadingAiField,
+            onClick = {
+              onTriggerCustomAiEnhance("agentDescription", activeSubAgent.description) { enhanced ->
+                updateSubAgent(activeSubAgent.id) { it.copy(description = enhanced) }
+              }
+            },
+          )
+        },
+        modifier = Modifier.fillMaxWidth().testTag("sub_agent_description_input"),
       )
       FieldLabelHeader(label = "Sub-Agent Role", required = false)
       OutlinedTextField(
@@ -1691,38 +1777,64 @@ fun AiAgentInspectorSetupSection(
       subtitle = "Model & sampling override for '${activeSubAgent.name}'",
       expanded = expSubModel,
       onToggle = { expSubModel = !expSubModel },
+      toggleTestTag = "sub_agent_section_toggle_3",
     ) {
       FieldLabelHeader(label = "Sub-Agent Model", required = false)
+      LazyRow(
+        modifier = Modifier.fillMaxWidth().clipToBounds().testTag("sub_agent_model_row"),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        item(key = "inherit_main") {
+          FilterChip(
+            selected = activeSubAgent.aiModelConfigId.isBlank(),
+            onClick = { updateSubAgent(activeSubAgent.id) { it.copy(aiModelConfigId = "") } },
+            label = { Text("Inherit Main", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("sub_agent_model_inherit"),
+          )
+        }
+        items(aiModels, key = { it.id }) { cfg ->
+          FilterChip(
+            selected = activeSubAgent.aiModelConfigId == cfg.id,
+            onClick = { updateSubAgent(activeSubAgent.id) { it.copy(aiModelConfigId = cfg.id) } },
+            label = {
+              Text(
+                text = "${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            },
+            modifier = Modifier.widthIn(max = 260.dp).defaultMinSize(minHeight = 48.dp).testTag("sub_agent_model_${cfg.id}"),
+          )
+        }
+      }
       if (aiModels.isEmpty()) {
         Text(
           text = "Inherits Main Agent's connected model (no standalone models in vault yet).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-      } else {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(aiModels, key = { it.id }) { cfg ->
-            FilterChip(
-              selected = activeSubAgent.aiModelConfigId == cfg.id,
-              onClick = { updateSubAgent(activeSubAgent.id) { it.copy(aiModelConfigId = cfg.id) } },
-              label = { Text("${cfg.effectiveDisplayName} (${cfg.resolvedProviderName})") },
-              modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-            )
-          }
-        }
       }
       FieldLabelHeader(label = "Preferred Role", required = false)
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(AiModelRole.entries) { role ->
+      LazyRow(
+        modifier = Modifier.fillMaxWidth().clipToBounds().testTag("sub_agent_preferred_role_row"),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        items(AiModelRole.entries, key = { it.wireValue }) { role ->
           FilterChip(
             selected = activeSubAgent.modelRole == role,
             onClick = { updateSubAgent(activeSubAgent.id) { it.copy(modelRole = role) } },
-            label = { Text(role.label) },
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            label = { Text(role.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("sub_agent_role_${role.wireValue}"),
           )
         }
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      FieldLabelHeader(label = "Sampling Overrides", required = false)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         OutlinedTextField(
           value = activeSubAgent.temperature?.toString().orEmpty(),
           onValueChange = { raw ->
@@ -1753,6 +1865,7 @@ fun AiAgentInspectorSetupSection(
       subtitle = "Memory scope & namespace for '${activeSubAgent.name}'",
       expanded = expSubMemory,
       onToggle = { expSubMemory = !expSubMemory },
+      toggleTestTag = "sub_agent_section_toggle_4",
     ) {
       FieldLabelHeader(label = "Memory Scope", required = false)
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1765,6 +1878,7 @@ fun AiAgentInspectorSetupSection(
           )
         }
       }
+      FieldLabelHeader(label = "Namespace", required = false)
       OutlinedTextField(
         value = activeSubAgent.memoryNamespace,
         onValueChange = { v -> updateSubAgent(activeSubAgent.id) { it.copy(memoryNamespace = v) } },
@@ -1772,6 +1886,7 @@ fun AiAgentInspectorSetupSection(
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
       )
+      FieldLabelHeader(label = "Retrieval Limit", required = false)
       OutlinedTextField(
         value = activeSubAgent.retrievalLimit.toString(),
         onValueChange = { v ->
@@ -1790,6 +1905,7 @@ fun AiAgentInspectorSetupSection(
       subtitle = "Permitted MCP Servers & tool access for '${activeSubAgent.name}'",
       expanded = expSubTools,
       onToggle = { expSubTools = !expSubTools },
+      toggleTestTag = "sub_agent_section_toggle_5",
     ) {
       if (mcpServers.isEmpty()) {
         Text(
@@ -1825,8 +1941,13 @@ fun AiAgentInspectorSetupSection(
       subtitle = "Iteration limits, timeout & output format for '${activeSubAgent.name}'",
       expanded = expSubExecution,
       onToggle = { expSubExecution = !expSubExecution },
+      toggleTestTag = "sub_agent_section_toggle_6",
     ) {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      FieldLabelHeader(label = "Sub-Agent Limits", required = false)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         OutlinedTextField(
           value = activeSubAgent.maxIterations.toString(),
           onValueChange = { v ->
@@ -2065,9 +2186,18 @@ fun ConnectionOverridesDialog(
 
         if (isModelEdge) {
           Text("Model Role", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-          LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          LazyRow(
+            modifier = Modifier.fillMaxWidth().clipToBounds(),
+            contentPadding = PaddingValues(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
             items(AiModelRole.entries) { r ->
-              FilterChip(selected = role == r, onClick = { role = r }, label = { Text(r.label) })
+              FilterChip(
+                selected = role == r,
+                onClick = { role = r },
+                label = { Text(r.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+              )
             }
           }
           ModelParametersEditorBlock(

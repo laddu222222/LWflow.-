@@ -211,6 +211,7 @@ fun NodeLibraryPanelContent(
           val matchesSearch =
             q.isEmpty() ||
               item.name.lowercase().contains(q) ||
+              item.nodeType.label.lowercase().contains(q) ||
               item.description.lowercase().contains(q)
           matchesFilter && matchesSearch
         }
@@ -408,7 +409,7 @@ fun NodeLibraryPanelContent(
               )
               if (item.status == NodeImplementationStatus.PLANNED) {
                 Spacer(Modifier.width(8.dp))
-                StatusPill(label = item.status.label, tone = PillTone.WARNING)
+                StatusPill(label = "Planned", tone = PillTone.WARNING)
               }
               IconButton(
                 onClick = { onToggleFavorite(item.id) },
@@ -491,7 +492,11 @@ fun NodeInspectorSheet(
   ) -> Unit = { _, _, _, _, _ -> },
 ) {
   val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    dragHandle = null,
+  ) {
     NodeInspectorContent(
       node = node,
       allNodes = allNodes,
@@ -821,8 +826,28 @@ fun NodeInspectorContent(
       }
     }
 
+    val consumeInspectorOverscroll =
+      remember {
+        object : NestedScrollConnection {
+          override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+          ): Offset = Offset(0f, available.y)
+
+          override suspend fun onPostFling(
+            consumed: Velocity,
+            available: Velocity,
+          ): Velocity = Velocity(0f, available.y)
+        }
+      }
+
     Column(
-      modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+      modifier =
+        Modifier.fillMaxWidth()
+          .weight(1f, fill = false)
+          .nestedScroll(consumeInspectorOverscroll)
+          .verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       // Inline AI Prompt Enhance Preview Card (Original vs Enhanced + Apply / Cancel)
@@ -830,7 +855,7 @@ fun NodeInspectorContent(
         pendingSuggestion?.let { suggestion ->
           val previewIsErrorNotice = !suggestion.isAiGenerated && suggestion.suggestedValue == pendingOriginalValue
           Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("ai_field_preview_card"),
             colors =
               CardDefaults.cardColors(
                 containerColor =
@@ -850,65 +875,33 @@ fun NodeInspectorContent(
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                  Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                  Icon(
+                    Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = if (previewIsErrorNotice) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                  )
                   Spacer(Modifier.width(6.dp))
-                  Text("AI Prompt Enhance • ${suggestion.fieldName}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                  Text(
+                    text =
+                      if (previewIsErrorNotice) "AI Prompt Enhance Unavailable"
+                      else "AI Prompt Enhance • ${suggestion.fieldName}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                  )
                 }
                 IconButton(onClick = { pendingSuggestion = null; pendingCustomApply = null }) {
-                  Icon(Icons.Default.Close, contentDescription = "Cancel AI enhancement")
+                  Icon(Icons.Default.Close, contentDescription = "Close AI enhancement")
                 }
               }
               Text(
                 text = suggestion.rationale,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                style = MaterialTheme.typography.bodySmall,
+                color =
+                  if (previewIsErrorNotice) MaterialTheme.colorScheme.onErrorContainer
+                  else MaterialTheme.colorScheme.onPrimaryContainer,
               )
-              if (pendingOriginalValue.isNotBlank()) {
-                Surface(
-                  color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                  shape = MaterialTheme.shapes.small,
-                ) {
-                  Column(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Original Prompt", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(pendingOriginalValue, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                  }
-                }
-              }
-              OutlinedTextField(
-                value = editableSuggestionValue,
-                onValueChange = { editableSuggestionValue = it },
-                label = { Text("Enhanced Prompt Preview (edit before applying)") },
-                minLines = 2,
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth().testTag("ai_field_preview_input"),
-              )
-              FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(
-                  onClick = {
-                    val accepted = editableSuggestionValue
-                    val customTarget = pendingCustomApply
-                    if (customTarget != null) {
-                      customTarget(accepted)
-                    } else {
-                      val matchedParam =
-                        NodeConfigurationEngine.visibleParameters(initialSnapshot.schema, paramValues)
-                          .firstOrNull { it.aiAssistField.equals(suggestion.fieldName, ignoreCase = true) }
-                          ?: initialSnapshot.schema.parameters.firstOrNull {
-                            it.aiAssistField.equals(suggestion.fieldName, ignoreCase = true)
-                          }
-                      if (matchedParam != null) {
-                        paramValues = paramValues + (matchedParam.key to accepted)
-                      }
-                    }
-                    pendingSuggestion = null
-                    pendingCustomApply = null
-                  },
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_field_accept_button"),
-                ) {
-                  Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(Modifier.width(4.dp))
-                  Text("Apply")
-                }
+              if (previewIsErrorNotice) {
                 OutlinedButton(
                   onClick = {
                     pendingSuggestion = null
@@ -916,7 +909,64 @@ fun NodeInspectorContent(
                   },
                   modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_field_reject_button"),
                 ) {
-                  Text("Cancel")
+                  Text("Dismiss")
+                }
+              } else {
+                if (pendingOriginalValue.isNotBlank()) {
+                  Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                    shape = MaterialTheme.shapes.small,
+                  ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                      Text("Original Prompt", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      Text(pendingOriginalValue, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    }
+                  }
+                }
+                OutlinedTextField(
+                  value = editableSuggestionValue,
+                  onValueChange = { editableSuggestionValue = it },
+                  label = { Text("Enhanced Prompt Preview (edit before applying)") },
+                  minLines = 2,
+                  maxLines = 6,
+                  modifier = Modifier.fillMaxWidth().testTag("ai_field_preview_input"),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Button(
+                    onClick = {
+                      val accepted = editableSuggestionValue
+                      val customTarget = pendingCustomApply
+                      if (customTarget != null) {
+                        customTarget(accepted)
+                      } else {
+                        val matchedParam =
+                          NodeConfigurationEngine.visibleParameters(initialSnapshot.schema, paramValues)
+                            .firstOrNull { it.aiAssistField.equals(suggestion.fieldName, ignoreCase = true) }
+                            ?: initialSnapshot.schema.parameters.firstOrNull {
+                              it.aiAssistField.equals(suggestion.fieldName, ignoreCase = true)
+                            }
+                        if (matchedParam != null) {
+                          paramValues = paramValues + (matchedParam.key to accepted)
+                        }
+                      }
+                      pendingSuggestion = null
+                      pendingCustomApply = null
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_field_accept_button"),
+                  ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Apply")
+                  }
+                  OutlinedButton(
+                    onClick = {
+                      pendingSuggestion = null
+                      pendingCustomApply = null
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_field_reject_button"),
+                  ) {
+                    Text("Cancel")
+                  }
                 }
               }
             }

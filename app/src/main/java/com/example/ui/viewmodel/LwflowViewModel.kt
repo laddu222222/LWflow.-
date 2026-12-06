@@ -2568,7 +2568,27 @@ class LwflowViewModel(
     viewModelScope.launch {
       val started = System.currentTimeMillis()
       val models = aiModels.value
-      val preferred = aiPreferences.value.defaultModelId
+      val editorSnapshot = _editorState.value
+      val nodeCfgId = node.parsedConfigObject().optString("aiModelConfigId").trim()
+      val connectedModelNode =
+        if (node.type == WorkflowNodeType.AI_AGENT) {
+          val linkedEdge =
+            editorSnapshot.connections.firstOrNull { edge ->
+              edge.enabled &&
+                edge.targetId == node.id &&
+                (edge.parsedConnectionType() == WorkflowConnectionType.AI_MODEL ||
+                  WorkflowGraphValidator.canonicalPortId(edge.effectiveTargetPort) == "ai_model")
+            }
+          linkedEdge?.let { edge -> editorSnapshot.nodes.firstOrNull { it.id == edge.sourceId } }
+        } else {
+          null
+        }
+      val linkedCfgId = connectedModelNode?.parsedConfigObject()?.optString("aiModelConfigId")?.trim().orEmpty()
+      val preferred =
+        nodeCfgId.ifBlank { linkedCfgId }
+          .ifBlank { node.endpointOrExpression.takeIf { node.type == WorkflowNodeType.AI_MODEL }.orEmpty() }
+          .ifBlank { connectedModelNode?.endpointOrExpression.orEmpty() }
+          .ifBlank { aiPreferences.value.defaultModelId }
       val privacy = aiPreferences.value.privacyRedactionEnabled
       val res =
         AiWorkflowGenerator.generateAiFieldSuggestion(
@@ -2599,7 +2619,19 @@ class LwflowViewModel(
             succeeded = false,
             latencyMs = elapsed,
           )
-          _snackbarMessage.value = err.localizedMessage ?: "Configure and connect a model in AI Models first."
+          val msg =
+            err.localizedMessage?.takeIf { it.isNotBlank() }
+              ?: "No connected AI model found. Connect a model under Model Connection or AI Models first."
+          _snackbarMessage.value = msg
+          onSuggested(
+            AiWorkflowGenerator.AiFieldSuggestion(
+              fieldName = fieldName,
+              suggestedValue = currentValue,
+              rationale = msg,
+              isAiGenerated = false,
+              sourceNote = "AI Prompt Enhance unavailable",
+            )
+          )
         },
       )
     }

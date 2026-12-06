@@ -403,6 +403,7 @@ data class AiAgentRoutingPolicy(
 data class SubAgentConfig(
   val id: String,
   val name: String,
+  val description: String = "",
   val role: String = "Specialist",
   val enabled: Boolean = true,
   val priority: Int = 0,
@@ -428,6 +429,7 @@ data class SubAgentConfig(
     JSONObject().apply {
       put("id", id)
       put("name", name)
+      put("description", description)
       put("role", role)
       put("enabled", enabled)
       put("priority", priority)
@@ -477,6 +479,7 @@ data class SubAgentConfig(
       return SubAgentConfig(
         id = id.ifBlank { "sub_${System.currentTimeMillis()}" },
         name = name.ifBlank { "Sub Agent" },
+        description = obj.optString("description"),
         role = obj.optString("role").ifBlank { "Specialist" },
         enabled = obj.optBoolean("enabled", true),
         priority = obj.optInt("priority", 0),

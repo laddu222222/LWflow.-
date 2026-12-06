@@ -1,19 +1,40 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.LwflowDatabase
 import com.example.data.local.LwflowLocalDao
 import com.example.data.remote.AutomationRepository
+import com.example.domain.engine.AiWorkflowGenerator
 import com.example.domain.engine.NodeConfigurationEngine
 import com.example.domain.engine.WorkflowEngine
+import com.example.domain.model.AiConnectionMode
+import com.example.domain.model.AiModelConfig
+import com.example.domain.model.AiModelConnectionStatus
+import com.example.domain.model.AiModelRole
+import com.example.domain.model.AiProtocol
 import com.example.domain.model.ApprovalMode
 import com.example.domain.model.ApprovalPolicyConfig
 import com.example.domain.model.ConnectedAccount
@@ -27,6 +48,7 @@ import com.example.domain.model.NodeImplementationStatus
 import com.example.domain.model.NodeParameterType
 import com.example.domain.model.NodeRuntimeSettingsValues
 import com.example.domain.model.SecretSanitizer
+import com.example.domain.model.SubAgentConfig
 import com.example.domain.model.WorkflowConnection
 import com.example.domain.model.WorkflowDocument
 import com.example.domain.model.WorkflowNode
@@ -34,6 +56,8 @@ import com.example.domain.model.WorkflowNodeType
 import com.example.domain.model.WorkflowStatus
 import com.example.ui.screens.NodeInspectorSheet
 import com.example.ui.screens.NodeLibraryPanelContent
+import com.example.ui.screens.TopOverscrollCollapseConnection
+import com.example.ui.screens.UniversalExpandableSectionCard
 import com.example.ui.screens.WorkflowEditorScreen
 import com.example.ui.theme.LWflowTheme
 import com.example.ui.viewmodel.WorkflowEditorState
@@ -848,4 +872,240 @@ class UniversalNodeConfigSystemTest {
     composeRule.onNodeWithTag("agent_selector_memory").performClick()
     composeRule.onNodeWithTag("agent_create_memory_node_button").performScrollTo().assertIsDisplayed()
   }
+
+  @Test
+  fun beginnerFriendlyNodeNamesAndSubAgentDescriptionSchemaAreConsistent() {
+    val forbiddenLegacyNames = setOf("gemini ai model", "gemini ai step", "ai agent runner")
+    WorkflowNodeType.entries.forEach { type ->
+      assertFalse(
+        "Legacy node type label '${type.label}' must not remain",
+        type.label.trim().lowercase() in forbiddenLegacyNames,
+      )
+    }
+    NodeConfigurationEngine.allSchemas().forEach { schema ->
+      assertFalse(
+        "Legacy schema displayName '${schema.displayName}' must not remain",
+        schema.displayName.trim().lowercase() in forbiddenLegacyNames,
+      )
+    }
+    NodeCategoryCatalog.items.forEach { item ->
+      assertFalse(
+        "Legacy catalog item name '${item.name}' must not remain",
+        item.name.trim().lowercase() in forbiddenLegacyNames,
+      )
+    }
+    assertEquals("AI Model", WorkflowNodeType.AI_MODEL.label)
+    assertEquals("AI Agent", WorkflowNodeType.AI_AGENT.label)
+    assertEquals("Memory", WorkflowNodeType.MEMORY.label)
+    assertEquals("Custom Code", WorkflowNodeType.CUSTOM_CODE.label)
+
+    // SubAgentConfig description JSON serialization + backward compatibility
+    val sub =
+      SubAgentConfig(
+        id = "sub_billing",
+        name = "Billing Specialist",
+        description = "Handles refund checks and invoice verification.",
+        role = "Finance",
+        modelRole = AiModelRole.FAST,
+      )
+    val parsed = SubAgentConfig.fromJson(sub.toJson())!!
+    assertEquals("Billing Specialist", parsed.name)
+    assertEquals("Handles refund checks and invoice verification.", parsed.description)
+    assertEquals(AiModelRole.FAST, parsed.modelRole)
+
+    val legacyJson = JSONObject().put("id", "sub_old").put("name", "Legacy Agent")
+    val legacyParsed = SubAgentConfig.fromJson(legacyJson)!!
+    assertEquals("", legacyParsed.description)
+  }
+
+  @Test
+  fun topOverscrollCollapseConnectionRespects3StepScrollAndIgnoresFling() {
+    val scrollState = ScrollState(initial = 100)
+    var collapseCalls = 0
+    val conn =
+      TopOverscrollCollapseConnection(
+        scrollState = scrollState,
+        thresholdPx = 100f,
+        isExpanded = { true },
+        onCollapse = { collapseCalls++ },
+      )
+
+    // Step 1: Scrolling up (moving toward bottom items, available.y < 0) keeps section open
+    conn.onPreScroll(Offset(0f, -80f), NestedScrollSource.UserInput)
+    conn.onPostScroll(consumed = Offset(0f, -80f), available = Offset.Zero, source = NestedScrollSource.UserInput)
+    assertEquals(0, collapseCalls)
+
+    // Step 2: Scrolling back down while scrollState.value > 0 keeps section open
+    conn.onPostScroll(consumed = Offset(0f, 120f), available = Offset.Zero, source = NestedScrollSource.UserInput)
+    assertEquals(0, collapseCalls)
+
+    // Reached value == 0 on this exact frame (consumed.y > 0) -> must NOT collapse!
+    val atZeroState = ScrollState(initial = 0)
+    val zeroConn =
+      TopOverscrollCollapseConnection(
+        scrollState = atZeroState,
+        thresholdPx = 100f,
+        isExpanded = { true },
+        onCollapse = { collapseCalls++ },
+      )
+    zeroConn.onPostScroll(consumed = Offset(0f, 40f), available = Offset(0f, 200f), source = NestedScrollSource.UserInput)
+    assertEquals("Hitting top boundary must never immediately close", 0, collapseCalls)
+
+    // Momentum fling (SideEffect) at value == 0 must NEVER collapse
+    zeroConn.onPostScroll(consumed = Offset.Zero, available = Offset(0f, 250f), source = NestedScrollSource.SideEffect)
+    assertEquals("Fling at top must never close section", 0, collapseCalls)
+
+    // Small downward drag below threshold (< 100px) must NOT collapse
+    zeroConn.onPostScroll(consumed = Offset.Zero, available = Offset(0f, 60f), source = NestedScrollSource.UserInput)
+    assertEquals(0, collapseCalls)
+
+    // Step 3: Continued UserInput downward drag past threshold at top boundary closes section once
+    zeroConn.onPostScroll(consumed = Offset.Zero, available = Offset(0f, 50f), source = NestedScrollSource.UserInput)
+    assertEquals(1, collapseCalls)
+  }
+
+  @Test
+  fun universalExpandableSectionScrollsAndCollapsesOnlyOnTopOverscrollDrag() {
+    composeRule.setContent {
+      LWflowTheme {
+        var expanded1 by remember { mutableStateOf(true) }
+        var expanded2 by remember { mutableStateOf(true) }
+        Column(modifier = Modifier_fillWidthPadding()) {
+          UniversalExpandableSectionCard(
+            sectionNumber = 1,
+            title = "Long Scrollable Section",
+            expanded = expanded1,
+            onToggle = { expanded1 = !expanded1 },
+            scrollMaxHeight = 200.dp,
+            collapseThreshold = 48.dp,
+            toggleTestTag = "test_sec_1",
+          ) {
+            repeat(18) { idx ->
+              Text(
+                text = "Section 1 Item $idx",
+                modifier = androidx.compose.ui.Modifier.padding(vertical = 8.dp),
+              )
+            }
+          }
+          UniversalExpandableSectionCard(
+            sectionNumber = 2,
+            title = "Sibling Section",
+            expanded = expanded2,
+            onToggle = { expanded2 = !expanded2 },
+            toggleTestTag = "test_sec_2",
+          ) {
+            Text("Sibling Section Body")
+          }
+        }
+      }
+    }
+
+    // Scroll up inside Section 1 -> reveals last item, both sections stay open
+    composeRule.onNodeWithTag("test_sec_1_scroll_content").performTouchInput {
+      swipeUp()
+      swipeUp()
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Section 1 Item 17").assertIsDisplayed()
+    composeRule.onNodeWithText("Sibling Section Body").assertIsDisplayed()
+
+    // Scroll back down to top -> returns to Item 0 while keeping Section 1 open
+    composeRule.onNodeWithTag("test_sec_1_scroll_content").performTouchInput {
+      swipeDown(startY = top + height * 0.25f, endY = top + height * 0.65f, durationMillis = 250L)
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Section 1 Item 0").assertIsDisplayed()
+
+    // Now at top boundary (value == 0), continue dragging downward -> collapses ONLY Section 1
+    composeRule.onNodeWithTag("test_sec_1_scroll_content").performTouchInput {
+      swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 300L)
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Section 1 Item 0").assertDoesNotExist()
+    // Sibling Section 2 stays open!
+    composeRule.onNodeWithText("Sibling Section Body").assertIsDisplayed()
+  }
+
+  @Test
+  fun aiAgentSubAgentDescriptionPreferredRoleAndAiEnhanceErrorNoticeWorkCleanly() {
+    val sub =
+      SubAgentConfig(
+        id = "sub_1",
+        name = "Triage Specialist",
+        description = "Classifies customer support tickets by severity.",
+        role = "Triage",
+      )
+    val agentNode =
+      WorkflowNode(
+        id = "ag_sub",
+        type = WorkflowNodeType.AI_AGENT,
+        label = "AI Agent",
+        configJson = JSONObject().put("subAgents", SubAgentConfig.toJsonArray(listOf(sub))).toString(),
+      )
+    val sampleModel =
+      AiModelConfig(
+        id = "cfg_1",
+        mode = AiConnectionMode.DIRECT_API,
+        providerId = "openai",
+        modelName = "gpt-4o-mini",
+        displayName = "GPT-4o Mini",
+        resolvedProviderName = "OpenAI",
+        resolvedProtocol = AiProtocol.OPENAI_COMPATIBLE,
+        status = AiModelConnectionStatus.CONNECTED,
+      )
+
+    composeRule.setContent {
+      LWflowTheme {
+        NodeInspectorSheet(
+          node = agentNode,
+          allNodes = listOf(agentNode),
+          connections = emptyList(),
+          aiModels = listOf(sampleModel),
+          onDismiss = {},
+          onSaveNode = {},
+          onDeleteNode = {},
+          onAddConnection = { _, _, _ -> },
+          onRemoveConnection = {},
+          onSuggestNodeField = { _, fieldName, cur, onDone ->
+            onDone(
+              AiWorkflowGenerator.AiFieldSuggestion(
+                fieldName = fieldName,
+                suggestedValue = cur,
+                rationale = "No connected AI model found. Connect a model under Model Connection or AI Models first.",
+                isAiGenerated = false,
+                sourceNote = "AI Prompt Enhance unavailable",
+              )
+            )
+          },
+        )
+      }
+    }
+
+    // Expand Main Agent Model, Tool & Memory -> verify Preferred Routing Role row
+    composeRule.onNodeWithTag("agent_section_toggle_3").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("agent_main_preferred_role_row").performScrollTo().assertIsDisplayed()
+
+    // Expand Sub-Agent Agent Instructions -> verify Agent Description field & AI Prompt Enhance error handling
+    composeRule.onNodeWithText("Agent Instructions").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("sub_agent_description_input").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("ai_suggest_sub_sub_1_description_button").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("ai_field_preview_card").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("AI Prompt Enhance Unavailable").assertIsDisplayed()
+    composeRule.onNodeWithTag("ai_field_accept_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("ai_field_reject_button").performScrollTo().performClick()
+    composeRule.waitForIdle()
+
+    // Expand Sub-Agent Model Connection -> verify Inherit Main + Model + Preferred Role rows
+    composeRule.onNodeWithTag("sub_agent_section_toggle_3").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("sub_agent_model_row").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("sub_agent_model_inherit").assertIsDisplayed()
+    composeRule.onNodeWithTag("sub_agent_preferred_role_row").performScrollTo().assertIsDisplayed()
+  }
+
+  private fun Modifier_fillWidthPadding() =
+    androidx.compose.ui.Modifier.fillMaxWidth().padding(12.dp)
 }

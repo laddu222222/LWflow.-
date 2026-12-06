@@ -695,7 +695,7 @@ fun ExecutionDetailScreen(
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           StatusPill(
-            label = if (diag.isAiGenerated) "Gemini AI Diagnosis" else "Offline Rule Diagnosis",
+            label = if (diag.isAiGenerated) "AI Diagnosis" else "Offline Rule Diagnosis",
             tone = if (diag.isAiGenerated) PillTone.PRIMARY else PillTone.NEUTRAL,
           )
           Text(diag.plainLanguageSummary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
