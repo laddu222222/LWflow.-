@@ -590,6 +590,7 @@ fun IntegrationsHubScreen(
                 data.activeWorkspace.workspaceId,
                 target.id,
                 target.name,
+                target.authType.name,
                 label,
                 scopes,
                 secret,
