@@ -578,8 +578,20 @@ fun IntegrationsHubScreen(
             linkedAccounts = connectionsByIntegration[target.id].orEmpty(),
             isConnecting = isConnectingIntegration,
             onDismiss = { connectTarget = null },
-            onSubmit = { label, secret ->
-              onConnectIntegration(data.activeWorkspace.workspaceId, target, label, secret) {
+            onTestConnection = onTestIntegrationConnection,
+            onDisconnect = { conn ->
+              connectTarget = null
+              disconnectTarget = conn
+            },
+            onSubmit = { label, secret, scopes ->
+              onConnectIntegration(
+                data.activeWorkspace.workspaceId,
+                target.id,
+                target.name,
+                label,
+                scopes,
+                secret,
+              ) {
                 connectTarget = null
                 successTarget = target.name to label
               }
@@ -602,12 +614,12 @@ fun IntegrationsHubScreen(
         disconnectTarget?.let { conn ->
           AlertDialog(
             onDismissRequest = { disconnectTarget = null },
-            title = { Text("Disconnect ${conn.displayName}?") },
+            title = { Text("Disconnect ${conn.accountLabel}?") },
             text = { Text("Workflows using this connection will pause until reconnected.") },
             confirmButton = {
               TextButton(
                 onClick = {
-                  onDisconnectIntegration(conn.connectionId, conn.displayName)
+                  onDisconnectIntegration(conn.connectionId, conn.accountLabel)
                   disconnectTarget = null
                 }
               ) { Text("Disconnect", color = MaterialTheme.colorScheme.error) }
