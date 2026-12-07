@@ -585,7 +585,7 @@ fun IntegrationsHubScreen(
               connectTarget = null
               disconnectTarget = conn
             },
-            onSubmit = { label, scopes, secret ->
+            onSubmit = { label, secret, scopes ->
               onConnectIntegration(
                 data.activeWorkspace.workspaceId,
                 target.id,
