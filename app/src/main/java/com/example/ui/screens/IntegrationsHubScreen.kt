@@ -219,9 +219,9 @@ fun IntegrationsHubScreen(
       colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
       title = {
         Column {
-          Text("App Integration Hub", fontWeight = FontWeight.Bold)
+          Text("App Plugin", fontWeight = FontWeight.Bold)
           Text(
-            text = "${IntegrationCatalog.integrations.size} connectors",
+            text = "${IntegrationCatalog.integrations.size} plugins available",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
