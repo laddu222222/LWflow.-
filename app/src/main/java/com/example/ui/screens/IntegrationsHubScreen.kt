@@ -585,12 +585,12 @@ fun IntegrationsHubScreen(
               connectTarget = null
               disconnectTarget = conn
             },
-            onSubmit = { label, secret, scopes ->
+            onSubmit = { label, scopes, secret ->
               onConnectIntegration(
                 data.activeWorkspace.workspaceId,
                 target.id,
                 target.name,
-                target.authType.name,
+                target.authType,
                 label,
                 scopes,
                 secret,
