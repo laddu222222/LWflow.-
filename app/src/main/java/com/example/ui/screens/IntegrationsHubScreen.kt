@@ -592,7 +592,7 @@ fun IntegrationsHubScreen(
                 target.name,
                 target.authType,
                 label,
-                scopes,
+                scopes.split(",").map { it.trim() }.filter { it.isNotBlank() },
                 secret,
               ) {
                 connectTarget = null
