@@ -122,6 +122,8 @@ import com.example.ui.theme.NeonViolet
 import com.example.ui.theme.NeonVioletBright
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 
 private enum class ConnectionMethod(val label: String) {
   GOOGLE_OAUTH("Google / Gmail"),
@@ -208,11 +210,20 @@ fun IntegrationsHubScreen(
   onOpenCredentialsVault: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var searchQuery by remember { mutableStateOf("") }
-  var selectedCategory by remember { mutableStateOf<IntegrationCategory?>(null) }
+  var searchQuery by rememberSaveable { mutableStateOf("") }
+  var selectedMainTab by rememberSaveable { mutableStateOf("AI Services") }
+  var selectedBrowseFilter by rememberSaveable { mutableStateOf("All Plugins") }
+  var installedPluginIds by rememberSaveable { mutableStateOf(setOf<String>()) }
+  var expandedSections by rememberSaveable { mutableStateOf(setOf("OpenAI-Compatible", "Native API", "Communication", "Social Media", "MCP Servers & Tools", "Custom Plugins")) }
+  var detailTarget by remember { mutableStateOf<IntegrationDefinition?>(null) }
   var connectTarget by remember { mutableStateOf<IntegrationDefinition?>(null) }
   var disconnectTarget by remember { mutableStateOf<ConnectedAccount?>(null) }
+  var successTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
   var statusNote by remember { mutableStateOf<String?>(null) }
+
+  val mainTabs = listOf("AI Services", "Apps", "Web", "APIs", "MCP", "Custom", "Others")
+  val browseFilters = listOf("All Plugins", "Installed", "Connected")
+  val scrollStates = remember { mainTabs.associateWith { androidx.compose.foundation.lazy.LazyListState() } }
 
   Column(modifier = modifier.fillMaxSize()) {
     TopAppBar(
@@ -243,8 +254,12 @@ fun IntegrationsHubScreen(
 
     when (dashboardState) {
       is UiState.Loading -> {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          CircularProgressIndicator()
+        LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          items(5) { LoadingSkeletonCard(height = 84.dp) }
         }
       }
       is UiState.Error -> {
@@ -254,22 +269,67 @@ fun IntegrationsHubScreen(
       }
       is UiState.Success -> {
         val data = dashboardState.data
-        val filteredCatalog = remember(searchQuery, selectedCategory) {
-          IntegrationCatalog.filter(searchQuery, selectedCategory)
-        }
         val connectionsByIntegration = remember(data.connections) {
           data.connections.groupBy { it.integrationId }
         }
         val isDark = isDarkSurfaceTheme()
+        val listState = scrollStates[selectedMainTab] ?: rememberLazyListState()
+
+        val q = searchQuery.trim().lowercase()
+        fun matchesFilter(item: IntegrationDefinition): Boolean {
+          val isConnected = connectionsByIntegration[item.id].orEmpty().isNotEmpty()
+          val isInstalled = isConnected || item.id in installedPluginIds
+          val filterOk =
+            when (selectedBrowseFilter) {
+              "Installed" -> isInstalled
+              "Connected" -> isConnected
+              else -> true
+            }
+          val queryOk =
+            q.isEmpty() ||
+              item.name.lowercase().contains(q) ||
+              item.description.lowercase().contains(q) ||
+              item.category.title.lowercase().contains(q)
+          return filterOk && queryOk
+        }
+
+        val sections: List<Triple<String, String, List<IntegrationDefinition>>> =
+          when (selectedMainTab) {
+            "AI Services" ->
+              listOf(
+                Triple("OpenAI-Compatible", "OpenAI and compatible chat/completion endpoints.", IntegrationCatalog.integrations.filter { it.id == "openai" || it.category == IntegrationCategory.AI_PROVIDERS }.filter(::matchesFilter)),
+                Triple("Native API", "Direct native provider APIs such as Google Gemini.", IntegrationCatalog.integrations.filter { it.id == "gemini" }.filter(::matchesFilter)),
+                Triple("AI Gateways", "Unified AI gateway and routing plugins.", emptyList()),
+                Triple("Cloud AI", "Managed cloud AI model services.", emptyList()),
+                Triple("Local AI", "On-device and local model runners.", emptyList()),
+                Triple("Custom Providers", "User-defined AI model endpoints.", emptyList()),
+              )
+            "Web" ->
+              listOf(Triple("Web Apps & Websites", "Browser and web automation connectors.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.BROWSER_WEB }.filter(::matchesFilter)))
+            "APIs" ->
+              listOf(Triple("API Connectors", "HTTP, REST, and webhook connectors.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.DEVELOPER_TOOLS || it.category == IntegrationCategory.CUSTOM_INTEGRATIONS }.filter(::matchesFilter)))
+            "MCP" ->
+              listOf(Triple("MCP Servers & Tools", "Connect external MCP servers (${data.mcpServers.size} configured).", emptyList()))
+            "Custom" ->
+              listOf(Triple("Custom Plugins", "Build and manage custom HTTP/webhook plugins (${data.customIntegrations.size} configured).", emptyList()))
+            "Others" ->
+              listOf(Triple("Other Plugin Types", "Additional utility and workflow plugins.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.UTILITIES }.filter(::matchesFilter)))
+            else ->
+              IntegrationCatalog.categories
+                .filter { it != IntegrationCategory.AI_PROVIDERS && it != IntegrationCategory.CUSTOM_INTEGRATIONS }
+                .map { cat -> Triple(cat.title, "Plugins in ${cat.title}.", IntegrationCatalog.integrations.filter { it.category == cat }.filter(::matchesFilter)) }
+                .filter { it.third.isNotEmpty() || selectedBrowseFilter == "All Plugins" }
+          }
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
+            state = listState,
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 136.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             statusNote?.let { note ->
-              item {
+              item(key = "status_note") {
                 Surface(
                   modifier = Modifier.fillMaxWidth(),
                   shape = RoundedCornerShape(14.dp),
@@ -281,79 +341,52 @@ fun IntegrationsHubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                   ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                      Icon(
-                        Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = if (isDark) NeonCyan else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                      )
-                      Spacer(Modifier.width(8.dp))
-                      Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                    }
+                    Text(note, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     TextButton(onClick = { statusNote = null }) { Text("Dismiss") }
                   }
                 }
               }
             }
 
-            item {
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                QuickModulePill(
-                  icon = Icons.Default.Hub,
-                  label = "MCP (${data.mcpServers.size})",
-                  onClick = onOpenMcpHub,
-                  modifier = Modifier.weight(1f).testTag("hub_mcp_button"),
-                )
-                QuickModulePill(
-                  icon = Icons.Default.Webhook,
-                  label = "HTTP (${data.customIntegrations.size})",
-                  onClick = onOpenCustomIntegrations,
-                  modifier = Modifier.weight(1f).testTag("hub_custom_button"),
-                )
-                QuickModulePill(
-                  icon = Icons.Default.AutoAwesome,
-                  label = "AI (${data.aiAgents.size})",
-                  onClick = onOpenAiAgents,
-                  modifier = Modifier.weight(1f).testTag("hub_ai_button"),
-                )
-              }
-            }
-
-            item {
+            item(key = "search_bar") {
               OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search apps or categories") },
+                placeholder = { Text("Search plugins, actions, or capabilities") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                  if (searchQuery.isNotEmpty()) {
+                    TextButton(onClick = { searchQuery = "" }) { Text("Clear") }
+                  }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().testTag("integrations_search_input"),
               )
             }
 
-            item {
+            item(key = "browse_filters") {
               LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
+                items(browseFilters, key = { it }) { filter ->
                   FilterChip(
-                    selected = selectedCategory == null,
-                    onClick = { selectedCategory = null },
-                    label = { Text("All") },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = NeonViolet.copy(alpha = if (isDark) 0.24f else 0.14f),
-                        selectedLabelColor = if (isDark) Color.White else MaterialTheme.colorScheme.primary,
-                      ),
+                    selected = selectedBrowseFilter == filter,
+                    onClick = { selectedBrowseFilter = filter },
+                    label = { Text(filter) },
                   )
                 }
-                items(IntegrationCatalog.categories) { cat ->
+              }
+            }
+
+            item(key = "main_categories") {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(mainTabs, key = { it }) { tab ->
                   FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                    label = { Text(cat.title) },
+                    selected = selectedMainTab == tab,
+                    onClick = { selectedMainTab = tab },
+                    label = { Text(tab, fontWeight = if (selectedMainTab == tab) FontWeight.Bold else FontWeight.Normal) },
                     colors =
                       FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = NeonViolet.copy(alpha = if (isDark) 0.24f else 0.14f),
+                        selectedContainerColor = NeonViolet.copy(alpha = if (isDark) 0.28f else 0.16f),
                         selectedLabelColor = if (isDark) Color.White else MaterialTheme.colorScheme.primary,
                       ),
                   )
@@ -361,80 +394,221 @@ fun IntegrationsHubScreen(
               }
             }
 
-            if (filteredCatalog.isEmpty()) {
-              item {
-                EmptyStateCard(
-                  icon = Icons.Default.Search,
-                  title = "No matching apps",
-                  message = "Clear your search or create a custom HTTP connector.",
-                  actionLabel = "Open HTTP Builder",
-                  onAction = onOpenCustomIntegrations,
-                )
+            if (selectedMainTab == "MCP") {
+              item(key = "mcp_entry") {
+                LwflowGlassCard(highlightBorder = true, modifier = Modifier.fillMaxWidth()) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text("MCP Servers & Tools", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                      Text("${data.mcpServers.size} server(s) configured", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(onClick = onOpenMcpHub) { Text("Manage MCP") }
+                  }
+                }
+              }
+            } else if (selectedMainTab == "Custom") {
+              item(key = "custom_entry") {
+                LwflowGlassCard(highlightBorder = true, modifier = Modifier.fillMaxWidth()) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text("Custom Plugins", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                      Text("${data.customIntegrations.size} custom plugin(s) configured", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(onClick = onOpenCustomIntegrations) { Text("Open Builder") }
+                  }
+                }
               }
             } else {
-              items(filteredCatalog, key = { it.id }) { def ->
-                val linkedAccounts = connectionsByIntegration[def.id].orEmpty()
-                IntegrationCatalogCard(
-                  definition = def,
-                  linkedAccounts = linkedAccounts,
-                  onConnect = { connectTarget = def },
-                )
+              val hasAnyItems = sections.any { it.third.isNotEmpty() }
+              if (!hasAnyItems && (selectedBrowseFilter != "All Plugins" || q.isNotEmpty())) {
+                item(key = "empty_plugins") {
+                  EmptyStateCard(
+                    icon = Icons.Default.Extension,
+                    title = "No matching plugins",
+                    message = if (q.isNotEmpty()) "No plugins match "$searchQuery"." else "No plugins in $selectedBrowseFilter for $selectedMainTab.",
+                    actionLabel = if (q.isNotEmpty()) "Clear Search" else "All Plugins",
+                    onAction = {
+                      if (q.isNotEmpty()) searchQuery = "" else selectedBrowseFilter = "All Plugins"
+                    },
+                  )
+                }
+              } else {
+                sections.forEach { (secTitle, secDesc, itemsList) ->
+                  val isExpanded = secTitle in expandedSections
+                  item(key = "sec_$secTitle") {
+                    LwflowGlassCard(
+                      onClick = {
+                        expandedSections = if (isExpanded) expandedSections - secTitle else expandedSections + secTitle
+                      },
+                      modifier = Modifier.fillMaxWidth(),
+                    ) {
+                      Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                          Text(secTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                          Text(secDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        StatusPill(label = "${itemsList.size}", tone = PillTone.NEUTRAL)
+                      }
+                    }
+                  }
+                  if (isExpanded) {
+                    items(itemsList, key = { "${secTitle}_${it.id}" }) { item ->
+                      val conns = connectionsByIntegration[item.id].orEmpty()
+                      val activeConn = conns.firstOrNull()
+                      val isConnected = activeConn != null
+                      val isInstalled = isConnected || item.id in installedPluginIds
+
+                      LwflowGlassCard(
+                        highlightBorder = isConnected,
+                        modifier = Modifier.fillMaxWidth().testTag("integration_card_${item.id}"),
+                      ) {
+                        Row(
+                          modifier = Modifier.fillMaxWidth().padding(14.dp),
+                          horizontalArrangement = Arrangement.SpaceBetween,
+                          verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                          Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).clickable { detailTarget = item },
+                          ) {
+                            Surface(
+                              shape = RoundedCornerShape(12.dp),
+                              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                              modifier = Modifier.size(44.dp),
+                            ) {
+                              Box(contentAlignment = Alignment.Center) {
+                                Icon(categoryIcon(item.category), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                              }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                              Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                              Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                          }
+                          Spacer(Modifier.width(10.dp))
+                          when {
+                            isConnected -> {
+                              OutlinedButton(onClick = { connectTarget = item }) {
+                                Text("Connected")
+                              }
+                            }
+                            isInstalled -> {
+                              Button(onClick = { connectTarget = item }) {
+                                Text("Connect Account")
+                              }
+                            }
+                            else -> {
+                              Button(onClick = { installedPluginIds = installedPluginIds + item.id }) {
+                                Text("Install")
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
           }
         }
 
+        detailTarget?.let { target ->
+          val activeConn = connectionsByIntegration[target.id]?.firstOrNull()
+          val isConnected = activeConn != null
+          val isInstalled = isConnected || target.id in installedPluginIds
+          ModalBottomSheet(onDismissRequest = { detailTarget = null }) {
+            Column(
+              modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Text(target.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+              StatusPill(
+                label = when {
+                  isConnected -> "Connected"
+                  isInstalled -> "Installed"
+                  else -> "Not installed"
+                },
+                tone = if (isConnected) PillTone.SUCCESS else PillTone.NEUTRAL,
+              )
+              Text(target.description, style = MaterialTheme.typography.bodyMedium)
+              Text("Auth: ${target.authType} • Scopes: ${target.requiredScopes.joinToString()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+              Button(
+                onClick = {
+                  detailTarget = null
+                  when {
+                    isConnected -> connectTarget = target
+                    isInstalled -> connectTarget = target
+                    else -> installedPluginIds = installedPluginIds + target.id
+                  }
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+              ) {
+                Text(
+                  when {
+                    isConnected -> "Manage Account"
+                    isInstalled -> "Connect Account"
+                    else -> "Install Plugin"
+                  }
+                )
+              }
+              Spacer(Modifier.height(12.dp))
+            }
+          }
+        }
+
         connectTarget?.let { target ->
-          val linkedAccounts = connectionsByIntegration[target.id].orEmpty()
           ConnectAccountSheet(
             definition = target,
-            linkedAccounts = linkedAccounts,
             isConnecting = isConnectingIntegration,
-            onDismiss = { if (!isConnectingIntegration) connectTarget = null },
-            onTestConnection = { acc ->
-              if (onTestIntegrationConnection != null) {
-                onTestIntegrationConnection(acc) { message ->
-                  statusNote = message
-                }
-              } else {
-                statusNote =
-                  if (acc.hasLocalSecret) {
-                    "${target.name} (${acc.accountLabel}): Credential stored in Keystore (${acc.authType})."
-                  } else {
-                    "${target.name} (${acc.accountLabel}): No local credential stored."
-                  }
+            onDismiss = { connectTarget = null },
+            onSubmit = { label, secret ->
+              onConnectIntegration(data.activeWorkspace.workspaceId, target, label, secret) {
+                connectTarget = null
+                successTarget = target.name to label
               }
-            },
-            onDisconnect = { acc ->
-              connectTarget = null
-              disconnectTarget = acc
-            },
-            onSubmit = { authType, label, secret ->
-              onConnectIntegration(
-                data.activeWorkspace.workspaceId,
-                target.id,
-                target.name,
-                authType,
-                label,
-                target.requiredScopes,
-                secret,
-              ) { connectTarget = null }
             },
           )
         }
 
-        disconnectTarget?.let { account ->
+        successTarget?.let { (pluginName, acctLabel) ->
+          ConnectionSuccessSheet(
+            pluginName = pluginName,
+            accountLabel = acctLabel,
+            onDone = { successTarget = null },
+            onManageAccount = {
+              successTarget = null
+              onOpenCredentialsVault()
+            },
+          )
+        }
+
+        disconnectTarget?.let { conn ->
           AlertDialog(
             onDismissRequest = { disconnectTarget = null },
-            title = { Text("Disconnect ${account.integrationName}?") },
-            text = { Text("Removes '${account.accountLabel}' and clears its encrypted credential.") },
+            title = { Text("Disconnect ${conn.displayName}?") },
+            text = { Text("Workflows using this connection will pause until reconnected.") },
             confirmButton = {
-              Button(
+              TextButton(
                 onClick = {
-                  onDisconnectIntegration(account.connectionId, account.integrationName)
+                  onDisconnectIntegration(conn.connectionId, conn.displayName)
                   disconnectTarget = null
                 }
-              ) { Text("Disconnect") }
+              ) { Text("Disconnect", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
               TextButton(onClick = { disconnectTarget = null }) { Text("Cancel") }
