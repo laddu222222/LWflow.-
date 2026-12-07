@@ -578,7 +578,9 @@ fun IntegrationsHubScreen(
             linkedAccounts = connectionsByIntegration[target.id].orEmpty(),
             isConnecting = isConnectingIntegration,
             onDismiss = { connectTarget = null },
-            onTestConnection = onTestIntegrationConnection,
+            onTestConnection = { conn ->
+              onTestIntegrationConnection?.invoke(conn) { msg -> statusNote = msg }
+            },
             onDisconnect = { conn ->
               connectTarget = null
               disconnectTarget = conn
