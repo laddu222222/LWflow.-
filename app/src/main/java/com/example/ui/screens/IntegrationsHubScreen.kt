@@ -124,6 +124,7 @@ import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.clickable
 
 private enum class ConnectionMethod(val label: String) {
   GOOGLE_OAUTH("Google / Gmail"),
@@ -259,7 +260,7 @@ fun IntegrationsHubScreen(
           contentPadding = PaddingValues(16.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          items(5) { LoadingSkeletonCard(height = 84.dp) }
+          item { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
         }
       }
       is UiState.Error -> {
@@ -288,7 +289,7 @@ fun IntegrationsHubScreen(
           val queryOk =
             q.isEmpty() ||
               item.name.lowercase().contains(q) ||
-              item.description.lowercase().contains(q) ||
+              item.summary.lowercase().contains(q) ||
               item.category.title.lowercase().contains(q)
           return filterOk && queryOk
         }
@@ -297,7 +298,7 @@ fun IntegrationsHubScreen(
           when (selectedMainTab) {
             "AI Services" ->
               listOf(
-                Triple("OpenAI-Compatible", "OpenAI and compatible chat/completion endpoints.", IntegrationCatalog.integrations.filter { it.id == "openai" || it.category == IntegrationCategory.AI_PROVIDERS }.filter(::matchesFilter)),
+                Triple("OpenAI-Compatible", "OpenAI and compatible chat/completion endpoints.", IntegrationCatalog.integrations.filter { it.id == "openai" || it.category == IntegrationCategory.AI_ML }.filter(::matchesFilter)),
                 Triple("Native API", "Direct native provider APIs such as Google Gemini.", IntegrationCatalog.integrations.filter { it.id == "gemini" }.filter(::matchesFilter)),
                 Triple("AI Gateways", "Unified AI gateway and routing plugins.", emptyList()),
                 Triple("Cloud AI", "Managed cloud AI model services.", emptyList()),
@@ -305,18 +306,18 @@ fun IntegrationsHubScreen(
                 Triple("Custom Providers", "User-defined AI model endpoints.", emptyList()),
               )
             "Web" ->
-              listOf(Triple("Web Apps & Websites", "Browser and web automation connectors.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.BROWSER_WEB }.filter(::matchesFilter)))
+              listOf(Triple("Web Apps & Websites", "Browser and web automation connectors.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.DEVOPS }.filter(::matchesFilter)))
             "APIs" ->
-              listOf(Triple("API Connectors", "HTTP, REST, and webhook connectors.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.DEVELOPER_TOOLS || it.category == IntegrationCategory.CUSTOM_INTEGRATIONS }.filter(::matchesFilter)))
+              listOf(Triple("API Connectors", "HTTP, REST, and webhook connectors.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.DEVOPS || it.category == IntegrationCategory.CUSTOM_INTEGRATIONS }.filter(::matchesFilter)))
             "MCP" ->
               listOf(Triple("MCP Servers & Tools", "Connect external MCP servers (${data.mcpServers.size} configured).", emptyList()))
             "Custom" ->
               listOf(Triple("Custom Plugins", "Build and manage custom HTTP/webhook plugins (${data.customIntegrations.size} configured).", emptyList()))
             "Others" ->
-              listOf(Triple("Other Plugin Types", "Additional utility and workflow plugins.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.UTILITIES }.filter(::matchesFilter)))
+              listOf(Triple("Other Plugin Types", "Additional utility and workflow plugins.", IntegrationCatalog.integrations.filter { it.category == IntegrationCategory.PRODUCTIVITY }.filter(::matchesFilter)))
             else ->
               IntegrationCatalog.categories
-                .filter { it != IntegrationCategory.AI_PROVIDERS && it != IntegrationCategory.CUSTOM_INTEGRATIONS }
+                .filter { it != IntegrationCategory.AI_ML && it != IntegrationCategory.CUSTOM_INTEGRATIONS }
                 .map { cat -> Triple(cat.title, "Plugins in ${cat.title}.", IntegrationCatalog.integrations.filter { it.category == cat }.filter(::matchesFilter)) }
                 .filter { it.third.isNotEmpty() || selectedBrowseFilter == "All Plugins" }
           }
@@ -433,7 +434,7 @@ fun IntegrationsHubScreen(
                   EmptyStateCard(
                     icon = Icons.Default.Extension,
                     title = "No matching plugins",
-                    message = if (q.isNotEmpty()) "No plugins match "$searchQuery"." else "No plugins in $selectedBrowseFilter for $selectedMainTab.",
+                    message = if (q.isNotEmpty()) "No plugins match $searchQuery." else "No plugins in $selectedBrowseFilter for $selectedMainTab.",
                     actionLabel = if (q.isNotEmpty()) "Clear Search" else "All Plugins",
                     onAction = {
                       if (q.isNotEmpty()) searchQuery = "" else selectedBrowseFilter = "All Plugins"
@@ -490,13 +491,13 @@ fun IntegrationsHubScreen(
                               modifier = Modifier.size(44.dp),
                             ) {
                               Box(contentAlignment = Alignment.Center) {
-                                Icon(categoryIcon(item.category), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Default.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                               }
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                               Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                              Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                              Text(item.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                           }
                           Spacer(Modifier.width(10.dp))
@@ -545,7 +546,7 @@ fun IntegrationsHubScreen(
                 },
                 tone = if (isConnected) PillTone.SUCCESS else PillTone.NEUTRAL,
               )
-              Text(target.description, style = MaterialTheme.typography.bodyMedium)
+              Text(target.summary, style = MaterialTheme.typography.bodyMedium)
               Text("Auth: ${target.authType} • Scopes: ${target.requiredScopes.joinToString()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
               Button(
                 onClick = {
@@ -574,6 +575,7 @@ fun IntegrationsHubScreen(
         connectTarget?.let { target ->
           ConnectAccountSheet(
             definition = target,
+            linkedAccounts = connectionsByIntegration[target.id].orEmpty(),
             isConnecting = isConnectingIntegration,
             onDismiss = { connectTarget = null },
             onSubmit = { label, secret ->
