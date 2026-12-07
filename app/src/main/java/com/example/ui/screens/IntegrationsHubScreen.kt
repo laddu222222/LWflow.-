@@ -984,6 +984,68 @@ private fun ConnectAccountSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun ConnectionSuccessSheet(
+  pluginName: String,
+  accountLabel: String,
+  onDone: () -> Unit,
+  onManageAccount: () -> Unit,
+) {
+  ModalBottomSheet(onDismissRequest = onDone) {
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .navigationBarsPadding()
+          .padding(horizontal = 24.dp, vertical = 16.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Default.CheckCircle,
+        contentDescription = "Connected",
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(48.dp),
+      )
+      Text(
+        text = "Connected Successfully",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+      )
+      Text(
+        text = pluginName,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+      )
+      if (accountLabel.isNotBlank()) {
+        Text(
+          text = "Account: $accountLabel",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      StatusPill(label = "Connected", tone = PillTone.SUCCESS)
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        OutlinedButton(
+          onClick = onManageAccount,
+          modifier = Modifier.weight(1f).height(48.dp),
+        ) {
+          Text("Manage Account")
+        }
+        Button(
+          onClick = onDone,
+          modifier = Modifier.weight(1f).height(48.dp),
+        ) {
+          Text("Done")
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun CredentialsVaultScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   onBack: () -> Unit,
