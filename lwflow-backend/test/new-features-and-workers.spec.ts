@@ -51,6 +51,7 @@ describe('Prisma Persistence, Background Worker Fleet & New API Endpoints', () =
           return {};
         }),
       } as unknown as PrismaClientLike['workflowVersion'],
+      workflowConnection: {} as PrismaClientLike['workflowConnection'],
       workflowExecution: {
         upsert: vi.fn(async (args: Record<string, unknown>) => {
           expect(args.create).toHaveProperty('triggerPayloadJson');
