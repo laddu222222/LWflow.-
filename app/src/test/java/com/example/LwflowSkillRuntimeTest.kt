@@ -1,15 +1,19 @@
 package com.example
 
+import android.app.Application
 import com.example.domain.engine.LwflowSkillRuntime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 
+@RunWith(RobolectricTestRunner::class)
 class LwflowSkillRuntimeTest {
   private val registryJson by lazy {
-    File("src/main/assets/skills.registry.json").readText()
+    RuntimeEnvironment.getApplication<Application>().assets.open("skills.registry.json").bufferedReader().use { it.readText() }
   }
 
   @Test
