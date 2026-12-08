@@ -73,7 +73,7 @@ const KEYWORDS: Record<string, string[]> = {
   'deployment-devops': ['deploy', 'deployment', 'ci', 'cd', 'build', 'release'],
   documentation: ['documentation', 'readme', 'docs'],
   'project-audit': ['audit', 'review code', 'inspect repository', 'project review'],
-  'trigger-management': ['trigger', 'webhook event', 'polling', 'app event'],
+  'trigger-management': ['trigger', 'webhook', 'polling', 'app event'],
   'data-transformation': ['transform', 'mapping', 'filter', 'normalize', 'convert data'],
   'workflow-scheduling': ['schedule', 'cron', 'recurring', 'timezone', 'delay'],
   'queue-background-jobs': ['queue', 'background job', 'async job', 'parallel job'],
