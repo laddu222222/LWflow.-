@@ -314,7 +314,7 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
 
     const writes: string[] = [];
     const memoryAccessor = {
-      read: async (scopeKey: string) => (scopeKey.startsWith('ws_tenant_a::user_1::') ? ['prior-note'] : []),
+      read: async (scopeKey: string) => (scopeKey.startsWith('ws_tenant_a:user_1:') ? ['prior-note'] : []),
       write: async (scopeKey: string, entry: string) => {
         writes.push(`${scopeKey}=>${entry}`);
       },
@@ -354,6 +354,6 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
       }),
     });
     expect(resumed.status).toBe('SUCCEEDED');
-    expect(writes.some((w) => w.startsWith('ws_tenant_a::user_1::support=>'))).toBe(true);
+    expect(writes.some((w) => w.startsWith('ws_tenant_a:user_1:support=>'))).toBe(true);
   });
 });
