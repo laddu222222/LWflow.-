@@ -12,7 +12,7 @@
     "total": 30
   },
   "activationPolicy": "Select skills by activation context. The master skill coordinates engineering work. AI Chat and Workflow AI are separate product modes; plugin actions are governed by Security & Approval.",
-  "runtimeStatus": "definitions-only; runtime loading and invocation wiring are not included in this pack",
+  "runtimeStatus": "runtime-integrated; backend registry loader, task-based selection, AI Agent and Workflow AI prompt injection, and authenticated skill catalog endpoint added; automated verification pending",
   "skills": [
     {
       "id": "lwflow-master",
