@@ -32,16 +32,16 @@ describe('Visual Workflow Canvas, Build with AI Studio & Port-Aware Graph APIs',
       saveAsDraft: false,
     });
 
-    expect(generated.draft.nodes.some((n) => n.type === 'ai_agent')).toBe(true);
-    expect(generated.draft.nodes.some((n) => n.type === 'ai_model')).toBe(true);
-    expect(generated.draft.nodes.some((n) => n.type === 'ai_memory')).toBe(true);
+    expect(generated.preview.nodes.some((n) => n.type === 'ai_agent')).toBe(true);
+    expect(generated.preview.nodes.some((n) => n.type === 'ai_model')).toBe(true);
+    expect(generated.preview.nodes.some((n) => n.type === 'ai_memory')).toBe(true);
     expect(
-      generated.draft.connections.some(
+      generated.preview.connections.some(
         (c) => c.connectionType === 'ai_model' && c.targetInputPort === 'ai_model',
       ),
     ).toBe(true);
     expect(
-      generated.draft.connections.some(
+      generated.preview.connections.some(
         (c) => c.connectionType === 'ai_memory' && c.targetInputPort === 'ai_memory',
       ),
     ).toBe(true);
@@ -96,18 +96,18 @@ describe('Visual Workflow Canvas, Build with AI Studio & Port-Aware Graph APIs',
       workflowId: wf.id,
       instruction: 'Add Slack notification and error handler',
       previewOnly: true,
-      nodes: wf.nodes,
-      connections: wf.connections,
+      providerKey: 'gemini',
+      nodes: wf.activeVersion?.nodes ?? [],
+      connections: wf.activeVersion?.connections ?? [],
     });
 
-    expect(preview.previewOnly).toBe(true);
-    expect(preview.applied).toBe(false);
-    expect(preview.diff.addedNodeIds.length).toBeGreaterThan(0);
+    expect(preview.persisted).toBe(false);
+    expect(preview.requiresApproval).toBe(true);
+    expect(preview.diff.addedNodes.length).toBeGreaterThan(0);
 
     // Verify stored workflow on server was NOT mutated by previewOnly call
     const reloaded = workflows.getWorkflow(wsId, wf.id);
-    expect(reloaded.nodes).toHaveLength(2);
-    expect(reloaded.activeVersion).toBe(1);
+    expect(reloaded.activeVersion?.nodes).toHaveLength(2);
   });
 
   it('3. explainWorkflow and optimizeWorkflow summarize graph and identify resilience improvements', async () => {
@@ -150,9 +150,9 @@ describe('Visual Workflow Canvas, Build with AI Studio & Port-Aware Graph APIs',
 
     const explained = await ai.explainWorkflow({
       workspaceId: wsId,
-      workflowName: 'CRM Sync',
       nodes,
       connections: conns,
+      providerKey: 'gemini',
     });
     expect(explained.stepByStep.length).toBe(2);
     expect(explained.risks.length).toBeGreaterThan(0);
@@ -163,8 +163,8 @@ describe('Visual Workflow Canvas, Build with AI Studio & Port-Aware Graph APIs',
       nodes,
       connections: conns,
     });
-    expect(optimized.suggestions.length).toBeGreaterThan(0);
-    expect(optimized.suggestions.some((s) => s.title.toLowerCase().includes('error'))).toBe(true);
+    expect(optimized.recommendations.length).toBeGreaterThan(0);
+    expect(optimized.recommendations.some((s) => s.title.toLowerCase().includes('error'))).toBe(true);
   });
 
   it('4. exports secret-stripped schemaVersion 2 JSON and imports legacy/v2 drafts cleanly', async () => {
@@ -192,16 +192,16 @@ describe('Visual Workflow Canvas, Build with AI Studio & Port-Aware Graph APIs',
     const exported = workflows.exportWorkflow(wsId, created.id);
     expect(exported.schemaVersion).toBe(2);
     expect(JSON.stringify(exported)).not.toContain('sk-should-be-stripped-on-export');
-    expect(exported.nodes[0].config.safeFlag).toBe(true);
+    expect(exported.workflow.nodes[0].config.safeFlag).toBe(true);
 
     const imported = await workflows.importWorkflow({
       workspaceId: wsId,
       actorUserId: userId,
-      payload: exported,
+      payload: { schemaVersion: exported.schemaVersion, ...exported.workflow },
     });
-    expect(imported.status).toBe('draft');
-    expect(imported.name).toContain('Imported');
-    expect(imported.nodes).toHaveLength(1);
+    expect(imported.workflow.status).toBe('draft');
+    expect(imported.workflow.name).toContain('Imported');
+    expect(imported.workflow.activeVersion?.nodes).toHaveLength(1);
   });
 
   it('5. execution engine stamps ISO startedAt and finishedAt timestamps on every step', async () => {
