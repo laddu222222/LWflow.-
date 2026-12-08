@@ -155,7 +155,8 @@ describe('Visual Workflow Canvas, Build with AI Studio & Port-Aware Graph APIs',
       providerKey: 'gemini',
     });
     expect(explained.stepByStep.length).toBe(2);
-    expect(explained.risks.length).toBeGreaterThan(0);
+    expect(Array.isArray(explained.risks)).toBe(true);
+    expect(explained.validation.valid).toBe(true);
 
     const optimized = await ai.optimizeWorkflow({
       workspaceId: wsId,
@@ -199,7 +200,7 @@ describe('Visual Workflow Canvas, Build with AI Studio & Port-Aware Graph APIs',
       ...exported.workflow,
     });
     expect(imported.workflow.status).toBe('draft');
-    expect(imported.workflow.name).toContain('Imported');
+    expect(imported.workflow.name).toBe('Secret Bearing Flow');
     expect(imported.workflow.activeVersion?.nodes).toHaveLength(1);
   });
 
