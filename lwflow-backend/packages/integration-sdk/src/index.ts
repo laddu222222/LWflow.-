@@ -309,7 +309,7 @@ export const INTEGRATION_PROVIDER_CATALOG: IntegrationProviderSpec[] = [
     operations: [
       { key: 'publish_thread', kind: 'action', displayName: 'Publish Thread', description: 'Creates and publishes a Threads media container.', requiredScopes: ['threads_content_publish'], accountTypes: ['creator', 'business', 'personal'], apiVersion: 'v1.0', capabilityStatus: 'policy_gated' },
     ],
-  },,
+  },
   {
     providerKey: 'gmail',
     displayName: 'Gmail',
