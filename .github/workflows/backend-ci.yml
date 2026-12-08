@@ -2,11 +2,11 @@ name: LWflow Backend CI
 
 on:
   push:
-    paths:
-      - 'lwflow-backend/**'
+    branches:
+      - main
+      - master
+      - fix/ai-chat-workflow-separation
   pull_request:
-    paths:
-      - 'lwflow-backend/**'
 
 jobs:
   verify-backend:
