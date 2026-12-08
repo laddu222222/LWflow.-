@@ -122,6 +122,12 @@ export class IntegrationsService {
     url.searchParams.set('state', stateToken);
     url.searchParams.set('redirect_uri', input.redirectUri);
     url.searchParams.set('scope', scopes.join(' '));
+    // Google requires offline access to issue refresh tokens for server-side
+    // integrations. Request explicit consent only for the Google OAuth flow.
+    if (input.providerKey === 'gmail' || input.providerKey === 'youtube') {
+      url.searchParams.set('access_type', 'offline');
+      url.searchParams.set('prompt', 'consent');
+    }
     if (spec.oauthConfig.pkceRequired) {
       url.searchParams.set('code_challenge', codeChallenge);
       url.searchParams.set('code_challenge_method', 'S256');
