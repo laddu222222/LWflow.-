@@ -85,6 +85,8 @@ import com.example.domain.model.WorkflowStatus
 import com.example.ui.components.FloatingGlassBottomBar
 import com.example.ui.components.LWflowNavigationDrawer
 import com.example.ui.components.LwflowGlassCanvas
+import com.example.data.catalog.IntegrationCatalog
+import com.example.ui.screens.ActionsLibraryScreen
 import com.example.ui.screens.AiAgentsScreen
 import com.example.ui.screens.AiChatHistoryScreen
 import com.example.ui.screens.AiChatScreen
@@ -99,14 +101,19 @@ import com.example.ui.screens.AiWorkflowHistoryScreen
 import com.example.ui.screens.AiWorkspaceHubScreen
 import com.example.ui.screens.ApprovalsCenterScreen
 import com.example.ui.screens.ChromeAutomationScreen
+import com.example.ui.screens.ConnectAccountScreen
+import com.example.ui.screens.ConnectionSuccessScreen
 import com.example.ui.screens.CredentialsVaultScreen
 import com.example.ui.screens.CustomIntegrationsScreen
 import com.example.ui.screens.DeveloperToolsScreen
 import com.example.ui.screens.ExecutionDetailScreen
 import com.example.ui.screens.ExecutionsScreen
 import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.InstalledPluginsScreen
 import com.example.ui.screens.IntegrationsHubScreen
 import com.example.ui.screens.McpHubScreen
+import com.example.ui.screens.PluginDetailsScreen
+import com.example.ui.screens.PluginOptionsSheet
 import com.example.ui.screens.PromptEnhancerScreen
 import com.example.ui.screens.SupportAndInfoScreen
 import com.example.ui.screens.TeamAndGovernanceScreen
@@ -147,6 +154,11 @@ object LwflowRoutes {
   const val MCP_HUB = "mcp_hub"
   const val CUSTOM_INTEGRATIONS = "custom_integrations"
   const val CREDENTIALS = "credentials"
+  const val INSTALLED_PLUGINS = "installed_plugins"
+  const val ACTIONS_LIBRARY = "actions_library"
+  const val PLUGIN_DETAILS = "plugin_details/{pluginId}"
+  const val PLUGIN_CONNECT = "plugin_connect/{pluginId}"
+  const val PLUGIN_SUCCESS = "plugin_success/{pluginId}?accountLabel={accountLabel}"
   const val TEAM_GOVERNANCE = "team_governance"
   const val DEVELOPER_TOOLS = "developer_tools"
   const val TERMINAL = "terminal"
@@ -155,6 +167,10 @@ object LwflowRoutes {
   const val EXECUTION_DETAIL = "execution/{executionId}"
 
   fun executionDetail(executionId: String) = "execution/$executionId"
+  fun pluginDetails(pluginId: String) = "plugin_details/$pluginId"
+  fun pluginConnect(pluginId: String) = "plugin_connect/$pluginId"
+  fun pluginSuccess(pluginId: String, accountLabel: String) =
+    "plugin_success/$pluginId?accountLabel=${android.net.Uri.encode(accountLabel)}"
 }
 
 data class PrimaryTab(
@@ -172,7 +188,7 @@ val primaryTabs =
     PrimaryTab(LwflowRoutes.HOME, "Home", "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
     PrimaryTab(LwflowRoutes.WORKFLOWS, "Workflows", "Workflows", Icons.Filled.AccountTree, Icons.Outlined.AccountTree),
     PrimaryTab(LwflowRoutes.AI_HUB, "AI", "AI", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
-    PrimaryTab(LwflowRoutes.INTEGRATIONS, "App Plugin", "App Plugin", Icons.Filled.Extension, Icons.Outlined.Extension),
+    PrimaryTab(LwflowRoutes.INTEGRATIONS, "App Plugin", "App Integration", Icons.Filled.Extension, Icons.Outlined.Extension),
     PrimaryTab(LwflowRoutes.CHROME, "Chrome", "Chrome", Icons.Filled.Language, Icons.Outlined.Language),
     PrimaryTab(LwflowRoutes.TERMINAL, "Terminal", "Terminal", Icons.Filled.Terminal, Icons.Outlined.Terminal),
   )
@@ -318,6 +334,9 @@ private fun LwflowMainShell(
   val isSyncingMcp by viewModel.isSyncingMcp.collectAsStateWithLifecycle()
   val syncingMcpServerId by viewModel.syncingMcpServerId.collectAsStateWithLifecycle()
   val isConnectingIntegration by viewModel.isConnectingIntegration.collectAsStateWithLifecycle()
+  val installedPluginIds by viewModel.installedPluginIds.collectAsStateWithLifecycle()
+  val installingPluginIds by viewModel.installingPluginIds.collectAsStateWithLifecycle()
+  val pluginLogs by viewModel.pluginLogs.collectAsStateWithLifecycle()
   val isSavingCustomConnector by viewModel.isSavingCustomConnector.collectAsStateWithLifecycle()
   val isSavingAiAgent by viewModel.isSavingAiAgent.collectAsStateWithLifecycle()
   val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
@@ -334,6 +353,7 @@ private fun LwflowMainShell(
   val aiUsageStats by viewModel.aiUsageStats.collectAsStateWithLifecycle()
   val aiPreferences by viewModel.aiPreferences.collectAsStateWithLifecycle()
   val aiChatMessages by viewModel.aiChatMessages.collectAsStateWithLifecycle()
+  val chatTasksById by viewModel.chatTasksById.collectAsStateWithLifecycle()
   val isSendingAiChat by viewModel.isSendingAiChat.collectAsStateWithLifecycle()
   val testingAiModelId by viewModel.testingAiModelId.collectAsStateWithLifecycle()
   val testingConnectionMode by viewModel.testingConnectionMode.collectAsStateWithLifecycle()
@@ -369,6 +389,7 @@ private fun LwflowMainShell(
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
   var openTemplatesRequested by remember { mutableStateOf(false) }
   var pendingCreatorDraftPrompt by remember { mutableStateOf("") }
+  var optionsSheetPluginId by remember { mutableStateOf<String?>(null) }
 
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(snackbarMessage) {
@@ -387,7 +408,10 @@ private fun LwflowMainShell(
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = backStackEntry?.destination?.route
-  val showPrimaryChrome = currentRoute in primaryTabs.map { it.route }
+  val showPrimaryChrome =
+    currentRoute in primaryTabs.map { it.route } || currentRoute == LwflowRoutes.INSTALLED_PLUGINS
+  val activeTabRoute =
+    if (currentRoute == LwflowRoutes.INSTALLED_PLUGINS) LwflowRoutes.INTEGRATIONS else currentRoute
 
   fun navigateTab(route: String) {
     navController.navigate(route) {
@@ -461,7 +485,7 @@ private fun LwflowMainShell(
             if (showPrimaryChrome && !useRail && !WindowInsets.isImeVisible) {
               FloatingGlassBottomBar(
                 tabs = primaryTabs,
-                currentRoute = currentRoute,
+                currentRoute = activeTabRoute,
                 onSelectTab = ::navigateTab,
               )
             }
@@ -471,7 +495,7 @@ private fun LwflowMainShell(
             if (showPrimaryChrome && useRail) {
               NavigationRail(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)) {
                 primaryTabs.forEach { tab ->
-                  val selected = currentRoute == tab.route
+                  val selected = activeTabRoute == tab.route
                   NavigationRailItem(
                     selected = selected,
                     onClick = { navigateTab(tab.route) },
@@ -596,6 +620,27 @@ private fun LwflowMainShell(
                     onBack = null,
                     onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
                     directKeyHint = directApiState.savedKeyHint,
+                    dashboardState = dashboardState,
+                    aiPreferences = aiPreferences,
+                    aiUsageStats = aiUsageStats,
+                    onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
+                    chatTasksById = chatTasksById,
+                    onInstallPlugin = viewModel::installPluginFromChat,
+                    onConnectPluginAccount = { taskId, pluginId ->
+                      viewModel.beginConnectAccountFromChat(taskId, pluginId)
+                      navController.navigate(LwflowRoutes.pluginConnect(pluginId)) { launchSingleTop = true }
+                    },
+                    onAllowPluginPermissions = viewModel::allowPluginPermissionsFromChat,
+                    onSubmitTaskClarification = viewModel::submitClarificationFromChat,
+                    onApproveTaskProposal = viewModel::approveProposalAndRunFromChat,
+                    onEditTaskWorkflow = { taskId ->
+                      viewModel.editChatTaskInWorkflowEditor(taskId) {
+                        navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                      }
+                    },
+                    onResolveTaskApproval = viewModel::resolveChatExecutionApproval,
+                    onRetryTask = viewModel::retryChatTaskFromChat,
+                    onCancelTask = viewModel::cancelChatTaskFromChat,
                   )
                 }
 
@@ -622,15 +667,179 @@ private fun LwflowMainShell(
                 composable(LwflowRoutes.INTEGRATIONS) {
                   IntegrationsHubScreen(
                     dashboardState = dashboardState,
-                    isConnectingIntegration = isConnectingIntegration,
-                    onConnectIntegration = viewModel::connectIntegration,
-                    onDisconnectIntegration = viewModel::disconnectIntegration,
-                    onTestIntegrationConnection = viewModel::verifyIntegrationConnection,
+                    installedPluginIds = installedPluginIds,
+                    installingPluginIds = installingPluginIds,
+                    onInstallPlugin = { pluginId, pluginName ->
+                      viewModel.installPlugin(pluginId, pluginName)
+                    },
+                    onOpenPluginDetails = { def ->
+                      navController.navigate(LwflowRoutes.pluginDetails(def.id)) { launchSingleTop = true }
+                    },
+                    onOpenConnectPlugin = { def ->
+                      navController.navigate(LwflowRoutes.pluginConnect(def.id)) { launchSingleTop = true }
+                    },
+                    onOpenPluginOptions = { def ->
+                      optionsSheetPluginId = def.id
+                    },
+                    onOpenInstalledPlugins = {
+                      navController.navigate(LwflowRoutes.INSTALLED_PLUGINS) { launchSingleTop = true }
+                    },
+                    onOpenActionsLibrary = {
+                      navController.navigate(LwflowRoutes.ACTIONS_LIBRARY) { launchSingleTop = true }
+                    },
                     onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
                     onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
-                    onOpenAiAgents = { navigateTab(LwflowRoutes.AI_HUB) },
                     onOpenCredentialsVault = { navController.navigate(LwflowRoutes.CREDENTIALS) { launchSingleTop = true } },
                   )
+                }
+
+                composable(LwflowRoutes.INSTALLED_PLUGINS) {
+                  val snapshot = (dashboardState as? UiState.Success)?.data
+                  InstalledPluginsScreen(
+                    installedPluginIds = installedPluginIds,
+                    connections = snapshot?.connections.orEmpty(),
+                    onBack = { navController.popBackStack() },
+                    onOpenDetails = { def ->
+                      navController.navigate(LwflowRoutes.pluginDetails(def.id)) { launchSingleTop = true }
+                    },
+                    onOpenConnect = { def ->
+                      navController.navigate(LwflowRoutes.pluginConnect(def.id)) { launchSingleTop = true }
+                    },
+                    onOpenOptions = { def -> optionsSheetPluginId = def.id },
+                    onBrowseStore = { navigateTab(LwflowRoutes.INTEGRATIONS) },
+                  )
+                }
+
+                composable(LwflowRoutes.ACTIONS_LIBRARY) {
+                  val snapshot = (dashboardState as? UiState.Success)?.data
+                  val wsId = snapshot?.activeWorkspace?.workspaceId ?: "ws_default"
+                  ActionsLibraryScreen(
+                    installedPluginIds = installedPluginIds,
+                    connections = snapshot?.connections.orEmpty(),
+                    onBack = { navController.popBackStack() },
+                    onAddAction = { entry ->
+                      viewModel.addPluginActionToWorkflow(
+                        workspaceId = wsId,
+                        pluginId = entry.definition.id,
+                        pluginName = entry.definition.name,
+                        actionName = entry.actionName,
+                        actionId = entry.actionId,
+                      ) {
+                        navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                      }
+                    },
+                    onOpenPluginDetails = { def ->
+                      navController.navigate(LwflowRoutes.pluginDetails(def.id)) { launchSingleTop = true }
+                    },
+                  )
+                }
+
+                composable(
+                  route = LwflowRoutes.PLUGIN_DETAILS,
+                  arguments = listOf(navArgument("pluginId") { type = NavType.StringType }),
+                ) { entry ->
+                  val pluginId = entry.arguments?.getString("pluginId").orEmpty()
+                  val def = IntegrationCatalog.integrations.firstOrNull { it.id == pluginId }
+                  val snapshot = (dashboardState as? UiState.Success)?.data
+                  val wsId = snapshot?.activeWorkspace?.workspaceId ?: "ws_default"
+                  if (def == null) {
+                    LaunchedEffect(Unit) { navController.popBackStack() }
+                  } else {
+                    val linked = snapshot?.connections.orEmpty().filter { it.integrationId == def.id }
+                    val isInstalled = def.id in installedPluginIds || linked.isNotEmpty()
+                    PluginDetailsScreen(
+                      definition = def,
+                      linkedAccounts = linked,
+                      isInstalled = isInstalled,
+                      isInstalling = def.id in installingPluginIds,
+                      onBack = { navController.popBackStack() },
+                      onInstall = { viewModel.installPlugin(def.id, def.name) },
+                      onOpenConnect = {
+                        navController.navigate(LwflowRoutes.pluginConnect(def.id)) { launchSingleTop = true }
+                      },
+                      onOpenOptions = { optionsSheetPluginId = def.id },
+                      onAddActionToWorkflow = { actionName, actionId ->
+                        viewModel.addPluginActionToWorkflow(
+                          workspaceId = wsId,
+                          pluginId = def.id,
+                          pluginName = def.name,
+                          actionName = actionName,
+                          actionId = actionId,
+                        ) {
+                          navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                        }
+                      },
+                    )
+                  }
+                }
+
+                composable(
+                  route = LwflowRoutes.PLUGIN_CONNECT,
+                  arguments = listOf(navArgument("pluginId") { type = NavType.StringType }),
+                ) { entry ->
+                  val pluginId = entry.arguments?.getString("pluginId").orEmpty()
+                  val def = IntegrationCatalog.integrations.firstOrNull { it.id == pluginId }
+                  val snapshot = (dashboardState as? UiState.Success)?.data
+                  val wsId = snapshot?.activeWorkspace?.workspaceId ?: "ws_default"
+                  if (def == null) {
+                    LaunchedEffect(Unit) { navController.popBackStack() }
+                  } else {
+                    val linked = snapshot?.connections.orEmpty().filter { it.integrationId == def.id }
+                    ConnectAccountScreen(
+                      definition = def,
+                      linkedAccounts = linked,
+                      isConnecting = isConnectingIntegration,
+                      onBack = { navController.popBackStack() },
+                      onTestConnection = { acc, onResult ->
+                        viewModel.verifyIntegrationConnection(acc, onResult)
+                      },
+                      onDisconnect = { acc ->
+                        viewModel.disconnectIntegration(acc.connectionId, acc.integrationName)
+                      },
+                      onSubmit = { authType, label, secret, _ ->
+                        viewModel.connectIntegration(
+                          workspaceId = wsId,
+                          integrationId = def.id,
+                          integrationName = def.name,
+                          authType = authType,
+                          accountLabel = label,
+                          scopes = def.requiredScopes,
+                          rawSecret = secret,
+                        ) {
+                          navController.navigate(LwflowRoutes.pluginSuccess(def.id, label)) {
+                            popUpTo(LwflowRoutes.pluginConnect(def.id)) { inclusive = true }
+                            launchSingleTop = true
+                          }
+                        }
+                      },
+                    )
+                  }
+                }
+
+                composable(
+                  route = LwflowRoutes.PLUGIN_SUCCESS,
+                  arguments =
+                    listOf(
+                      navArgument("pluginId") { type = NavType.StringType },
+                      navArgument("accountLabel") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                      },
+                    ),
+                ) { entry ->
+                  val pluginId = entry.arguments?.getString("pluginId").orEmpty()
+                  val accountLabel = entry.arguments?.getString("accountLabel").orEmpty()
+                  val def = IntegrationCatalog.integrations.firstOrNull { it.id == pluginId }
+                  if (def == null) {
+                    LaunchedEffect(Unit) { navController.popBackStack() }
+                  } else {
+                    ConnectionSuccessScreen(
+                      definition = def,
+                      accountLabel = accountLabel,
+                      onDone = { navController.popBackStack() },
+                      onManageAccount = { optionsSheetPluginId = def.id },
+                    )
+                  }
                 }
 
                 composable(LwflowRoutes.CHROME) {
@@ -759,6 +968,23 @@ private fun LwflowMainShell(
                     onBack = { navController.popBackStack() },
                     onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
                     directKeyHint = directApiState.savedKeyHint,
+                    chatTasksById = chatTasksById,
+                    onInstallPlugin = viewModel::installPluginFromChat,
+                    onConnectPluginAccount = { taskId, pluginId ->
+                      viewModel.beginConnectAccountFromChat(taskId, pluginId)
+                      navController.navigate(LwflowRoutes.pluginConnect(pluginId)) { launchSingleTop = true }
+                    },
+                    onAllowPluginPermissions = viewModel::allowPluginPermissionsFromChat,
+                    onSubmitTaskClarification = viewModel::submitClarificationFromChat,
+                    onApproveTaskProposal = viewModel::approveProposalAndRunFromChat,
+                    onEditTaskWorkflow = { taskId ->
+                      viewModel.editChatTaskInWorkflowEditor(taskId) {
+                        navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                      }
+                    },
+                    onResolveTaskApproval = viewModel::resolveChatExecutionApproval,
+                    onRetryTask = viewModel::retryChatTaskFromChat,
+                    onCancelTask = viewModel::cancelChatTaskFromChat,
                   )
                 }
 
@@ -1280,6 +1506,46 @@ private fun LwflowMainShell(
             }
           }
         }
+      }
+    }
+
+    optionsSheetPluginId?.let { pluginId ->
+      val def = IntegrationCatalog.integrations.firstOrNull { it.id == pluginId }
+      if (def != null) {
+        val snapshot = (dashboardState as? UiState.Success)?.data
+        val linked = snapshot?.connections.orEmpty().filter { it.integrationId == def.id }
+        val isInstalled = def.id in installedPluginIds || linked.isNotEmpty()
+        PluginOptionsSheet(
+          definition = def,
+          linkedAccounts = linked,
+          isInstalled = isInstalled,
+          logs = pluginLogs[def.id].orEmpty(),
+          onDismiss = { optionsSheetPluginId = null },
+          onManageAccount = {
+            navController.navigate(LwflowRoutes.pluginConnect(def.id)) { launchSingleTop = true }
+          },
+          onViewPermissions = {
+            navController.navigate(LwflowRoutes.pluginDetails(def.id)) { launchSingleTop = true }
+          },
+          onCheckStatus = {
+            val firstAcc = linked.firstOrNull()
+            if (firstAcc != null) {
+              viewModel.verifyIntegrationConnection(firstAcc)
+            } else {
+              viewModel.showMessage("${def.name}: ${if (isInstalled) "Installed (Not connected)" else "Not installed"}")
+            }
+          },
+          onDisconnect = { acc ->
+            viewModel.disconnectIntegration(acc.connectionId, acc.integrationName)
+          },
+          onUninstall = {
+            viewModel.uninstallPlugin(
+              pluginId = def.id,
+              pluginName = def.name,
+              connectionIds = linked.map { it.connectionId },
+            )
+          },
+        )
       }
     }
   }

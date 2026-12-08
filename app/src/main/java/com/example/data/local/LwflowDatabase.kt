@@ -13,6 +13,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "cached_workflows")
@@ -87,6 +89,32 @@ data class AiChatMessageEntity(
   val proposalJson: String? = null,
   val isError: Boolean = false,
   val timestamp: Long,
+  val taskId: String? = null,
+  val cardType: String? = null,
+  val cardPayloadJson: String? = null,
+)
+
+@Entity(
+  tableName = "ai_chat_tasks",
+  indices = [
+    Index(value = ["conversationId"], name = "idx_ai_chat_task_conv"),
+    Index(value = ["userId", "workspaceId"], name = "idx_ai_chat_task_user_ws"),
+    Index(value = ["updatedAtEpochMs"], name = "idx_ai_chat_task_updated"),
+  ],
+)
+data class AiChatTaskEntity(
+  @PrimaryKey val taskId: String,
+  val conversationId: String,
+  val userId: String,
+  val workspaceId: String,
+  val status: String,
+  val cardType: String,
+  val taskJson: String,
+  val workflowId: String? = null,
+  val executionId: String? = null,
+  val pendingApprovalId: String? = null,
+  val createdAtEpochMs: Long,
+  val updatedAtEpochMs: Long,
 )
 
 @Entity(tableName = "ai_workflow_conversations",
@@ -283,6 +311,36 @@ interface LwflowLocalDao {
   suspend fun deleteChatMessages(conversationId: String)
 
   // ============================================================================
+  // AI Chat Orchestration Tasks
+  // ============================================================================
+  @Query(
+    """SELECT * FROM ai_chat_tasks
+       WHERE conversationId = :conversationId
+       ORDER BY updatedAtEpochMs DESC"""
+  )
+  fun observeChatTasksForConversation(conversationId: String): Flow<List<AiChatTaskEntity>>
+
+  @Query("SELECT * FROM ai_chat_tasks WHERE taskId = :taskId")
+  suspend fun getChatTask(taskId: String): AiChatTaskEntity?
+
+  @Query("SELECT * FROM ai_chat_tasks WHERE pendingApprovalId = :approvalId LIMIT 1")
+  suspend fun getChatTaskByApprovalId(approvalId: String): AiChatTaskEntity?
+
+  @Query(
+    """SELECT * FROM ai_chat_tasks
+       WHERE userId = :userId AND workspaceId = :workspaceId
+       AND status IN ('needs_install', 'needs_connect', 'needs_permission', 'needs_input', 'awaiting_proposal_approval', 'ready_to_run', 'awaiting_execution_approval')
+       ORDER BY updatedAtEpochMs DESC"""
+  )
+  suspend fun getPendingChatTasks(userId: String, workspaceId: String): List<AiChatTaskEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertChatTask(task: AiChatTaskEntity)
+
+  @Query("DELETE FROM ai_chat_tasks WHERE conversationId = :conversationId")
+  suspend fun deleteChatTasksForConversation(conversationId: String)
+
+  // ============================================================================
   // AI Workflow Conversations
   // ============================================================================
   @Query(
@@ -397,11 +455,12 @@ interface LwflowLocalDao {
     NotificationAlertEntity::class,
     AiChatConversationEntity::class,
     AiChatMessageEntity::class,
+    AiChatTaskEntity::class,
     AiWorkflowConversationEntity::class,
     AiWorkflowMessageEntity::class,
     AiWorkflowVersionEntity::class,
   ],
-  version = 3,
+  version = 4,
   exportSchema = false,
 )
 abstract class LwflowDatabase : RoomDatabase() {
@@ -409,6 +468,34 @@ abstract class LwflowDatabase : RoomDatabase() {
 
   companion object {
     @Volatile private var instance: LwflowDatabase? = null
+
+    val MIGRATION_3_4 =
+      object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL("ALTER TABLE ai_chat_messages ADD COLUMN taskId TEXT")
+          db.execSQL("ALTER TABLE ai_chat_messages ADD COLUMN cardType TEXT")
+          db.execSQL("ALTER TABLE ai_chat_messages ADD COLUMN cardPayloadJson TEXT")
+          db.execSQL(
+            """CREATE TABLE IF NOT EXISTS ai_chat_tasks (
+              taskId TEXT NOT NULL PRIMARY KEY,
+              conversationId TEXT NOT NULL,
+              userId TEXT NOT NULL,
+              workspaceId TEXT NOT NULL,
+              status TEXT NOT NULL,
+              cardType TEXT NOT NULL,
+              taskJson TEXT NOT NULL,
+              workflowId TEXT,
+              executionId TEXT,
+              pendingApprovalId TEXT,
+              createdAtEpochMs INTEGER NOT NULL,
+              updatedAtEpochMs INTEGER NOT NULL
+            )"""
+          )
+          db.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_chat_task_conv ON ai_chat_tasks (conversationId)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_chat_task_user_ws ON ai_chat_tasks (userId, workspaceId)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS idx_ai_chat_task_updated ON ai_chat_tasks (updatedAtEpochMs)")
+        }
+      }
 
     fun getInstance(context: Context): LwflowDatabase =
       instance
@@ -419,7 +506,8 @@ abstract class LwflowDatabase : RoomDatabase() {
                 LwflowDatabase::class.java,
                 "lwflow_local.db",
               )
-              .fallbackToDestructiveMigration(true)
+              .addMigrations(MIGRATION_3_4)
+              .fallbackToDestructiveMigrationOnDowngrade(true)
               .build()
               .also { instance = it }
         }

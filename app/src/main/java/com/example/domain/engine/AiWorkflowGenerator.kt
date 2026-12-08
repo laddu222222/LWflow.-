@@ -211,6 +211,9 @@ data class AiConversationMessage(
   val isStreaming: Boolean = false,
   val failedPrompt: String? = null,
   val timestamp: Long = System.currentTimeMillis(),
+  val taskId: String? = null,
+  val cardType: String = "none",
+  val taskSnapshotJson: String? = null,
 )
 
 data class AiErrorDiagnosis(

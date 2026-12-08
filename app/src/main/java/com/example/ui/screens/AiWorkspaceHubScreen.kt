@@ -118,7 +118,7 @@ fun AiWorkspaceHubScreen(
         },
         title = {
           Column {
-            Text("AI Workspace", fontWeight = FontWeight.Bold)
+            Text("Workspace Hub", fontWeight = FontWeight.Bold)
             Text(
               text = "Builders, agents, models & diagnostics",
               style = MaterialTheme.typography.labelSmall,

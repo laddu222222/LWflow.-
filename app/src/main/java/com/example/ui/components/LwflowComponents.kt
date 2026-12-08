@@ -311,7 +311,7 @@ fun FloatingGlassBottomBar(
             }
           val itemTint =
             when {
-              selected && isDark -> NeonCyan
+              selected && isDark -> Color(0xFFC084FC)
               selected -> MaterialTheme.colorScheme.primary
               else -> MaterialTheme.colorScheme.onSurfaceVariant
             }

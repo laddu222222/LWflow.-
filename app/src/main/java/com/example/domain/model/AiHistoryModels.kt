@@ -61,6 +61,9 @@ data class AiChatMessage(
   val proposalJson: String? = null,
   val isError: Boolean = false,
   val timestamp: Long,
+  val taskId: String? = null,
+  val cardType: String? = null,
+  val cardPayloadJson: String? = null,
 ) {
   fun toEntity(): AiChatMessageEntity =
     AiChatMessageEntity(
@@ -72,6 +75,9 @@ data class AiChatMessage(
       proposalJson = proposalJson,
       isError = isError,
       timestamp = timestamp,
+      taskId = taskId,
+      cardType = cardType,
+      cardPayloadJson = cardPayloadJson,
     )
 
   companion object {
@@ -85,6 +91,9 @@ data class AiChatMessage(
         proposalJson = entity.proposalJson,
         isError = entity.isError,
         timestamp = entity.timestamp,
+        taskId = entity.taskId,
+        cardType = entity.cardType,
+        cardPayloadJson = entity.cardPayloadJson,
       )
   }
 }

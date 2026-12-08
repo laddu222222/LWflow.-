@@ -604,4 +604,82 @@ class LwflowBackendClient {
     historyId: String,
   ): BackendApiResponse =
     deleteJson(baseUrl, "/ai/workflow/history/$historyId", bearerToken, workspaceId)
+
+  suspend fun listPluginCapabilities(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+  ): BackendApiResponse =
+    getJson(baseUrl, "/plugins/capabilities", bearerToken, workspaceId)
+
+  suspend fun validateWorkflowProposal(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    nodes: JSONArray,
+    connections: JSONArray,
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("nodes", nodes)
+        .put("connections", connections)
+    return postJson(baseUrl, "/workflows/validate", body, bearerToken, workspaceId)
+  }
+
+  suspend fun requestExecutionApproval(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    workflowId: String,
+    executionId: String,
+    nodeId: String,
+    actionSummary: String,
+    policyReason: String,
+    idempotencyKey: String,
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("workflowId", workflowId)
+        .put("executionId", executionId)
+        .put("nodeId", nodeId)
+        .put("actionSummary", actionSummary)
+        .put("policyReason", policyReason)
+        .put("idempotencyKey", idempotencyKey)
+    return postJson(baseUrl, "/approvals/request", body, bearerToken, workspaceId)
+  }
+
+  suspend fun resolveExecutionApproval(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    approvalId: String,
+    approve: Boolean,
+  ): BackendApiResponse {
+    val body = JSONObject().put("decision", if (approve) "approved" else "rejected")
+    return postJson(baseUrl, "/approvals/${URLEncoder.encode(approvalId, "UTF-8")}/resolve", body, bearerToken, workspaceId)
+  }
+
+  suspend fun startWorkflowRun(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    workflowId: String,
+    idempotencyKey: String,
+    triggerInputs: JSONObject = JSONObject(),
+  ): BackendApiResponse {
+    val body =
+      JSONObject()
+        .put("workflowId", workflowId)
+        .put("idempotencyKey", idempotencyKey)
+        .put("triggerInputs", triggerInputs)
+    return postJson(baseUrl, "/executions/run", body, bearerToken, workspaceId)
+  }
+
+  suspend fun cancelWorkflowRun(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    executionId: String,
+  ): BackendApiResponse =
+    postJson(baseUrl, "/executions/${URLEncoder.encode(executionId, "UTF-8")}/cancel", JSONObject(), bearerToken, workspaceId)
 }

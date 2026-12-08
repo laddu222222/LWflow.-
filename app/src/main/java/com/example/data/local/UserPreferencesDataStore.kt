@@ -69,6 +69,7 @@ class UserPreferencesDataStore(private val context: Context) {
   private val approvalRulesJsonKey = stringPreferencesKey("approval_rules_json")
   private val backendBaseUrlKey = stringPreferencesKey("backend_base_url")
   private val backendWorkspaceIdKey = stringPreferencesKey("backend_workspace_id")
+  private val installedPluginsKey = stringSetPreferencesKey("installed_plugin_ids")
 
   private val sessionUidKey = stringPreferencesKey("session_uid")
   private val sessionNameKey = stringPreferencesKey("session_name")
@@ -163,6 +164,9 @@ class UserPreferencesDataStore(private val context: Context) {
 
   val backendWorkspaceId: Flow<String> =
     context.lwflowDataStore.data.map { prefs -> prefs[backendWorkspaceIdKey] ?: "ws_default" }
+
+  val installedPluginIds: Flow<Set<String>> =
+    context.lwflowDataStore.data.map { prefs -> prefs[installedPluginsKey] ?: emptySet() }
 
   suspend fun setThemePreference(preference: ThemePreference) {
     context.lwflowDataStore.edit { prefs -> prefs[themeKey] = preference.name }
@@ -274,6 +278,23 @@ class UserPreferencesDataStore(private val context: Context) {
     context.lwflowDataStore.edit { prefs ->
       prefs[backendBaseUrlKey] = baseUrl.trim().trimEnd('/')
       prefs[backendWorkspaceIdKey] = workspaceId.trim().ifBlank { "ws_default" }
+    }
+  }
+
+  suspend fun installPlugin(pluginId: String) {
+    val clean = pluginId.trim()
+    if (clean.isEmpty()) return
+    context.lwflowDataStore.edit { prefs ->
+      val current = prefs[installedPluginsKey] ?: emptySet()
+      prefs[installedPluginsKey] = current + clean
+    }
+  }
+
+  suspend fun uninstallPlugin(pluginId: String) {
+    val clean = pluginId.trim()
+    context.lwflowDataStore.edit { prefs ->
+      val current = prefs[installedPluginsKey] ?: emptySet()
+      prefs[installedPluginsKey] = current - clean
     }
   }
 

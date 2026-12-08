@@ -652,5 +652,19 @@ object SecretSanitizer {
     return clean
   }
 
-  fun sanitizeText(text: String?): String = text.orEmpty()
+  private val inlineSecretPatterns =
+    listOf(
+      Regex("(?i)(bearer\\s+|authorization:\\s*bearer\\s+)([a-zA-Z0-9_\\-\\./+=]{6,})"),
+      Regex("(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|secret)[=:\\s]+(['\"]?)([a-zA-Z0-9_\\-\\./+=]{6,})\\2"),
+      Regex("\\b(sk-[a-zA-Z0-9_\\-]{8,}|xox[baprs]-[a-zA-Z0-9\\-]{8,}|ghp_[a-zA-Z0-9]{8,}|AIza[0-9A-Za-z_\\-]{16,}|hf_[a-zA-Z0-9]{8,})\\b"),
+    )
+
+  fun sanitizeText(text: String?): String {
+    var clean = text.orEmpty()
+    if (clean.isEmpty()) return clean
+    clean = inlineSecretPatterns[0].replace(clean) { m -> "${m.groupValues[1]}[REDACTED]" }
+    clean = inlineSecretPatterns[1].replace(clean) { m -> "${m.groupValues[1]}=[REDACTED]" }
+    clean = inlineSecretPatterns[2].replace(clean, "[REDACTED]")
+    return clean
+  }
 }

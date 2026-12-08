@@ -734,6 +734,58 @@ class AutomationRepository(
     }
   }
 
+  suspend fun grantConnectionScopes(
+    userId: String,
+    connectionId: String,
+    additionalScopes: List<String>,
+  ): Result<Unit> {
+    val cleanExtra = additionalScopes.map { it.trim().take(64) }.filter { it.isNotEmpty() }
+    val firestore = db
+    if (firestore == null || !isCloudSessionActive(userId)) {
+      offlineConnections.value =
+        offlineConnections.value.map { acct ->
+          if (acct.connectionId == connectionId) {
+            acct.copy(
+              scopes = (acct.scopes + cleanExtra).distinct(),
+              status = if (acct.status == "expired" || acct.status == "revoked") "connected" else acct.status,
+              lastCheckedAt = Timestamp.now(),
+            )
+          } else {
+            acct
+          }
+        }
+      return Result.success(Unit)
+    }
+    val path = "users/$userId/connections/$connectionId"
+    return try {
+      val uid = requireUserId(userId)
+      val ref = firestore.collection("users").document(uid).collection("connections").document(connectionId)
+      firestore.runTransaction { tx ->
+          val snap = tx.get(ref)
+          if (snap.exists()) {
+            @Suppress("UNCHECKED_CAST")
+            val existing = (snap.get("scopes") as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
+            tx.update(
+              ref,
+              mapOf(
+                "scopes" to (existing + cleanExtra).distinct().take(20),
+                "lastCheckedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              ),
+            )
+          }
+          null
+        }
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
   suspend fun verifyConnectedIntegration(account: ConnectedAccount): Pair<Boolean, String> {
     val secret = vault.readSecret(account.connectionId)?.trim().orEmpty()
     if (secret.isEmpty()) {
@@ -1845,8 +1897,23 @@ class AutomationRepository(
           return fail("App Action '$operation' must specify a valid HTTPS endpoint or local relay URL (no simulated SaaS dispatch).")
         }
         val body = WorkflowEngine.resolveExpressions(vals["body"].orEmpty().ifBlank { "{}" }, stepContext)
-        val method = if (body.trim() in setOf("", "{}")) "GET" else "POST"
-        val headersText = parseHeadersJsonToHeaderText(vals["headers"].orEmpty(), stepContext)
+        val explicitMethod = node.parsedConfigObject().optString("method").trim().uppercase()
+        val method =
+          if (explicitMethod in setOf("GET", "POST", "PUT", "PATCH", "DELETE")) {
+            explicitMethod
+          } else if (body.trim() in setOf("", "{}")) {
+            "GET"
+          } else {
+            "POST"
+          }
+        val idemKey = stepContext["_currentIdempotencyKey"].orEmpty().trim()
+        val baseHeaders = parseHeadersJsonToHeaderText(vals["headers"].orEmpty(), stepContext)
+        val headersText =
+          if (idemKey.isNotEmpty() && method != "GET") {
+            listOf(baseHeaders.trim(), "X-Idempotency-Key: $idemKey").filter { it.isNotEmpty() }.joinToString("\n")
+          } else {
+            baseHeaders
+          }
         val acct = connectedAccounts.firstOrNull { it.connectionId == credId }
         val authType = mapConnectionAuthType(acct?.authType ?: "bearer")
         val resp =
@@ -2373,6 +2440,9 @@ class AutomationRepository(
     availableWorkflows: List<WorkflowDocument> = offlineWorkflows.value,
     subWorkflowDepth: Int = 0,
     initialContextValues: Map<String, String> = emptyMap(),
+    priorCompletedOutputs: Map<String, String> = emptyMap(),
+    priorIdempotencyKeys: Set<String> = emptySet(),
+    onStepProgress: (suspend (ExecutionNodeResult, String, String) -> Unit)? = null,
   ): Result<WorkflowTestRunOutcome> {
     val ordered = WorkflowEngine.topologicalOrder(nodes, connections)
     val execId = "exec_${UUID.randomUUID().toString().replace("-", "").take(14)}"
@@ -2414,10 +2484,44 @@ class AutomationRepository(
         continue
       }
 
+      val stepIdempotencyKey =
+        node.parsedConfigObject().optString("idempotencyKey").trim().ifBlank { "${workflow.workflowId}_${node.id}" }
+
+      // Idempotent resume: never duplicate an already-completed external step or side effect on retry/approval resume.
+      val priorRaw = priorCompletedOutputs[node.id]
+      if (priorRaw != null || stepIdempotencyKey in priorIdempotencyKeys) {
+        val cachedOut = priorRaw ?: "{}"
+        val restoredOutcome =
+          ExecutionNodeResult(
+            nodeId = node.id,
+            nodeLabel = node.label,
+            nodeType = node.type.wireValue,
+            status = ExecutionStatus.SUCCEEDED.wireValue,
+            durationMs = 0L,
+            outputPreview = cachedOut.take(1200),
+          )
+        stepResults += restoredOutcome
+        nodeRawOutputs[node.id] = cachedOut
+        contextValues[node.id] = cachedOut
+        contextValues["input"] = cachedOut
+        parseJsonObjectSafe(cachedOut)?.let { outObj ->
+          val ks = outObj.keys()
+          while (ks.hasNext()) {
+            val k = ks.next()
+            contextValues[k] = outObj.opt(k)?.toString().orEmpty()
+          }
+        }
+        onStepProgress?.invoke(restoredOutcome, cachedOut, stepIdempotencyKey)
+        connections.filter { it.sourceId == node.id && !it.parsedConnectionType().isAiResource && it.enabled }
+          .filterNot { it.branchLabel.equals("error", ignoreCase = true) || it.effectiveSourcePort.equals("error", ignoreCase = true) }
+          .forEach { activeEdgeIds += it.id }
+        continue
+      }
+
       if (node.type != WorkflowNodeType.AI_AGENT && node.id !in approvedNodeIds) {
         when (val decision = WorkflowEngine.evaluateApprovalDecision(node, policy, contextValues)) {
           is ApprovalCheckOutcome.RequiresHumanApproval -> {
-            stepResults +=
+            val waitingResult =
               ExecutionNodeResult(
                 nodeId = node.id,
                 nodeLabel = node.label,
@@ -2426,6 +2530,7 @@ class AutomationRepository(
                 durationMs = 0L,
                 outputPreview = decision.reason,
               )
+            stepResults += waitingResult
             pendingApproval =
               PendingApprovalRequest(
                 id = "apr_${UUID.randomUUID().toString().replace("-", "").take(10)}",
@@ -2439,6 +2544,7 @@ class AutomationRepository(
                 policyReason = decision.reason,
                 status = ApprovalRequestStatus.PENDING,
               )
+            onStepProgress?.invoke(waitingResult, "{}", stepIdempotencyKey)
             break
           }
           is ApprovalCheckOutcome.AutoApproved -> Unit
@@ -2449,6 +2555,8 @@ class AutomationRepository(
         incomingFlow
           .filter { it.id in activeEdgeIds }
           .map { it.sourceId to (nodeRawOutputs[it.sourceId] ?: "{}") }
+
+      contextValues["_currentIdempotencyKey"] = stepIdempotencyKey
 
       val stepOutcome =
         executeConfiguredNodeStep(
@@ -2478,6 +2586,7 @@ class AutomationRepository(
       if (stepOutcome.pendingApproval != null) {
         stepResults += stepOutcome.result
         pendingApproval = stepOutcome.pendingApproval
+        onStepProgress?.invoke(stepOutcome.result, "{}", stepIdempotencyKey)
         break
       }
 
@@ -2493,6 +2602,7 @@ class AutomationRepository(
           contextValues[k] = outObj.opt(k)?.toString().orEmpty()
         }
       }
+      onStepProgress?.invoke(outcome, stepOutcome.rawContextOutput, stepIdempotencyKey)
 
       val outgoing = connections.filter { it.sourceId == node.id && !it.parsedConnectionType().isAiResource && it.enabled }
       if (outcome.status == ExecutionStatus.FAILED.wireValue) {
@@ -2835,6 +2945,9 @@ class AutomationRepository(
     isError: Boolean = false,
     messageId: String? = null,
     timestampEpochMs: Long? = null,
+    taskId: String? = null,
+    cardType: String? = null,
+    cardPayloadJson: String? = null,
   ): Result<String> {
     val now = timestampEpochMs ?: System.currentTimeMillis()
     val id = messageId?.takeIf { it.isNotBlank() } ?: "msg_${UUID.randomUUID().toString().replace("-", "").take(14)}"
@@ -2848,6 +2961,9 @@ class AutomationRepository(
         proposalJson = proposalJson,
         isError = isError,
         timestamp = now,
+        taskId = taskId,
+        cardType = cardType,
+        cardPayloadJson = cardPayloadJson,
       )
     return try {
       localDao.upsertChatMessage(entity)
@@ -2865,6 +2981,48 @@ class AutomationRepository(
 
   suspend fun getChatMessages(conversationId: String): List<AiChatMessage> =
     localDao.observeChatMessages(conversationId).first().map { AiChatMessage.fromEntity(it) }
+
+  suspend fun saveChatTask(
+    userId: String,
+    workspaceId: String,
+    task: com.example.domain.model.ChatOrchestrationTask,
+  ): Result<Unit> =
+    try {
+      localDao.upsertChatTask(
+        com.example.data.local.AiChatTaskEntity(
+          taskId = task.taskId,
+          conversationId = task.conversationId,
+          userId = userId,
+          workspaceId = workspaceId,
+          status = task.status.wireValue,
+          cardType = task.cardType.wireValue,
+          taskJson = task.toJsonString(),
+          workflowId = task.workflowId,
+          executionId = task.executionId,
+          pendingApprovalId = task.pendingApprovalId,
+          createdAtEpochMs = task.createdAtEpochMs,
+          updatedAtEpochMs = task.updatedAtEpochMs,
+        )
+      )
+      Result.success(Unit)
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+
+  suspend fun getChatTask(taskId: String): com.example.domain.model.ChatOrchestrationTask? =
+    localDao.getChatTask(taskId)?.let { com.example.domain.model.ChatOrchestrationTask.fromJsonStringOrNull(it.taskJson) }
+
+  suspend fun getChatTaskByApprovalId(approvalId: String): com.example.domain.model.ChatOrchestrationTask? =
+    localDao.getChatTaskByApprovalId(approvalId)?.let { com.example.domain.model.ChatOrchestrationTask.fromJsonStringOrNull(it.taskJson) }
+
+  suspend fun getChatTasksForConversation(conversationId: String): List<com.example.domain.model.ChatOrchestrationTask> =
+    localDao.observeChatTasksForConversation(conversationId).first()
+      .mapNotNull { com.example.domain.model.ChatOrchestrationTask.fromJsonStringOrNull(it.taskJson) }
+
+  suspend fun getLatestPendingChatTask(userId: String, workspaceId: String): com.example.domain.model.ChatOrchestrationTask? =
+    localDao.getPendingChatTasks(userId, workspaceId)
+      .firstOrNull()
+      ?.let { com.example.domain.model.ChatOrchestrationTask.fromJsonStringOrNull(it.taskJson) }
 
   suspend fun archiveChatConversation(conversationId: String) =
     localDao.archiveChatConversation(conversationId)
@@ -2885,8 +3043,10 @@ class AutomationRepository(
     }
   }
 
-  suspend fun deleteChatConversation(conversationId: String) =
+  suspend fun deleteChatConversation(conversationId: String) {
+    localDao.deleteChatTasksForConversation(conversationId)
     localDao.deleteChatConversation(conversationId)
+  }
 
   // ============================================================================
   // AI Workflow History Repository Methods

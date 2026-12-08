@@ -206,9 +206,14 @@ object WorkflowEngine {
     val isExplicitApprovalGate =
       node.type == WorkflowNodeType.ERROR_HANDLER && snapshot.values["handlerMode"] == "approval_gate"
 
+    val isReadOnlyApp =
+      node.type == WorkflowNodeType.ACTION_APP &&
+        node.parsedConfigObject().optBoolean("isReadOnly", false) &&
+        !node.parsedConfigObject().optBoolean("requiresExplicitApproval", false)
+
     val isSideEffectNode =
       isExplicitApprovalGate ||
-        node.type == WorkflowNodeType.ACTION_APP ||
+        (node.type == WorkflowNodeType.ACTION_APP && !isReadOnlyApp) ||
         node.type == WorkflowNodeType.MCP_TOOL ||
         node.type == WorkflowNodeType.AI_AGENT ||
         (node.type == WorkflowNodeType.ACTION_HTTP &&
@@ -227,7 +232,7 @@ object WorkflowEngine {
         val isReadOnlyHttp = node.type == WorkflowNodeType.ACTION_HTTP && (httpMethod == "GET" || httpMethod == "HEAD")
         val isTrustedHttps = httpUrl.startsWith("https://")
         when {
-          isReadOnlyHttp && policy.autoApproveReadOnly -> ApprovalCheckOutcome.AutoApproved
+          (isReadOnlyHttp || isReadOnlyApp) && policy.autoApproveReadOnly -> ApprovalCheckOutcome.AutoApproved
           !policy.pauseOnMutations && (!isTrustedHttps || policy.autoApproveTrustedHttps) ->
             ApprovalCheckOutcome.AutoApproved
           node.type == WorkflowNodeType.ACTION_HTTP && policy.autoApproveTrustedHttps && isTrustedHttps ->
@@ -247,6 +252,7 @@ object WorkflowEngine {
               "risk" to
                 when {
                   isExplicitApprovalGate -> snapshot.values["riskLevel"].orEmpty().ifBlank { "medium" }
+                  isReadOnlyApp -> "low"
                   node.type == WorkflowNodeType.ACTION_HTTP && (httpMethod == "GET" || httpMethod == "HEAD") -> "low"
                   else -> "medium"
                 },
