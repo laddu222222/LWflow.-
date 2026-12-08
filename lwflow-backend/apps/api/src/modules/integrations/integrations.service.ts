@@ -398,6 +398,85 @@ export class IntegrationsService {
     return actions;
   }
 
+
+  async executeAiChatReadAction(input: {
+    workspaceId: string;
+    actorUserId: string;
+    providerKey: string;
+    actionKey: string;
+    params?: Record<string, unknown>;
+  }) {
+    // AI Chat is deliberately read-only. Never accept arbitrary URLs, HTTP
+    // methods, provider paths, or write actions from model-generated input.
+    if (input.providerKey !== 'gmail' || !['list_messages', 'get_message'].includes(input.actionKey)) {
+      throw new BadRequestException('This App Plugin action is not enabled for read-only AI Chat.');
+    }
+    const params = input.params ?? {};
+    const account = Array.from(this.store.connectedAccounts.values()).find(
+      (a) => a.workspaceId === input.workspaceId && a.providerKey === 'gmail' && a.status === 'connected',
+    );
+    if (!account?.credentialId) {
+      throw new BadRequestException('Gmail is not connected in this workspace. Connect Gmail in App Plugin first.');
+    }
+    const requiredScope = 'https://www.googleapis.com/auth/gmail.readonly';
+    if (!account.scopes.includes(requiredScope)) {
+      throw new BadRequestException('The connected Gmail account is missing read-only permission. Reconnect Gmail with Gmail read access.');
+    }
+    const secrets = this.credentials.resolveSecretForWorker(input.workspaceId, account.credentialId);
+    const accessToken = secrets.oauthToken || secrets.bearer;
+    if (!accessToken) throw new BadRequestException('Gmail credential is unavailable. Reconnect the account.');
+
+    let url: URL;
+    if (input.actionKey === 'list_messages') {
+      url = new URL('https://gmail.googleapis.com/gmail/v1/users/me/messages');
+      const query = typeof params.query === 'string' ? params.query.trim().slice(0, 500) : '';
+      if (query) url.searchParams.set('q', query);
+      const max = Number(params.maxResults ?? 10);
+      url.searchParams.set('maxResults', String(Number.isFinite(max) ? Math.max(1, Math.min(20, Math.floor(max))) : 10));
+    } else {
+      const messageId = typeof params.messageId === 'string' ? params.messageId.trim() : '';
+      if (!/^[A-Za-z0-9_-]{1,200}$/.test(messageId)) {
+        throw new BadRequestException('A valid Gmail messageId is required for Get Message.');
+      }
+      url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}`);
+      url.searchParams.set('format', 'full');
+    }
+
+    const safe = validateSafeOutboundUrl(url.toString());
+    if (!safe.ok) throw new BadRequestException('Gmail API destination failed outbound URL validation.');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+        signal: controller.signal,
+        redirect: 'error',
+      });
+      const raw = await response.text();
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) account.status = 'expired';
+        throw new BadRequestException(`Gmail read request failed (HTTP ${response.status}). Reconnect or check Gmail permissions if needed.`);
+      }
+      if (raw.length > 100_000) throw new BadRequestException('Gmail response exceeded the safe response size limit.');
+      const data = JSON.parse(raw) as Record<string, unknown>;
+      this.store.recordAudit({
+        workspaceId: input.workspaceId,
+        actorUserId: input.actorUserId,
+        action: 'integration.ai_chat_read',
+        resourceType: 'connected_account',
+        resourceId: account.id,
+        metadata: { providerKey: 'gmail', actionKey: input.actionKey },
+      });
+      return { providerKey: 'gmail', actionKey: input.actionKey, data };
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      throw new BadRequestException('Gmail could not be reached. Check the connection and try again.');
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   validateActionExecution(
     workspaceId: string,
     input: { providerKey: string; actionKey: string; params?: Record<string, unknown> },
