@@ -3049,6 +3049,34 @@ class LwflowViewModel(
           onSuccess = {
             preferences.installPlugin(integrationId)
             appendPluginLog(integrationId, "Connected account '$accountLabel' via $authType")
+            if (integrationId == "gmail") {
+              val backend = backendCredentialsOrNull()
+              if (backend != null) {
+                val serverScopes = scopes.map { scope ->
+                  when (scope) {
+                    "gmail.readonly" -> "https://www.googleapis.com/auth/gmail.readonly"
+                    "gmail.send" -> "https://www.googleapis.com/auth/gmail.send"
+                    else -> scope
+                  }
+                }
+                val synced = backendClient.connectGmailPluginAccount(
+                  baseUrl = backend.first,
+                  bearerToken = backend.second,
+                  workspaceId = backend.third,
+                  accountLabel = accountLabel,
+                  authType = authType,
+                  rawSecret = rawSecret,
+                  scopes = serverScopes,
+                )
+                if (synced.ok) {
+                  appendPluginLog(integrationId, "Encrypted Gmail credential synced to LWflow backend")
+                } else {
+                  appendPluginLog(integrationId, "Device connection saved; backend sync failed: ${synced.errorMessage ?: "unknown error"}")
+                }
+              } else {
+                appendPluginLog(integrationId, "Device connection saved; sign in to LWflow backend to enable AI Chat plugin reads")
+              }
+            }
             _snackbarMessage.value = "$integrationName connected (secret stored in Keystore)"
             resumePendingTasksForPluginSetup(integrationId)
             onDone()
