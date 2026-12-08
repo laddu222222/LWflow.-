@@ -1,6 +1,5 @@
 package com.example
 
-import android.app.Application
 import com.example.domain.engine.LwflowSkillRuntime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,7 +12,7 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class LwflowSkillRuntimeTest {
   private val registryJson by lazy {
-    RuntimeEnvironment.getApplication<Application>().assets.open("skills.registry.json").bufferedReader().use { it.readText() }
+    RuntimeEnvironment.getApplication().assets.open("skills.registry.json").bufferedReader().use { it.readText() }
   }
 
   @Test
