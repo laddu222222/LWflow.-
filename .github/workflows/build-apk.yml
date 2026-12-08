@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - fix/ai-chat-workflow-separation
   pull_request:
   workflow_dispatch:
 
