@@ -167,7 +167,7 @@ function resolveAgentBindings(
         label: src.label,
         backend: String(src.config.backend ?? 'conversation'),
         namespace: String(settings.memoryNamespace ?? src.config.namespace ?? src.id),
-        mode: (settings.memoryMode ?? src.config.mode) === 'read_write' ? 'read_write' : 'read_only',
+        mode: settings.memoryMode === 'read_write' || src.config.mode === 'read_write' ? 'read_write' : 'read_only',
         retrievalLimit: Number(settings.retrievalLimit ?? src.config.retrievalLimit ?? 10),
         retentionDays: typeof settings.retentionDays === 'number' ? settings.retentionDays : undefined,
         enabled,
