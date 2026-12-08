@@ -423,7 +423,7 @@ object AiWorkflowGenerator {
         "testPlan": ["string"],
         "clarificationQuestion": "string or null"
       }
-      """.trimIndent() + if (additionalSystemInstructions.isBlank()) "" else "\\n\\n$additionalSystemInstructions"
+      """.trimIndent() + if (additionalSystemInstructions.isBlank()) "" else "\n\n$additionalSystemInstructions"
 
     return try {
       val (modelUsed, parsedProposal) =
@@ -1736,7 +1736,7 @@ object AiWorkflowGenerator {
     return aiModelService.generateWithConfiguredModel(
       models = models,
       preferredIdOrName = verified.id,
-      systemPrompt = if (additionalSystemInstructions.isBlank()) GENERAL_CHAT_SYSTEM_PROMPT else "$GENERAL_CHAT_SYSTEM_PROMPT\\n\\n$additionalSystemInstructions",
+      systemPrompt = if (additionalSystemInstructions.isBlank()) GENERAL_CHAT_SYSTEM_PROMPT else "$GENERAL_CHAT_SYSTEM_PROMPT\n\n$additionalSystemInstructions",
       messages = validHistory + AiChatTurn(isUser = true, text = effectivePrompt, attachments = attachments),
       temperature = 0.7f,
       maxTokens = 2048,
