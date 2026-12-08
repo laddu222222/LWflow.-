@@ -157,6 +157,22 @@ class LwflowBackendClient {
       }
     }
 
+
+  suspend fun executeAiChatPluginRead(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    providerKey: String,
+    actionKey: String,
+    params: JSONObject = JSONObject(),
+  ): BackendApiResponse {
+    val body = JSONObject()
+      .put("providerKey", providerKey)
+      .put("actionKey", actionKey)
+      .put("params", params)
+    return postJson(baseUrl, "/integrations/actions/execute-read", body, bearerToken, workspaceId)
+  }
+
   suspend fun patchJson(
     baseUrl: String,
     apiPath: String,
