@@ -1147,6 +1147,8 @@ fun AiChatScreen(
 }
 }
 
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PromptEnhancerScreen(
