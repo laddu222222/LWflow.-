@@ -1,5 +1,6 @@
 import { Injectable, Inject, Optional, NotFoundException, BadRequestException } from '@nestjs/common';
 import { defaultNodeRegistry } from '@lwflow/node-sdk';
+import { buildSkillSystemPrompt, getSkillPackInfo, listSkills } from '@lwflow/agent-skills';
 import {
   DEFAULT_AI_MODELS,
   invokeAiProvider,
@@ -25,6 +26,10 @@ export class AiService {
     @Inject(WorkflowsService) private readonly workflows: WorkflowsService,
     @Optional() @Inject(PrismaPersistenceService) private readonly prisma?: PrismaPersistenceService,
   ) {}
+
+  listSkills() {
+    return { pack: getSkillPackInfo(), skills: listSkills() };
+  }
 
   listAvailableModels(workspaceId: string) {
     const workspaceCreds = Array.from(this.store.credentials.values()).filter((c) => c.workspaceId === workspaceId);
@@ -437,6 +442,11 @@ export class AiService {
           input.modelKey?.trim() ||
           DEFAULT_AI_MODELS.find((m) => m.providerKey === input.providerKey)?.modelKey ||
           'gemini-2.5-flash';
+        const workflowSkillContext = buildSkillSystemPrompt(
+          `You design valid LWflow DAG workflows using ONLY registered node types (${registrySummary}). When wiring an ai_agent node, attach ai_model via connectionType "ai_model" (ports ai_model->ai_model), tools via "ai_tool"/"mcp_tool", and memory via "ai_memory". Return valid workflow JSON with registered node types, nodes, and connections. Always draft; never invent passwords, API keys, emails, or account IDs.`,
+          cleanPrompt,
+          'workflow_ai',
+        );
         const aiRes = await this.runCompletion({
           workspaceId: input.workspaceId,
           feature: 'workflow_generator',
@@ -444,7 +454,7 @@ export class AiService {
           modelKey,
           jsonMode: true,
           temperature: 0.2,
-          systemPrompt: `You design valid LWflow DAG workflows using ONLY registered node types (${registrySummary}). When wiring an ai_agent node, attach ai_model via connectionType "ai_model" (ports ai_model->ai_model), tools via "ai_tool"/"mcp_tool", and memory via "ai_memory". Return JSON { "name": string, "description": string, "missingInformation": string[], "nodes": [{"id": string, "type": string, "category": string, "label": string, "config": object, "inputPorts": string[], "outputPorts": string[], "posX": number, "posY": number, "enabled": true}], "connections": [{"id": string, "sourceId": string, "targetId": string, "sourceOutputPort": string, "targetInputPort": string, "connectionType": string, "settings": object}] }. Always draft; never invent passwords, API keys, emails, or account IDs.`,
+          systemPrompt: workflowSkillContext.instructions,
           prompt: `Prompt: ${cleanPrompt}\nConnected accounts: ${JSON.stringify(connectedAccounts.map((a) => ({ id: a.id, providerKey: a.providerKey })))}`,
         });
         const parsed = JSON.parse(aiRes.text) as {
@@ -1115,6 +1125,7 @@ export class AiService {
 
     const toolTrace: Array<{ step: number; toolName: string; toolType: string; output: unknown }> = [];
     const memoryContext = agent.memories.map((m) => `${m.backend}:${m.sourceRef}`);
+    const agentSkillContext = buildSkillSystemPrompt(agent.systemPrompt, input.goal, 'agent');
     const boundedTools = agent.tools.slice(0, agent.maxSteps);
 
     for (let i = 0; i < boundedTools.length; i++) {
@@ -1148,7 +1159,7 @@ export class AiService {
         feature: 'ai_agent_run',
         providerKey: agent.providerKey,
         modelKey: agent.modelKey,
-        systemPrompt: `${agent.systemPrompt}\nMemories: ${memoryContext.join(', ') || 'none'}`,
+        systemPrompt: `${agentSkillContext.instructions}\nMemories: ${memoryContext.join(', ') || 'none'}`,
         prompt: `Goal: ${input.goal}\nTool observations: ${JSON.stringify(toolTrace)}`,
         temperature: agent.temperature,
       });
@@ -1164,7 +1175,7 @@ export class AiService {
       action: 'agent.executed',
       resourceType: 'ai_agent',
       resourceId: agent.id,
-      metadata: { toolSteps: toolTrace.length, providerSource },
+      metadata: { toolSteps: toolTrace.length, providerSource, selectedSkills: agentSkillContext.skillIds },
     });
 
     return {
@@ -1174,6 +1185,7 @@ export class AiService {
       output: completionText,
       memoryContext,
       toolTrace,
+      selectedSkills: agentSkillContext.skillIds,
     };
   }
 
