@@ -4902,6 +4902,11 @@ class LwflowViewModel(
   private suspend fun resolveAiChatPluginContext(prompt: String): String? {
     val mention = Regex("@([A-Za-z0-9_-]+)(?::([A-Za-z0-9_-]+))?").find(prompt) ?: return null
     val provider = mention.groupValues[1].lowercase().replace("-", "_")
+    val writeIntent = Regex("\\b(send|publish|post|create|delete|update|modify|reply|draft|upload|append|move|archive|label)\\b", RegexOption.IGNORE_CASE)
+      .containsMatchIn(prompt)
+    if (writeIntent) {
+      return "AI Chat is read-only and did not execute any write action. To send, publish, create, update, delete, or modify data, use Workflow AI to build a workflow and review its approval steps."
+    }
     if (provider != "gmail") {
       return "Selected App Plugin: $provider. Direct AI Chat reads are not enabled for this provider yet. Do not claim that plugin data was retrieved; explain that this plugin's read adapter is not available."
     }
