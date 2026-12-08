@@ -156,6 +156,18 @@ object IntegrationCatalog {
         docsHint = "Notion Internal Integration Secret or Public OAuth.",
       ),
       IntegrationDefinition(
+        id = "google_drive",
+        name = "Google Drive",
+        category = IntegrationCategory.CLOUD_STORAGE,
+        summary = "Access and manage your Google Drive files, search folders, and automate backups.",
+        authType = "google_oauth",
+        requiredScopes = listOf("drive.file", "drive.readonly"),
+        triggers = listOf("New Drive File", "File Updated", "Folder Created"),
+        actions = listOf("File Access", "File Search", "Auto Backup", "Share Files"),
+        availability = ApiAvailabilityTier.OAUTH_BACKEND_REQUIRED,
+        docsHint = "Direct Google OAuth sign-in.",
+      ),
+      IntegrationDefinition(
         id = "google_workspace",
         name = "Google Sheets & Drive",
         category = IntegrationCategory.PRODUCTIVITY,

@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,17 +18,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,18 +41,25 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,8 +68,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -70,7 +82,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +99,7 @@ import com.example.ui.theme.CodeSurfaceDark
 import com.example.ui.theme.CodeTextLight
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonViolet
+import com.example.ui.theme.NeonVioletBright
 import com.example.ui.viewmodel.TerminalSandboxState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -102,7 +118,9 @@ fun TerminalScreen(
   onBack: (() -> Unit)? = null,
   isPrimaryTab: Boolean = false,
 ) {
-  var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+  val context = LocalContext.current
+  var selectedSubSection by rememberSaveable { mutableStateOf("Terminal") }
+  var selectedSessionIndex by rememberSaveable { mutableIntStateOf(0) }
   var commandInput by rememberSaveable { mutableStateOf("") }
   var newFileName by rememberSaveable { mutableStateOf("") }
   var fileEditorPath by remember(state.openedFilePath) { mutableStateOf(state.openedFilePath) }
@@ -110,6 +128,24 @@ fun TerminalScreen(
   var commitMessage by rememberSaveable { mutableStateOf("Update workspace script") }
   var branchName by rememberSaveable { mutableStateOf("") }
   var aiGoalInput by rememberSaveable { mutableStateOf("") }
+  var isExpanded by rememberSaveable { mutableStateOf(false) }
+
+  val sessions = listOf(
+    Triple("Session 1", Icons.Default.Terminal, NeonCyan),
+    Triple("Python", Icons.Default.Description, Color(0xFFFACC15)),
+    Triple("Node.js", Icons.Default.Description, Color(0xFF4ADE80)),
+  )
+
+  val navItems = listOf(
+    "Terminal" to Icons.Default.Terminal,
+    "Sessions" to Icons.Default.Terminal,
+    "Files" to Icons.Default.Folder,
+    "Processes" to Icons.Default.Speed,
+    "Environment" to Icons.Default.Settings,
+    "Git" to Icons.Default.Description,
+    "Ports & Servers" to Icons.Default.CloudOff,
+    "Settings" to Icons.Default.Settings,
+  )
 
   LaunchedEffect(Unit) {
     onLoadInfo()
@@ -127,326 +163,236 @@ fun TerminalScreen(
         topBar = {
           TopAppBar(
             title = {
-              Column {
-                Text(
-                  "Linux Terminal Sandbox",
-                  style = MaterialTheme.typography.titleMedium,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                  text =
-                    if (state.isConnected) "cwd: /${state.cwd.ifBlank { "" }} • git: ${state.gitBranch.ifBlank { "none" }}"
-                    else "Connect LWflow Server to run isolated sandbox commands",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = NeonViolet.copy(alpha = 0.25f),
+                  border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.5f)),
+                  modifier = Modifier.size(36.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Terminal, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
+                  }
+                }
+                Column {
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("LWflow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Terminal", style = MaterialTheme.typography.titleMedium, color = NeonCyan, fontWeight = FontWeight.SemiBold)
+                  }
+                  Text(
+                    text = if (state.isConnected) "cwd: /${state.cwd.ifBlank { "" }} • git: ${state.gitBranch.ifBlank { "none" }}" else "Disconnected",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                  )
+                }
               }
             },
             navigationIcon = {
               if (!isPrimaryTab && onBack != null) {
-                IconButton(
-                  onClick = onBack,
-                  modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_back_button"),
-                ) {
+                IconButton(onClick = onBack, modifier = Modifier.defaultMinSize(48.dp, 48.dp)) {
                   Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
               }
             },
             actions = {
-              IconButton(
-                onClick = onLoadInfo,
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_refresh_button"),
+              PrimaryGradientButton(
+                onClick = { selectedSessionIndex = sessions.size },
+                modifier = Modifier.padding(end = 8.dp).height(36.dp).testTag("terminal_new_session_btn"),
               ) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh sandbox status")
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("New Session", style = MaterialTheme.typography.labelMedium)
               }
               IconButton(
                 onClick = onOpenServerSettings,
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_server_settings_button"),
+                modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("terminal_settings_btn"),
               ) {
-                Icon(Icons.Default.Settings, contentDescription = "Server connection settings")
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurface)
               }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
           )
         },
       ) { innerPadding ->
-        Column(
-          modifier =
-            Modifier.fillMaxSize()
-              .padding(innerPadding)
-              .padding(bottom = if (showBottomBarClearance) 84.dp else 0.dp)
-              .imePadding(),
+        Row(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(innerPadding)
+            .padding(bottom = if (showBottomBarClearance) 84.dp else 0.dp)
+            .navigationBarsPadding()
+            .imePadding(),
         ) {
-        if (!state.isConnected) {
-          LwflowGlassCard(
-            highlightBorder = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("terminal_disconnected_card"),
-          ) {
-            Row(
-              modifier = Modifier.padding(14.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
+          // Left Navigation Rail (for wide layouts or toggleable)
+          if (useRail) {
+            Surface(
+              modifier = Modifier.width(200.dp).fillMaxHeight().padding(start = 12.dp, bottom = 12.dp),
+              shape = RoundedCornerShape(16.dp),
+              color = CodeSurfaceDark.copy(alpha = 0.85f),
+              border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.3f)),
             ) {
-              Icon(Icons.Default.CloudOff, contentDescription = "Sandbox disconnected", tint = NeonCyan)
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Backend Sandbox Not Connected", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                  state.errorMessage ?: "Sign in to your LWflow Server in Profile Settings to enable isolated Linux commands, files, and Git.",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              OutlinedButton(
-                onClick = onOpenServerSettings,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("terminal_open_server_btn"),
+              Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
               ) {
-                Text("Connect")
+                navItems.forEach { (label, icon) ->
+                  val selected = selectedSubSection == label
+                  Surface(
+                    onClick = {
+                      selectedSubSection = label
+                      if (label == "Settings") onOpenServerSettings()
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) NeonViolet.copy(alpha = 0.35f) else Color.Transparent,
+                    border = if (selected) BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)) else null,
+                  ) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                      Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                      )
+                    }
+                  }
+                }
               }
             }
+            Spacer(Modifier.width(12.dp))
           }
-        } else if (!state.errorMessage.isNullOrBlank()) {
-          Surface(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+
+          // Right Workspace Content
+          Column(
+            modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Text(
-              state.errorMessage,
-              modifier = Modifier.padding(12.dp),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-          }
-        }
+            // Session Tabs Strip
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              sessions.forEachIndexed { idx, (title, icon, badgeColor) ->
+                val selected = selectedSessionIndex == idx
+                Surface(
+                  onClick = { selectedSessionIndex = idx },
+                  shape = RoundedCornerShape(12.dp),
+                  color = if (selected) NeonViolet.copy(alpha = 0.4f) else CodeSurfaceDark.copy(alpha = 0.6f),
+                  border = BorderStroke(1.dp, if (selected) NeonCyan.copy(alpha = 0.5f) else NeonViolet.copy(alpha = 0.2f)),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Icon(icon, contentDescription = null, tint = badgeColor, modifier = Modifier.size(16.dp))
+                    Text(
+                      text = title,
+                      style = MaterialTheme.typography.labelMedium,
+                      color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(badgeColor))
+                  }
+                }
+              }
+              IconButton(onClick = { selectedSessionIndex = sessions.size }) {
+                Icon(Icons.Default.Add, contentDescription = "Add session", tint = NeonCyan)
+              }
+            }
 
-        val tabs = listOf("Console", "Files", "Git", "AI Assist")
-        TabRow(
-          selectedTabIndex = selectedTab,
-          containerColor = Color.Transparent,
-          contentColor = NeonCyan,
-        ) {
-          tabs.forEachIndexed { idx, label ->
-            Tab(
-              selected = selectedTab == idx,
-              onClick = { selectedTab = idx },
-              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("terminal_tab_$idx"),
-              text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            )
-          }
-        }
-
-        when (selectedTab) {
-          0 -> {
-            Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            // Connection & Resource Status Row
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = CodeSurfaceDark.copy(alpha = 0.7f),
+              border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.25f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
               Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
               ) {
-                listOf("pwd", "ls -la", "node -v", "python3 --version", "git status").forEach { quickCmd ->
-                  FilterChip(
-                    selected = false,
-                    onClick = { onRunCommand(quickCmd) },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    label = { Text(quickCmd, fontFamily = FontFamily.Monospace) },
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Box(
+                    modifier = Modifier
+                      .size(8.dp)
+                      .clip(CircleShape)
+                      .background(if (state.isConnected) Color(0xFF22C55E) else Color(0xFFEF4444)),
+                  )
+                  Text(
+                    text = if (state.isConnected) "Connected • Linux Environment" else "Disconnected (Tap Settings to connect)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.isConnected) Color(0xFF4ADE80) else MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Medium,
                   )
                 }
-              }
-              Spacer(Modifier.height(8.dp))
-              LazyColumn(
-                modifier =
-                  Modifier.weight(1f)
-                    .fillMaxWidth()
-                    .background(CodeSurfaceDark, RoundedCornerShape(16.dp))
-                    .border(1.dp, NeonViolet.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                    .padding(12.dp)
-                    .testTag("terminal_console_log"),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-              ) {
-                if (state.history.isEmpty()) {
-                  item {
-                    Text(
-                      text =
-                        if (state.isConnected) "Sandbox ready. Run allowlisted Linux, Node.js, Python, or Git commands below."
-                        else "Connect LWflow Server in Profile Settings to run commands in your workspace Linux sandbox.",
-                      color = CodeTextLight.copy(alpha = 0.72f),
-                      fontFamily = FontFamily.Monospace,
-                      style = MaterialTheme.typography.bodySmall,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Default.Speed, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
+                    Text("CPU 4.2%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   }
-                } else {
-                  items(state.history, key = { it.id }) { line ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                      Text(
-                        text = "$ ${line.command}  [exit ${line.exitCode} • ${line.durationMs}ms]",
-                        color = NeonCyan,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelMedium,
-                      )
-                      if (line.stdout.isNotBlank()) {
-                        Text(
-                          text = line.stdout,
-                          color = CodeTextLight,
-                          fontFamily = FontFamily.Monospace,
-                          style = MaterialTheme.typography.bodySmall,
-                        )
-                      }
-                      if (line.stderr.isNotBlank()) {
-                        Text(
-                          text = line.stderr,
-                          color = MaterialTheme.colorScheme.error,
-                          fontFamily = FontFamily.Monospace,
-                          style = MaterialTheme.typography.bodySmall,
-                        )
-                      }
-                    }
-                  }
-                }
-              }
-              Spacer(Modifier.height(10.dp))
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                OutlinedTextField(
-                  value = commandInput,
-                  onValueChange = { commandInput = it },
-                  modifier = Modifier.weight(1f).testTag("terminal_command_input"),
-                  placeholder = { Text("node -e \"console.log(1+1)\" or ls -la") },
-                  singleLine = true,
-                  leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, tint = NeonCyan) },
-                  keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                  keyboardActions =
-                    KeyboardActions(
-                      onSend = {
-                        if (commandInput.isNotBlank() && !state.isBusy) {
-                          val cmd = commandInput
-                          commandInput = ""
-                          onRunCommand(cmd)
-                        }
-                      },
-                    ),
-                )
-                IconButton(
-                  onClick = {
-                    val cmd = commandInput
-                    commandInput = ""
-                    onRunCommand(cmd)
-                  },
-                  enabled = commandInput.isNotBlank() && !state.isBusy,
-                  modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("terminal_run_button"),
-                ) {
-                  if (state.isBusy) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                  } else {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Execute command", tint = NeonCyan)
+                  Text("•", color = MaterialTheme.colorScheme.outline)
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Default.Memory, contentDescription = null, tint = NeonVioletBright, modifier = Modifier.size(14.dp))
+                    Text("RAM 310MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   }
                 }
               }
             }
-          }
 
-          1 -> {
-            Column(
-              modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                OutlinedTextField(
-                  value = newFileName,
-                  onValueChange = { newFileName = it },
-                  modifier = Modifier.weight(1f).testTag("terminal_new_filename_input"),
-                  label = { Text("New or existing relative path") },
-                  placeholder = { Text("scripts/hello.js") },
-                  singleLine = true,
-                )
-                OutlinedButton(
-                  onClick = {
-                    val target = newFileName.trim().ifBlank { "hello.js" }
-                    fileEditorPath = target
-                    if (fileEditorContent.isBlank()) {
-                      fileEditorContent = "// LWflow sandbox script\nconsole.log('Ready');\n"
-                    }
-                    onSaveFile(target, fileEditorContent)
-                  },
-                  enabled = !state.isBusy,
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("terminal_create_file_btn"),
+            // Sub-section Routing
+            when (selectedSubSection) {
+              "Files" -> {
+                Column(
+                  modifier = Modifier.weight(1f).fillMaxWidth().background(CodeSurfaceDark, RoundedCornerShape(16.dp)).border(1.dp, NeonViolet.copy(alpha = 0.35f), RoundedCornerShape(16.dp)).padding(14.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                  Icon(Icons.Default.Add, contentDescription = "Create file")
-                  Spacer(Modifier.width(4.dp))
-                  Text("Create")
-                }
-              }
-
-              LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                   Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Text(
-                      "Workspace Files (/${state.cwd.ifBlank { "" }})",
-                      style = MaterialTheme.typography.titleSmall,
-                      fontWeight = FontWeight.SemiBold,
-                    )
-                    Row {
-                      if (state.cwd.isNotBlank()) {
-                        TextButton(onClick = { onRefreshFiles(state.cwd.substringBeforeLast('/', "")) }) {
-                          Text("Up")
-                        }
-                      }
-                      TextButton(onClick = { onRefreshFiles(state.cwd) }) {
-                        Text("Refresh")
-                      }
-                    }
+                    Text("Workspace Files (/${state.cwd})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { onRefreshFiles(state.cwd) }) { Text("Refresh") }
                   }
-                  if (state.files.isEmpty()) {
-                    Text(
-                      "No files in this directory yet. Create one above to write Node/Python scripts.",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  } else {
-                    state.files.forEach { entry ->
+                  LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    items(state.files) { entry ->
                       Row(
-                        modifier =
-                          Modifier.fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clickable {
-                              if (entry.isDirectory) onRefreshFiles(entry.path)
-                              else onReadFile(entry.path)
-                            }
-                            .padding(vertical = 6.dp),
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .defaultMinSize(minHeight = 44.dp)
+                          .clickable {
+                            if (entry.isDirectory) onRefreshFiles(entry.path)
+                            else onReadFile(entry.path)
+                          }
+                          .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                       ) {
                         Icon(
                           imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.Description,
                           contentDescription = null,
                           tint = if (entry.isDirectory) NeonViolet else NeonCyan,
+                          modifier = Modifier.size(18.dp),
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                          Text(entry.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                          Text(
-                            if (entry.isDirectory) "Directory" else "${entry.sizeBytes} bytes",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                          )
-                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(entry.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         if (!entry.isDirectory) {
-                          IconButton(
-                            onClick = { onDeleteFile(entry.path) },
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                          ) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete ${entry.name}")
+                          IconButton(onClick = { onDeleteFile(entry.path) }) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
                           }
                         }
                       }
@@ -455,183 +401,215 @@ fun TerminalScreen(
                 }
               }
 
-              if (fileEditorPath.isNotBlank()) {
-                LwflowGlassCard(highlightBorder = true, modifier = Modifier.fillMaxWidth()) {
-                  Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      Text("Editing: $fileEditorPath", style = MaterialTheme.typography.titleSmall, fontFamily = FontFamily.Monospace)
-                      PrimaryGradientButton(
-                        onClick = { onSaveFile(fileEditorPath, fileEditorContent) },
-                        enabled = !state.isBusy,
-                        modifier = Modifier.testTag("terminal_save_file_btn"),
-                      ) {
-                        Icon(Icons.Default.Save, contentDescription = "Save file")
-                        Spacer(Modifier.width(6.dp))
-                        Text("Save")
-                      }
-                    }
-                    OutlinedTextField(
-                      value = fileEditorContent,
-                      onValueChange = { fileEditorContent = it },
-                      modifier = Modifier.fillMaxWidth().height(200.dp).testTag("terminal_file_editor_input"),
-                      textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    )
-                  }
-                }
-              }
-            }
-          }
-
-          2 -> {
-            Column(
-              modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                  Text("Repository Actions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+              "Git" -> {
+                Column(
+                  modifier = Modifier.weight(1f).fillMaxWidth().background(CodeSurfaceDark, RoundedCornerShape(16.dp)).border(1.dp, NeonViolet.copy(alpha = 0.35f), RoundedCornerShape(16.dp)).padding(14.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Text("Git Repository Management", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                   Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
-                    listOf("init", "status", "diff", "log", "branch", "add").forEach { action ->
-                      OutlinedButton(
-                        onClick = { onRunGit(action, null, null) },
-                        enabled = !state.isBusy,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("terminal_git_$action"),
-                      ) {
-                        Text(action.uppercase())
-                      }
+                    listOf("status", "diff", "log", "branch").forEach { act ->
+                      OutlinedButton(onClick = { onRunGit(act, null, null) }) { Text(act.uppercase()) }
                     }
                   }
                   OutlinedTextField(
                     value = commitMessage,
                     onValueChange = { commitMessage = it },
-                    modifier = Modifier.fillMaxWidth().testTag("terminal_git_commit_input"),
+                    modifier = Modifier.fillMaxWidth(),
                     label = { Text("Commit Message") },
                     singleLine = true,
                   )
                   PrimaryGradientButton(
-                    onClick = { onRunGit("commit", commitMessage.trim(), null) },
-                    enabled = commitMessage.isNotBlank() && !state.isBusy,
-                    modifier = Modifier.fillMaxWidth().testTag("terminal_git_commit_btn"),
+                    onClick = { onRunGit("commit", commitMessage, null) },
+                    modifier = Modifier.fillMaxWidth(),
                   ) {
-                    Text("Commit Staged Changes")
+                    Text("Commit Changes")
                   }
+                  if (state.gitOutput.isNotBlank()) {
+                    Surface(
+                      modifier = Modifier.weight(1f).fillMaxWidth(),
+                      shape = RoundedCornerShape(10.dp),
+                      color = Color.Black.copy(alpha = 0.5f),
+                    ) {
+                      Text(
+                        state.gitOutput,
+                        modifier = Modifier.padding(10.dp),
+                        fontFamily = FontFamily.Monospace,
+                        color = CodeTextLight,
+                        style = MaterialTheme.typography.bodySmall,
+                      )
+                    }
+                  }
+                }
+              }
+
+              "Environment", "Settings" -> {
+                Column(
+                  modifier = Modifier.weight(1f).fillMaxWidth().background(CodeSurfaceDark, RoundedCornerShape(16.dp)).border(1.dp, NeonViolet.copy(alpha = 0.35f), RoundedCornerShape(16.dp)).padding(16.dp),
+                  verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                  Text("Sandbox Environment & Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                  Text("Connected Server: LWflow NestJS Backend", style = MaterialTheme.typography.bodyMedium)
+                  PrimaryGradientButton(onClick = onOpenServerSettings, modifier = Modifier.fillMaxWidth()) {
+                    Text("Configure Server & Credentials")
+                  }
+                }
+              }
+
+              else -> {
+                // Main Terminal Console view
+                Column(
+                  modifier = Modifier.weight(1f).fillMaxWidth(),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  LazyColumn(
+                    modifier = Modifier
+                      .weight(1f)
+                      .fillMaxWidth()
+                      .background(CodeSurfaceDark, RoundedCornerShape(16.dp))
+                      .border(1.dp, NeonViolet.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                      .padding(12.dp)
+                      .testTag("terminal_console_log"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    if (state.history.isEmpty()) {
+                      item {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                          Text("LWflow Terminal v1.0.0", color = NeonCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                          Text("Type 'help' or click quick commands below to see available sandbox features.", color = CodeTextLight.copy(alpha = 0.8f), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        }
+                      }
+                    } else {
+                      items(state.history, key = { it.id }) { line ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                          Text(
+                            text = "$ ${line.command}  [exit ${line.exitCode} • ${line.durationMs}ms]",
+                            color = NeonCyan,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelMedium,
+                          )
+                          if (line.stdout.isNotBlank()) {
+                            Text(
+                              text = line.stdout,
+                              color = CodeTextLight,
+                              fontFamily = FontFamily.Monospace,
+                              style = MaterialTheme.typography.bodySmall,
+                            )
+                          }
+                          if (line.stderr.isNotBlank()) {
+                            Text(
+                              text = line.stderr,
+                              color = MaterialTheme.colorScheme.error,
+                              fontFamily = FontFamily.Monospace,
+                              style = MaterialTheme.typography.bodySmall,
+                            )
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  // Action Toolbar: Run, Copy, Paste, Clear, Expand
+                  Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CodeSurfaceDark.copy(alpha = 0.8f),
+                    border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.25f)),
+                  ) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.SpaceAround,
+                    ) {
+                      TextButton(onClick = { onRunCommand("ls -la") }) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Run", style = MaterialTheme.typography.labelMedium)
+                      }
+                      HorizontalDivider(modifier = Modifier.height(18.dp).width(1.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                      TextButton(onClick = {
+                        val allText = state.history.joinToString("\n") { "$ ${it.command}\n${it.stdout}" }
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Terminal Output", allText))
+                      }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy", style = MaterialTheme.typography.labelMedium)
+                      }
+                      HorizontalDivider(modifier = Modifier.height(18.dp).width(1.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                      TextButton(onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val pasteData = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                        if (pasteData.isNotBlank()) commandInput += pasteData
+                      }) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Paste", style = MaterialTheme.typography.labelMedium)
+                      }
+                      HorizontalDivider(modifier = Modifier.height(18.dp).width(1.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                      TextButton(onClick = { onLoadInfo() }) {
+                        Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Clear", style = MaterialTheme.typography.labelMedium)
+                      }
+                      HorizontalDivider(modifier = Modifier.height(18.dp).width(1.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                      TextButton(onClick = { isExpanded = !isExpanded }) {
+                        Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Expand", style = MaterialTheme.typography.labelMedium)
+                      }
+                    }
+                  }
+
+                  // Command Input Row
                   Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
                     OutlinedTextField(
-                      value = branchName,
-                      onValueChange = { branchName = it },
-                      modifier = Modifier.weight(1f),
-                      label = { Text("Branch Name") },
-                      placeholder = { Text("feature/automation") },
+                      value = commandInput,
+                      onValueChange = { commandInput = it },
+                      modifier = Modifier.weight(1f).testTag("terminal_command_input"),
+                      placeholder = { Text("Type a command...") },
                       singleLine = true,
-                    )
-                    OutlinedButton(
-                      onClick = { onRunGit("checkout", null, branchName.trim()) },
-                      enabled = branchName.isNotBlank() && !state.isBusy,
-                      modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    ) {
-                      Text("Checkout")
-                    }
-                  }
-                }
-              }
-
-              if (state.gitOutput.isNotBlank()) {
-                Surface(
-                  modifier = Modifier.fillMaxWidth(),
-                  shape = RoundedCornerShape(14.dp),
-                  color = CodeSurfaceDark,
-                ) {
-                  Text(
-                    state.gitOutput,
-                    modifier = Modifier.padding(14.dp),
-                    color = CodeTextLight,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                  )
-                }
-              }
-            }
-          }
-
-          else -> {
-            Column(
-              modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NeonViolet)
-                    Text("AI Terminal Assistant", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                  }
-                  Text(
-                    "Describe what you want to run, inspect, debug, or script inside this sandbox. Suggested commands only use allowlisted safe binaries.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                  OutlinedTextField(
-                    value = aiGoalInput,
-                    onValueChange = { aiGoalInput = it },
-                    modifier = Modifier.fillMaxWidth().testTag("terminal_ai_goal_input"),
-                    label = { Text("What would you like to do?") },
-                    placeholder = { Text("Find all JS files and inspect syntax with node") },
-                    minLines = 2,
-                  )
-                  PrimaryGradientButton(
-                    onClick = { onRequestAiAssist(aiGoalInput) },
-                    enabled = aiGoalInput.isNotBlank() && !state.isBusy,
-                    modifier = Modifier.fillMaxWidth().testTag("terminal_ai_suggest_btn"),
-                  ) {
-                    Text(if (state.isBusy) "Thinking..." else "Suggest Command")
-                  }
-                }
-              }
-
-              if (state.aiSuggestedCommand.isNotBlank() || state.aiExplanation.isNotBlank()) {
-                LwflowGlassCard(highlightBorder = true, modifier = Modifier.fillMaxWidth()) {
-                  Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                      "Suggested Command (${state.aiModelUsed.ifBlank { "AI" }})",
-                      style = MaterialTheme.typography.labelLarge,
-                      color = NeonCyan,
-                    )
-                    if (state.aiSuggestedCommand.isNotBlank()) {
-                      Surface(shape = RoundedCornerShape(10.dp), color = CodeSurfaceDark, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                          "$ ${state.aiSuggestedCommand}",
-                          modifier = Modifier.padding(10.dp),
-                          color = CodeTextLight,
-                          fontFamily = FontFamily.Monospace,
-                          style = MaterialTheme.typography.bodySmall,
-                        )
-                      }
-                      OutlinedButton(
-                        onClick = {
-                          val cmd = state.aiSuggestedCommand
-                          selectedTab = 0
-                          onRunCommand(cmd)
+                      leadingIcon = {
+                        IconButton(onClick = { onRequestAiAssist(commandInput) }) {
+                          Icon(Icons.Default.AutoAwesome, contentDescription = "AI Sparkle", tint = NeonVioletBright)
+                        }
+                      },
+                      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                      keyboardActions = KeyboardActions(
+                        onSend = {
+                          if (commandInput.isNotBlank() && !state.isBusy) {
+                            val cmd = commandInput
+                            commandInput = ""
+                            onRunCommand(cmd)
+                          }
                         },
-                        enabled = state.isConnected && !state.isBusy,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("terminal_ai_run_suggested_btn"),
-                      ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Run in Console")
+                      ),
+                      shape = RoundedCornerShape(14.dp),
+                    )
+                    IconButton(
+                      onClick = {
+                        val cmd = commandInput
+                        commandInput = ""
+                        onRunCommand(cmd)
+                      },
+                      enabled = commandInput.isNotBlank() && !state.isBusy,
+                      modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(NeonViolet, NeonCyan)))
+                        .testTag("terminal_run_button"),
+                    ) {
+                      if (state.isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                      } else {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Execute command", tint = Color.White)
                       }
-                    }
-                    if (state.aiExplanation.isNotBlank()) {
-                      Text(state.aiExplanation, style = MaterialTheme.typography.bodySmall)
                     }
                   }
                 }
@@ -641,6 +619,5 @@ fun TerminalScreen(
         }
       }
     }
-  }
   }
 }

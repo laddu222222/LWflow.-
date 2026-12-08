@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -86,7 +87,7 @@ internal enum class ConnectionMethod(val label: String) {
 internal fun allowedConnectionMethodsForIntegration(definition: IntegrationDefinition): List<String> =
   allowedConnectionMethods(definition).map { it.name }
 
-internal val GOOGLE_OAUTH_INTEGRATION_IDS = setOf("gmail", "google_workspace", "youtube")
+internal val GOOGLE_OAUTH_INTEGRATION_IDS = setOf("gmail", "google_workspace", "youtube", "google_drive")
 
 internal fun allowedConnectionMethods(definition: IntegrationDefinition): List<ConnectionMethod> =
   when {
@@ -181,6 +182,7 @@ internal data class PluginVisualStyle(
 internal fun pluginVisualStyle(definition: IntegrationDefinition): PluginVisualStyle {
   val isDark = isDarkSurfaceTheme()
   return when (definition.id) {
+    "google_drive" -> PluginVisualStyle(Color(0xFF0F172A), Color(0xFF38BDF8), Color(0xFF34D399))
     "gmail" -> PluginVisualStyle(Color(0xFFF8FAFC), Color(0xFFEA4335), Color(0xFFEA4335))
     "google_workspace" -> PluginVisualStyle(Color(0xFFF8FAFC), Color(0xFF0F9D58), Color(0xFF4285F4))
     "youtube" -> PluginVisualStyle(Color(0xFFDC2626), Color.White, Color(0xFFEF4444))
@@ -211,32 +213,132 @@ internal fun pluginVisualStyle(definition: IntegrationDefinition): PluginVisualS
 }
 
 @Composable
+internal fun GoogleDriveLogo(modifier: Modifier = Modifier, size: Dp = 28.dp) {
+  Canvas(modifier = modifier.size(size)) {
+    val w = this.size.width
+    val h = this.size.height
+
+    val yellowPath = Path().apply {
+      moveTo(w * 0.50f, h * 0.12f)
+      lineTo(w * 0.72f, h * 0.50f)
+      lineTo(w * 0.50f, h * 0.86f)
+      lineTo(w * 0.28f, h * 0.50f)
+      close()
+    }
+    drawPath(yellowPath, Color(0xFFFFBA00))
+
+    val greenPath = Path().apply {
+      moveTo(w * 0.28f, h * 0.50f)
+      lineTo(w * 0.50f, h * 0.86f)
+      lineTo(w * 0.86f, h * 0.86f)
+      lineTo(w * 0.64f, h * 0.50f)
+      close()
+    }
+    drawPath(greenPath, Color(0xFF00AC47))
+
+    val bluePath = Path().apply {
+      moveTo(w * 0.50f, h * 0.12f)
+      lineTo(w * 0.14f, h * 0.86f)
+      lineTo(w * 0.36f, h * 0.86f)
+      lineTo(w * 0.72f, h * 0.12f)
+      close()
+    }
+    drawPath(bluePath, Color(0xFF0066DA))
+  }
+}
+
+@Composable
 internal fun PluginIconTile(
   definition: IntegrationDefinition,
   size: Dp = 44.dp,
   cornerRadius: Dp = 12.dp,
   modifier: Modifier = Modifier,
 ) {
-  val style = pluginVisualStyle(definition)
-  Box(
-    modifier =
-      modifier
-        .size(size)
-        .clip(RoundedCornerShape(cornerRadius))
-        .background(style.tileBg)
-        .border(
-          width = 1.dp,
-          color = style.accentGlow.copy(alpha = 0.42f),
-          shape = RoundedCornerShape(cornerRadius),
-        ),
-    contentAlignment = Alignment.Center,
-  ) {
-    Icon(
-      imageVector = integrationVectorIcon(definition),
-      contentDescription = null,
-      tint = style.iconTint,
-      modifier = Modifier.size(size * 0.52f),
-    )
+  when (definition.id) {
+    "google_drive" -> {
+      Box(
+        modifier =
+          modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(Color(0xFF1E293B).copy(alpha = 0.85f))
+            .border(
+              width = 1.dp,
+              color = Color(0xFF38BDF8).copy(alpha = 0.42f),
+              shape = RoundedCornerShape(cornerRadius),
+            ),
+        contentAlignment = Alignment.Center,
+      ) {
+        GoogleDriveLogo(size = size * 0.62f)
+      }
+    }
+    "youtube" -> {
+      Box(
+        modifier =
+          modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(Color(0xFFDC2626))
+            .border(
+              width = 1.dp,
+              color = Color(0xFFEF4444).copy(alpha = 0.5f),
+              shape = RoundedCornerShape(cornerRadius),
+            ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Default.PlayArrow,
+          contentDescription = null,
+          tint = Color.White,
+          modifier = Modifier.size(size * 0.65f),
+        )
+      }
+    }
+    "notion" -> {
+      Box(
+        modifier =
+          modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(Color.White)
+            .border(
+              width = 1.dp,
+              color = Color(0xFFA78BFA).copy(alpha = 0.5f),
+              shape = RoundedCornerShape(cornerRadius),
+            ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Text(
+          text = "N",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.ExtraBold,
+          color = Color(0xFF0F172A),
+        )
+      }
+    }
+    else -> {
+      val style = pluginVisualStyle(definition)
+      Box(
+        modifier =
+          modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(style.tileBg)
+            .border(
+              width = 1.dp,
+              color = style.accentGlow.copy(alpha = 0.42f),
+              shape = RoundedCornerShape(cornerRadius),
+            ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = integrationVectorIcon(definition),
+          contentDescription = null,
+          tint = style.iconTint,
+          modifier = Modifier.size(size * 0.52f),
+        )
+      }
+    }
   }
 }
 
@@ -609,3 +711,6 @@ internal fun McpServerCubeGraphic(
     }
   }
 }
+
+
+

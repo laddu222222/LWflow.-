@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.catalog.IntegrationCatalog
 import com.example.domain.model.ConnectedAccount
+import com.example.domain.model.IntegrationCategory
 import com.example.domain.model.IntegrationDefinition
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.isDarkSurfaceTheme
@@ -360,6 +361,8 @@ fun ActionsLibraryScreen(
   BackHandler(onBack = onBack)
   var showSearch by rememberSaveable { mutableStateOf(false) }
   var query by rememberSaveable { mutableStateOf("") }
+  var selectedCategory by rememberSaveable { mutableStateOf("All") }
+  val categoryFilters = listOf("All", "Social", "Productivity", "Tools")
 
   val connectionsByPlugin = remember(connections) { connections.groupBy { it.integrationId } }
   val allActions =
@@ -376,15 +379,20 @@ fun ActionsLibraryScreen(
     }
 
   val filteredActions =
-    remember(allActions, query) {
+    remember(allActions, query, selectedCategory) {
       val q = query.trim().lowercase()
-      if (q.isEmpty()) allActions
-      else {
-        allActions.filter { item ->
-          item.actionName.lowercase().contains(q) ||
-            item.definition.name.lowercase().contains(q) ||
-            item.definition.summary.lowercase().contains(q)
+      allActions.filter { item ->
+        val categoryMatch = when (selectedCategory) {
+          "Social" -> item.definition.category == IntegrationCategory.SOCIAL_MEDIA || item.definition.category == IntegrationCategory.COMMUNICATION
+          "Productivity" -> item.definition.category == IntegrationCategory.PRODUCTIVITY || item.definition.category == IntegrationCategory.CLOUD_STORAGE
+          "Tools" -> item.definition.category == IntegrationCategory.DEVOPS || item.definition.category == IntegrationCategory.CUSTOM_INTEGRATIONS
+          else -> true
         }
+        val queryMatch = q.isEmpty() ||
+          item.actionName.lowercase().contains(q) ||
+          item.definition.name.lowercase().contains(q) ||
+          item.definition.summary.lowercase().contains(q)
+        categoryMatch && queryMatch
       }
     }
 
@@ -434,6 +442,32 @@ fun ActionsLibraryScreen(
             ),
           modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         )
+      }
+
+      // Filter pills matching Screen 6 (All, Social, Productivity, Tools)
+      LazyRow(
+        modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        items(categoryFilters) { cat ->
+          val selected = selectedCategory == cat
+          Surface(
+            onClick = { selectedCategory = cat },
+            shape = RoundedCornerShape(20.dp),
+            color = if (selected) NeonViolet else (if (isDark) GlassPanelTranslucentDark else Color.Transparent),
+            border = if (selected) null else BorderStroke(1.dp, Color(0x447C5CFF)),
+            modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+          ) {
+            Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+              Text(
+                text = cat,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
       }
 
       LazyColumn(
