@@ -443,7 +443,7 @@ export class AiService {
           DEFAULT_AI_MODELS.find((m) => m.providerKey === input.providerKey)?.modelKey ||
           'gemini-2.5-flash';
         const workflowSkillContext = buildSkillSystemPrompt(
-          `You design valid LWflow DAG workflows using ONLY registered node types (${registrySummary}). When wiring an ai_agent node, attach ai_model via connectionType "ai_model" (ports ai_model->ai_model), tools via "ai_tool"/"mcp_tool", and memory via "ai_memory". Return valid workflow JSON with registered node types, nodes, and connections. Always draft; never invent passwords, API keys, emails, or account IDs.`,
+          `You design valid LWflow DAG workflows using ONLY registered node types (${registrySummary}). When wiring an ai_agent node, attach ai_model via connectionType "ai_model" (ports ai_model->ai_model), tools via "ai_tool"/"mcp_tool", and memory via "ai_memory". Return JSON with this exact shape: { "name": string, "description": string, "missingInformation": string[], "nodes": [{ "id": string, "type": string, "category": string, "label": string, "config": object, "inputPorts": string[], "outputPorts": string[], "posX": number, "posY": number, "enabled": true }], "connections": [{ "id": string, "sourceId": string, "targetId": string, "sourceOutputPort": string, "targetInputPort": string, "connectionType": string, "settings": object }] }. Always draft; never invent passwords, API keys, emails, or account IDs.`,
           cleanPrompt,
           'workflow_ai',
         );
@@ -494,6 +494,7 @@ export class AiService {
               preview: { nodes: validNodes, connections: validEdges },
               validation,
               missingInformation: parsed.missingInformation ?? [],
+              selectedSkills: workflowSkillContext.skillIds,
               connectedAccountsChecked: connectedAccounts.map((a) => ({ id: a.id, providerKey: a.providerKey, status: a.status })),
             };
           }
