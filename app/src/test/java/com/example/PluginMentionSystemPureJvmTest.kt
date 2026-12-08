@@ -11,7 +11,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Date
 
 class PluginMentionSystemPureJvmTest {
 
@@ -75,11 +74,11 @@ class PluginMentionSystemPureJvmTest {
       ConnectedAccount(
         id = "acc_gmail_01",
         workspaceId = "ws_test",
-        providerKey = "gmail",
+        connectionId = "gmail",
+        integrationId = "gmail",
         accountLabel = "Work Gmail",
-        status = com.example.domain.model.ConnectionStatus.CONNECTED,
+        status = "connected",
         scopes = listOf("gmail.send", "gmail.readonly"),
-        connectedAt = Date(),
       ),
     )
 
@@ -95,7 +94,7 @@ class PluginMentionSystemPureJvmTest {
     val slackMention = PluginMentionParser.resolveMentionData("slack", null, installed, accounts)
     assertNotNull(slackMention)
     assertEquals("Slack", slackMention?.pluginName)
-    assertEquals(PluginReadinessStatus.AUTHENTICATION_REQUIRED, slackMention?.connectionStatus)
+    assertEquals(PluginReadinessStatus.INSTALLED_DISCONNECTED, slackMention?.connectionStatus)
     assertFalse(slackMention?.isConnected == true)
     assertTrue(slackMention?.isInstalled == true)
 
@@ -113,11 +112,11 @@ class PluginMentionSystemPureJvmTest {
       ConnectedAccount(
         id = "acc_gmail_01",
         workspaceId = "ws_test",
-        providerKey = "gmail",
+        connectionId = "gmail",
+        integrationId = "gmail",
         accountLabel = "Ops Gmail",
-        status = com.example.domain.model.ConnectionStatus.CONNECTED,
+        status = "connected",
         scopes = listOf("gmail.send", "gmail.readonly"),
-        connectedAt = Date(),
       ),
     )
 
