@@ -465,7 +465,41 @@ export class IntegrationsService {
         throw new BadRequestException(`Gmail read request failed (HTTP ${response.status}). Reconnect or check Gmail permissions if needed.`);
       }
       if (raw.length > 100_000) throw new BadRequestException('Gmail response exceeded the safe response size limit.');
-      const data = JSON.parse(raw) as Record<string, unknown>;
+      let data = JSON.parse(raw) as Record<string, unknown>;
+      if (input.actionKey === 'list_messages' && Array.isArray(data.messages)) {
+        const ids = (data.messages as Array<Record<string, unknown>>)
+          .map((item) => typeof item.id === 'string' ? item.id : '')
+          .filter(Boolean)
+          .slice(0, 20);
+        const summaries = await Promise.all(ids.map(async (id) => {
+          const detailUrl = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}`);
+          detailUrl.searchParams.set('format', 'metadata');
+          for (const header of ['Subject', 'From', 'Date']) detailUrl.searchParams.append('metadataHeaders', header);
+          const detailSafe = validateSafeOutboundUrl(detailUrl.toString());
+          if (!detailSafe.ok) return { id, unavailable: true };
+          const detailResponse = await fetch(detailUrl, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+            signal: controller.signal,
+            redirect: 'error',
+          });
+          if (!detailResponse.ok) return { id, unavailable: true };
+          const detail = await detailResponse.json() as Record<string, unknown>;
+          const payload = (detail.payload && typeof detail.payload === 'object' ? detail.payload : {}) as Record<string, unknown>;
+          const headers = Array.isArray(payload.headers) ? payload.headers as Array<Record<string, unknown>> : [];
+          const readHeader = (name: string) =>
+            headers.find((h) => String(h.name).toLowerCase() === name.toLowerCase())?.value;
+          return {
+            id,
+            threadId: detail.threadId,
+            subject: readHeader('Subject') ?? '(no subject)',
+            from: readHeader('From') ?? '(unknown sender)',
+            date: readHeader('Date') ?? '',
+            snippet: typeof detail.snippet === 'string' ? detail.snippet : '',
+          };
+        }));
+        data = { resultSizeEstimate: data.resultSizeEstimate ?? summaries.length, messages: summaries };
+      }
       this.store.recordAudit({
         workspaceId: input.workspaceId,
         actorUserId: input.actorUserId,
