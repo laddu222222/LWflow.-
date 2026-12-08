@@ -440,10 +440,10 @@ fun AiChatScreen(
                 shape = RoundedCornerShape(20.dp),
                 color = if (selectedAiTabMode == AiAiTabMode.WORKSPACE_HUB) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 contentColor = if (selectedAiTabMode == AiAiTabMode.WORKSPACE_HUB) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("ai_tab_workspace_hub_button"),
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("ai_tab_ai_chat_button"),
               ) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                  Text("Workspace Hub", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                  Text("AI Chat", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
               }
             }
