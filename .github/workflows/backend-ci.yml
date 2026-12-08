@@ -29,9 +29,11 @@ jobs:
         run: |
           npm run prisma:validate
           npm run prisma:generate
-      - name: TypeScript typecheck & build
-        run: |
-          npm run typecheck
-          npm run build
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: TypeScript production build
+        if: always()
+        run: npm run build
       - name: Run backend tests
+        if: always()
         run: npm test
