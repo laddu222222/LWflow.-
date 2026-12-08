@@ -319,7 +319,7 @@ export async function executeWorkflowGraph(options: GraphRunOptions): Promise<Gr
     }
 
     const incomingControlEdges = (incomingByTarget.get(node.id) ?? []).filter((e) => !isResourceConnection(e));
-    if (!node.type.startsWith('trigger_') && incomingControlEdges.length > 0 && !incomingControlEdges.some((e) => activeEdges.has(e.id))) {
+    if (node.id !== options.resumeFromNodeKey && !node.type.startsWith('trigger_') && incomingControlEdges.length > 0 && !incomingControlEdges.some((e) => activeEdges.has(e.id))) {
       steps.push({
         nodeKey: node.id,
         nodeType: node.type,
