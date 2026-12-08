@@ -130,4 +130,47 @@ export class IntegrationsController {
   ) {
     return this.service.disconnectAccount(req.workspaceId, accountId, user.userId);
   }
+
+  @Post('mentions/resolve')
+  @RequirePermissions('integration:read')
+  @ApiOperation({ summary: 'Parse, resolve, and validate @ plugin and @ action mentions against workspace state' })
+  resolveMentions(
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          text: z.string().min(1).max(24000),
+        }),
+      ),
+    )
+    body: { text: string },
+  ) {
+    return this.service.resolveMentions(req.workspaceId, body.text);
+  }
+
+  @Get('actions')
+  @RequirePermissions('integration:read')
+  @ApiOperation({ summary: 'List registered plugin actions with input schemas, required scopes, and connection status' })
+  listActions(@Req() req: Request & { workspaceId: string }, @Query('providerKey') providerKey?: string) {
+    return this.service.listRegisteredActions(req.workspaceId, providerKey);
+  }
+
+  @Post('actions/validate')
+  @RequirePermissions('integration:read')
+  @ApiOperation({ summary: 'Validate action configuration, connection, and required scopes prior to workflow run' })
+  validateAction(
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          providerKey: z.string().min(1),
+          actionKey: z.string().min(1),
+          params: z.record(z.unknown()).optional(),
+        }),
+      ),
+    )
+    body: { providerKey: string; actionKey: string; params?: Record<string, unknown> },
+  ) {
+    return this.service.validateActionExecution(req.workspaceId, body);
+  }
 }

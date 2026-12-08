@@ -211,4 +211,160 @@ export class IntegrationsService {
     });
     return { disconnected: true, accountId };
   }
+
+  resolveMentions(workspaceId: string, text: string) {
+    const rawTokens = Array.from(text.matchAll(/@([A-Za-z0-9_-]+)(?::([A-Za-z0-9_-]+))?/g));
+    const allProviders = defaultIntegrationCatalog.list();
+    const connectedList = Array.from(this.store.connectedAccounts.values()).filter(
+      (a) => a.workspaceId === workspaceId && a.status === 'connected',
+    );
+
+    const resolvedMentions = [];
+    const missingConnections = [];
+
+    for (const match of rawTokens) {
+      const providerSlug = match[1].toLowerCase().replace(/-/g, '_');
+      const actionSlug = match[2]?.toLowerCase().replace(/-/g, '_');
+
+      const provider = allProviders.find(
+        (p) =>
+          p.providerKey.toLowerCase() === providerSlug ||
+          p.displayName.toLowerCase().replace(/\s+/g, '') === providerSlug ||
+          p.displayName.toLowerCase().replace(/\s+/g, '_') === providerSlug,
+      );
+
+      if (!provider) continue;
+
+      const action = actionSlug
+        ? provider.operations.find(
+            (op) =>
+              op.kind === 'action' &&
+              (op.key.toLowerCase() === actionSlug ||
+                op.displayName.toLowerCase().replace(/\s+/g, '_') === actionSlug ||
+                op.displayName.toLowerCase().replace(/\s+/g, '') === actionSlug),
+          )
+        : null;
+
+      const connection = connectedList.find((c) => c.providerKey === provider.providerKey);
+      const isConnected = !!connection;
+
+      const requiresApproval =
+        action?.requiredScopes?.length > 0 ||
+        action?.key.includes('send') ||
+        action?.key.includes('post') ||
+        action?.key.includes('create') ||
+        action?.key.includes('delete') ||
+        false;
+
+      const item = {
+        token: match[0],
+        providerKey: provider.providerKey,
+        displayName: provider.displayName,
+        category: provider.category,
+        actionKey: action?.key ?? null,
+        actionName: action?.displayName ?? null,
+        description: action?.description ?? provider.description,
+        isConnected,
+        connectedAccountId: connection?.id ?? null,
+        requiresApproval,
+        requiredScopes: action?.requiredScopes ?? provider.oauthConfig?.defaultScopes ?? [],
+        capabilityStatus: action?.capabilityStatus ?? 'implemented',
+      };
+
+      resolvedMentions.push(item);
+      if (!isConnected && !missingConnections.some((m) => m.providerKey === provider.providerKey)) {
+        missingConnections.push({
+          providerKey: provider.providerKey,
+          displayName: provider.displayName,
+          authMethod: provider.authMethod,
+          docsHint: provider.docsHint,
+        });
+      }
+    }
+
+    return {
+      resolvedMentions,
+      missingConnections,
+      totalMentions: resolvedMentions.length,
+      allConnected: missingConnections.length === 0,
+    };
+  }
+
+  listRegisteredActions(workspaceId: string, providerKey?: string) {
+    const providers = providerKey
+      ? [defaultIntegrationCatalog.get(providerKey)].filter(Boolean)
+      : defaultIntegrationCatalog.list();
+
+    const connectedMap = new Map(
+      Array.from(this.store.connectedAccounts.values())
+        .filter((a) => a.workspaceId === workspaceId && a.status === 'connected')
+        .map((a) => [a.providerKey, a]),
+    );
+
+    const actions = [];
+    for (const p of providers) {
+      if (!p) continue;
+      const conn = connectedMap.get(p.providerKey);
+      for (const op of p.operations) {
+        if (op.kind !== 'action') continue;
+        actions.push({
+          providerKey: p.providerKey,
+          providerName: p.displayName,
+          actionKey: op.key,
+          actionName: op.displayName,
+          description: op.description,
+          requiredScopes: op.requiredScopes,
+          requiresApproval:
+            op.requiredScopes.length > 0 ||
+            op.key.includes('send') ||
+            op.key.includes('post') ||
+            op.key.includes('create') ||
+            op.key.includes('delete'),
+          capabilityStatus: op.capabilityStatus,
+          isConnected: !!conn,
+          connectedAccountId: conn?.id ?? null,
+        });
+      }
+    }
+    return actions;
+  }
+
+  validateActionExecution(
+    workspaceId: string,
+    input: { providerKey: string; actionKey: string; params?: Record<string, unknown> },
+  ) {
+    const provider = defaultIntegrationCatalog.get(input.providerKey);
+    if (!provider) {
+      throw new NotFoundException(`Unknown provider "${input.providerKey}".`);
+    }
+
+    const action = provider.operations.find((op) => op.kind === 'action' && op.key === input.actionKey);
+    if (!action) {
+      throw new NotFoundException(`Action "${input.actionKey}" not registered for provider "${input.providerKey}".`);
+    }
+
+    const connected = Array.from(this.store.connectedAccounts.values()).find(
+      (a) => a.workspaceId === workspaceId && a.providerKey === input.providerKey && a.status === 'connected',
+    );
+
+    if (!connected) {
+      throw new BadRequestException(
+        `Provider "${provider.displayName}" is not connected in this workspace. Please connect the account before executing.`,
+      );
+    }
+
+    return {
+      valid: true,
+      providerKey: provider.providerKey,
+      actionKey: action.key,
+      connectedAccountId: connected.id,
+      requiresApproval:
+        action.requiredScopes.length > 0 ||
+        action.key.includes('send') ||
+        action.key.includes('post') ||
+        action.key.includes('create') ||
+        action.key.includes('delete'),
+      scopes: action.requiredScopes,
+    };
+  }
 }

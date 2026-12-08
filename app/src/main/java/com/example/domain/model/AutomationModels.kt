@@ -64,6 +64,7 @@ enum class ConnectionStatus(val wireValue: String, val label: String) {
   CONNECTED("connected", "Connected"),
   EXPIRING("expiring", "Expiring Soon"),
   EXPIRED("expired", "Expired"),
+  REVOKED("revoked", "Revoked"),
   DISCONNECTED("disconnected", "Disconnected");
 
   companion object {
@@ -694,6 +695,7 @@ data class ConnectedAccount(
   val updatedAt: Timestamp? = null,
 ) {
   fun parsedStatus(): ConnectionStatus = ConnectionStatus.fromWire(status)
+  val providerKey: String get() = integrationId.ifBlank { connectionId }
 }
 
 data class McpToolSummary(

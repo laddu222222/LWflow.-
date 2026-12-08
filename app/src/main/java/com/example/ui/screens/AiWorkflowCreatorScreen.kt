@@ -125,7 +125,12 @@ import com.example.domain.model.WorkflowDocument
 import com.example.domain.model.WorkflowStatus
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LwflowGlassCard
+import com.example.ui.components.MentionTriggerInfo
 import com.example.ui.components.PillTone
+import com.example.ui.components.PluginMentionChipsRow
+import com.example.ui.components.PluginMentionData
+import com.example.ui.components.PluginMentionParser
+import com.example.ui.components.PluginMentionSelectorPopup
 import com.example.ui.components.StatusPill
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
@@ -191,6 +196,7 @@ fun AiWorkflowCreatorScreen(
   onOpenAppIntegrationHub: () -> Unit,
   onOpenHistory: (() -> Unit)? = null,
   onNewConversation: (() -> Unit)? = null,
+  installedPluginIds: Set<String> = emptySet(),
   modifier: Modifier = Modifier,
 ) {
   if (onBack != null) {
@@ -198,6 +204,13 @@ fun AiWorkflowCreatorScreen(
   }
 
   var promptDraft by remember { mutableStateOf(TextFieldValue("")) }
+  val effectiveConnections = remember(dashboardState) {
+    (dashboardState as? UiState.Success)?.data?.connections.orEmpty()
+  }
+  var selectedMentions by remember { mutableStateOf<List<PluginMentionData>>(emptyList()) }
+  var showMentionPopup by remember { mutableStateOf(false) }
+  var activeMentionQuery by remember { mutableStateOf("") }
+  var activeMentionTrigger by remember { mutableStateOf<MentionTriggerInfo?>(null) }
   var originalBeforeEnhance by remember { mutableStateOf<String?>(null) }
   var editableEnhancedText by remember(enhancedPrompt) {
     mutableStateOf(enhancedPrompt?.structuredPrompt.orEmpty())

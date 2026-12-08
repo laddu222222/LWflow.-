@@ -32,11 +32,14 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
+import com.example.ui.components.PluginMentionData
+import com.example.ui.components.PluginMentionSelectorPopup
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -859,6 +862,7 @@ fun AiAgentInspectorSetupSection(
   var showAddExistingModel by remember { mutableStateOf(false) }
   var showCreateNewModelNode by remember { mutableStateOf(false) }
   var showAddToolOrMcp by remember { mutableStateOf(false) }
+  var showPluginMentionPicker by remember { mutableStateOf(false) }
   var showCreateNewMemoryNode by remember { mutableStateOf(false) }
 
   val visibleKeys = remember(schema, values) {
@@ -1377,13 +1381,53 @@ fun AiAgentInspectorSetupSection(
           }
         }
 
-        OutlinedButton(
-          onClick = { showAddToolOrMcp = !showAddToolOrMcp },
-          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("agent_add_tool_button"),
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
-          Text(if (showAddToolOrMcp) "Hide Tool Sources" else "Attach Tool / MCP")
+          OutlinedButton(
+            onClick = { showAddToolOrMcp = !showAddToolOrMcp },
+            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp).testTag("agent_add_tool_button"),
+          ) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(if (showAddToolOrMcp) "Hide Sources" else "Attach Node / MCP", maxLines = 1)
+          }
+
+          OutlinedButton(
+            onClick = { showPluginMentionPicker = true },
+            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp).testTag("agent_mention_plugin_tool_button"),
+          ) {
+            Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("@ Plugin Tool", maxLines = 1)
+          }
+        }
+
+        if (showPluginMentionPicker) {
+          PluginMentionSelectorPopup(
+            onDismiss = { showPluginMentionPicker = false },
+            onSelectPlugin = { mention ->
+              val candidate = existingUnlinkedToolNodes.firstOrNull {
+                it.type == WorkflowNodeType.ACTION_APP &&
+                  it.integrationId.equals(mention.pluginId, ignoreCase = true)
+              }
+              if (candidate != null) {
+                onAddTypedConnection(
+                  candidate.id,
+                  "ai_tool",
+                  agentNode.id,
+                  "ai_tool",
+                  AiModelConnectionSettings(requiresApproval = mention.requiresApproval),
+                )
+              } else {
+                onCreateConnectedResourceNode(agentNode.id, WorkflowNodeType.ACTION_APP, null, AiModelRole.PRIMARY, null)
+              }
+              showPluginMentionPicker = false
+            },
+            installedPluginIds = connectedAccounts.map { it.providerKey }.toSet(),
+            connectedAccounts = connectedAccounts,
+          )
         }
 
         AnimatedVisibility(visible = showAddToolOrMcp) {

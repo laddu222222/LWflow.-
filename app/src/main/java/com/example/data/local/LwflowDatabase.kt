@@ -196,6 +196,26 @@ data class AiWorkflowConversationWithCount(
   val versionCount: Int,
 )
 
+@Entity(
+  tableName = "plugin_mention_records",
+  indices = [
+    Index(value = ["contextType", "contextId"]),
+    Index(value = ["pluginId", "actionId"]),
+  ],
+)
+data class PluginMentionRecordEntity(
+  @PrimaryKey val id: String,
+  val contextType: String,
+  val contextId: String,
+  val pluginId: String,
+  val pluginName: String,
+  val actionId: String?,
+  val actionName: String?,
+  val connectionStatus: String,
+  val requiresApproval: Boolean,
+  val createdAtEpochMs: Long,
+)
+
 @Dao
 interface LwflowLocalDao {
   @Query("SELECT * FROM cached_workflows WHERE userId = :userId ORDER BY updatedAtEpochMs DESC")
@@ -446,6 +466,15 @@ interface LwflowLocalDao {
 
   @Query("DELETE FROM ai_workflow_versions WHERE conversationId = :conversationId")
   suspend fun deleteWorkflowVersions(conversationId: String)
+
+  // ============================================================================
+  // Plugin Mentions Persistence
+  // ============================================================================
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertMentionRecord(record: PluginMentionRecordEntity)
+
+  @Query("SELECT * FROM plugin_mention_records WHERE contextType = :contextType AND contextId = :contextId ORDER BY createdAtEpochMs DESC")
+  fun observeMentionsForContext(contextType: String, contextId: String): Flow<List<PluginMentionRecordEntity>>
 }
 
 @Database(
@@ -459,8 +488,9 @@ interface LwflowLocalDao {
     AiWorkflowConversationEntity::class,
     AiWorkflowMessageEntity::class,
     AiWorkflowVersionEntity::class,
+    PluginMentionRecordEntity::class,
   ],
-  version = 4,
+  version = 5,
   exportSchema = false,
 )
 abstract class LwflowDatabase : RoomDatabase() {
@@ -497,6 +527,28 @@ abstract class LwflowDatabase : RoomDatabase() {
         }
       }
 
+    val MIGRATION_4_5 =
+      object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL(
+            """CREATE TABLE IF NOT EXISTS plugin_mention_records (
+              id TEXT NOT NULL PRIMARY KEY,
+              contextType TEXT NOT NULL,
+              contextId TEXT NOT NULL,
+              pluginId TEXT NOT NULL,
+              pluginName TEXT NOT NULL,
+              actionId TEXT,
+              actionName TEXT,
+              connectionStatus TEXT NOT NULL,
+              requiresApproval INTEGER NOT NULL,
+              createdAtEpochMs INTEGER NOT NULL
+            )"""
+          )
+          db.execSQL("CREATE INDEX IF NOT EXISTS idx_mention_ctx ON plugin_mention_records (contextType, contextId)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS idx_mention_plugin_act ON plugin_mention_records (pluginId, actionId)")
+        }
+      }
+
     fun getInstance(context: Context): LwflowDatabase =
       instance
         ?: synchronized(this) {
@@ -506,7 +558,7 @@ abstract class LwflowDatabase : RoomDatabase() {
                 LwflowDatabase::class.java,
                 "lwflow_local.db",
               )
-              .addMigrations(MIGRATION_3_4)
+              .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
               .fallbackToDestructiveMigrationOnDowngrade(true)
               .build()
               .also { instance = it }

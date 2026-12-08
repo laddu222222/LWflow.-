@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,10 +32,14 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import com.example.domain.engine.PluginCapabilityRegistry
+import com.example.ui.components.PluginMentionSelectorPopup
+import org.json.JSONObject
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.domain.engine.NodeConfigurationEngine
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.McpServerConnection
@@ -818,6 +824,45 @@ internal fun UniversalParameterField(
           )
         } else {
           FieldLabelHeader(label = spec.label, required = spec.required)
+        }
+        if (spec.key == "providerKey") {
+          var showActionPicker by remember { mutableStateOf(false) }
+          OutlinedButton(
+            onClick = { showActionPicker = true },
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 44.dp).testTag("select_plugin_action_button"),
+          ) {
+            Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Select Plugin Action (@ Catalog)", fontSize = 12.sp)
+          }
+          if (showActionPicker) {
+            PluginMentionSelectorPopup(
+              onDismiss = { showActionPicker = false },
+              onSelectPlugin = { mention ->
+                onValueChange(mention.pluginId)
+                val matchingAccount = connectedAccounts.firstOrNull { it.providerKey.equals(mention.pluginId, ignoreCase = true) }
+                if (matchingAccount != null) {
+                  onMultiValueUpdate("credentialId", matchingAccount.id)
+                }
+                if (!mention.actionId.isNullOrBlank()) {
+                  val act = PluginCapabilityRegistry.resolveAction(mention.pluginId, mention.actionId)
+                  if (act != null) {
+                    onMultiValueUpdate("operation", act.endpointTemplate)
+                    if (act.inputSchema.isNotEmpty()) {
+                      val jsonMap = JSONObject()
+                      act.inputSchema.forEach { f ->
+                        jsonMap.put(f.key, f.example.ifBlank { "{{ \$json.${f.key} }}" })
+                      }
+                      onMultiValueUpdate("body", jsonMap.toString(2))
+                    }
+                  }
+                }
+                showActionPicker = false
+              },
+              installedPluginIds = connectedAccounts.map { it.providerKey }.toSet(),
+              connectedAccounts = connectedAccounts,
+            )
+          }
         }
         OutlinedTextField(
           value = value,

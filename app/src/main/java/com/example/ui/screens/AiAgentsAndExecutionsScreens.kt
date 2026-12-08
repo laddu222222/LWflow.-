@@ -59,9 +59,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.components.PluginMentionChipsRow
+import com.example.ui.components.PluginMentionData
+import com.example.ui.components.PluginMentionSelectorPopup
 import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.model.AiAgentConfig
 import com.example.domain.model.AiModelConfig
@@ -148,6 +154,8 @@ fun AiAgentsScreen(
   var systemPrompt by remember { mutableStateOf("You are an enterprise automation assistant. Return concise structured outputs.") }
   var requireApproval by remember { mutableStateOf(true) }
   var temperature by remember { mutableFloatStateOf(0.3f) }
+  var selectedPluginTools by remember { mutableStateOf<List<PluginMentionData>>(emptyList()) }
+  var showPluginToolPicker by remember { mutableStateOf(false) }
   var promptInput by remember { mutableStateOf("Triage incoming customer escalation: API returned 502 on webhook delivery.") }
   var deleteTarget by remember { mutableStateOf<AiAgentConfig?>(null) }
 
@@ -243,6 +251,51 @@ fun AiAgentsScreen(
                       valueRange = 0f..1.5f,
                     )
                   }
+                  Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(
+                        text = "Permitted Plugin Tools (@ Actions)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                      )
+                      OutlinedButton(
+                        onClick = { showPluginToolPicker = true },
+                        modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("agent_attach_plugin_tool_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                      ) {
+                        Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("+ Mention Plugin Tool", fontSize = 11.sp)
+                      }
+                    }
+
+                    if (selectedPluginTools.isNotEmpty()) {
+                      PluginMentionChipsRow(
+                        mentions = selectedPluginTools,
+                        onRemoveMention = { toRemove ->
+                          selectedPluginTools = selectedPluginTools.filterNot { it.uniqueKey == toRemove.uniqueKey }
+                        },
+                      )
+                    }
+
+                    if (showPluginToolPicker) {
+                      PluginMentionSelectorPopup(
+                        onDismiss = { showPluginToolPicker = false },
+                        onSelectPlugin = { mention ->
+                          if (selectedPluginTools.none { it.uniqueKey == mention.uniqueKey }) {
+                            selectedPluginTools = selectedPluginTools + mention
+                          }
+                          showPluginToolPicker = false
+                        },
+                        installedPluginIds = data.connections.map { it.providerKey }.toSet(),
+                        connectedAccounts = data.connections,
+                      )
+                    }
+                  }
                   Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -253,17 +306,19 @@ fun AiAgentsScreen(
                   }
                   PrimaryGradientButton(
                     onClick = {
+                      val combinedTools = (selectedPluginTools.map { it.displayName } + data.mcpServers.flatMap { it.parsedTools() }.map { it.name }).take(20)
                       onSaveAgent(
                         data.activeWorkspace.workspaceId,
                         name,
                         provider,
                         modelId,
                         systemPrompt,
-                        data.mcpServers.flatMap { it.parsedTools() }.map { it.name }.take(10),
+                        combinedTools,
                         requireApproval,
                         temperature.toDouble(),
                       ) {
                         name = ""
+                        selectedPluginTools = emptyList()
                       }
                     },
                     enabled = !isSavingAgent && name.isNotBlank(),
