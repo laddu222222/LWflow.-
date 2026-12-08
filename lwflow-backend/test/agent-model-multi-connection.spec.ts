@@ -308,7 +308,7 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
     const conns: GraphConnection[] = [
       normalizeConnection({ id: 'f1', sourceId: 'trig1', targetId: 'agent1', sourceOutputPort: 'main', targetInputPort: 'main', connectionType: 'sequential' }),
       normalizeConnection({ id: 'cm1', sourceId: 'm1', targetId: 'agent1', sourceOutputPort: 'ai_model', targetInputPort: 'ai_model', connectionType: 'ai_model', displayOrder: 0 }),
-      normalizeConnection({ id: 'cmem', sourceId: 'mem1', targetId: 'agent1', sourceOutputPort: 'ai_memory', targetInputPort: 'ai_memory', connectionType: 'ai_memory', displayOrder: 0 }),
+      normalizeConnection({ id: 'cmem', sourceId: 'mem1', targetId: 'agent1', sourceOutputPort: 'ai_memory', targetInputPort: 'ai_memory', connectionType: 'ai_memory', displayOrder: 0, settings: { memoryNamespace: 'support', memoryMode: 'read_write' } }),
       normalizeConnection({ id: 'cmcp', sourceId: 'mcp1', targetId: 'agent1', sourceOutputPort: 'mcp_tool', targetInputPort: 'mcp_tool', connectionType: 'mcp_tool', displayOrder: 0, settings: { requiresApproval: true } }),
     ];
 
