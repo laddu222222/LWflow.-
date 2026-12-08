@@ -84,6 +84,9 @@ describe('Prisma Persistence, Background Worker Fleet & New API Endpoints', () =
           return {};
         }),
       } as unknown as PrismaClientLike['workspaceApiKey'],
+      aIChatSession: {} as PrismaClientLike['aIChatSession'],
+      aIChatMessage: {} as PrismaClientLike['aIChatMessage'],
+      aIWorkflowHistory: {} as PrismaClientLike['aIWorkflowHistory'],
     };
 
     const persistence = new PrismaPersistenceService(mockClient);
