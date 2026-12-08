@@ -806,7 +806,17 @@ fun AiChatScreen(
             value = input,
             onValueChange = { newValue ->
               input = newValue
-              val trigger = PluginMentionParser.detectTrigger(newValue, newValue.length)
+              val detectedTrigger = PluginMentionParser.detectTrigger(newValue, newValue.length)
+              // A selected plugin token remains in the prompt as the canonical reference.
+              // Do not reopen the picker when the user continues typing after that token.
+              val isAlreadySelectedMention = detectedTrigger != null && selectedPluginMentions.any { mention ->
+                val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
+                val tokenEnd = detectedTrigger.atIndex + token.length
+                newValue.startsWith(token, detectedTrigger.atIndex) &&
+                  tokenEnd <= newValue.length &&
+                  (tokenEnd == newValue.length || newValue[tokenEnd].isWhitespace())
+              }
+              val trigger = detectedTrigger.takeUnless { isAlreadySelectedMention }
               activeMentionTrigger = trigger
               activeMentionQuery = trigger?.query.orEmpty()
               showPluginMentionPopup = trigger != null
