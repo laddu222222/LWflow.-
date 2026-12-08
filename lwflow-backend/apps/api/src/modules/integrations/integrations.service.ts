@@ -139,38 +139,107 @@ export class IntegrationsService {
     state: string;
     code: string;
     accountLabel?: string;
-    simulatedAccessTokenForTest?: string;
   }) {
     const oauthState = this.store.oauthStates.get(input.state);
     if (!oauthState || oauthState.consumedAt || oauthState.expiresAt.getTime() <= Date.now()) {
       throw new BadRequestException('Invalid, expired, or replayed OAuth state token.');
     }
-    // Single-use anti-CSRF + anti-replay consumption immediately before exchange
-    oauthState.consumedAt = new Date();
-
     if (!input.code.trim()) {
       throw new BadRequestException('Authorization code is required.');
     }
 
-    const envClientId = process.env[`${oauthState.providerKey.toUpperCase()}_CLIENT_ID`];
-    const envClientSecret = process.env[`${oauthState.providerKey.toUpperCase()}_CLIENT_SECRET`];
+    const provider = this.getProvider(oauthState.providerKey);
+    const oauth = provider.oauthConfig;
+    if (!oauth) throw new BadRequestException('OAuth configuration is unavailable for this provider.');
 
-    if (!input.simulatedAccessTokenForTest && (!envClientId || !envClientSecret)) {
+    const envPrefix = oauthState.providerKey.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+    const clientId = process.env[`${envPrefix}_CLIENT_ID`];
+    const clientSecret = process.env[`${envPrefix}_CLIENT_SECRET`];
+    if (!clientId || !clientSecret) {
       throw new BadRequestException(
-        `OAuth client credentials (${oauthState.providerKey.toUpperCase()}_CLIENT_ID / _SECRET) are not configured on this server.`,
+        `OAuth client credentials (${envPrefix}_CLIENT_ID / ${envPrefix}_CLIENT_SECRET) are not configured on this server.`,
       );
     }
 
-    const tokenToStore = input.simulatedAccessTokenForTest || `oauth_code_exchanged_${input.code}`;
-    return this.connectDirectCredentialAccount({
+    // Consume before network I/O so a callback cannot be replayed concurrently.
+    oauthState.consumedAt = new Date();
+    const tokenUrlCheck = validateSafeOutboundUrl(oauth.tokenUrl);
+    if (!tokenUrlCheck.ok) {
+      throw new BadRequestException(`OAuth token endpoint rejected: ${tokenUrlCheck.reason}`);
+    }
+
+    const form = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      client_secret: clientSecret,
+      code: input.code,
+      redirect_uri: oauthState.redirectUri,
+    });
+    if (oauth.pkceRequired) form.set('code_verifier', oauthState.codeVerifier);
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    let tokenPayload: Record<string, unknown>;
+    try {
+      const response = await fetch(oauth.tokenUrl, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: form.toString(),
+        signal: controller.signal,
+        redirect: 'error',
+      });
+      const raw = await response.text();
+      let parsed: unknown;
+      try { parsed = JSON.parse(raw); } catch { parsed = Object.fromEntries(new URLSearchParams(raw)); }
+      if (!response.ok || !parsed || typeof parsed !== 'object') {
+        throw new BadRequestException(`OAuth token exchange failed (HTTP ${response.status}).`);
+      }
+      tokenPayload = parsed as Record<string, unknown>;
+      const accessToken = tokenPayload.access_token;
+      if (typeof accessToken !== 'string' || !accessToken.trim()) {
+        throw new BadRequestException('OAuth provider did not return an access token.');
+      }
+      if (tokenPayload.error) {
+        throw new BadRequestException('OAuth provider rejected the authorization code.');
+      }
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      throw new BadRequestException('OAuth token exchange could not be completed. Check provider configuration and try connecting again.');
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    const accessToken = String(tokenPayload.access_token);
+    const refreshToken = typeof tokenPayload.refresh_token === 'string' ? tokenPayload.refresh_token : undefined;
+    const expiresIn = Number(tokenPayload.expires_in);
+    const tokenBundle = JSON.stringify({
+      accessToken,
+      refreshToken,
+      tokenType: typeof tokenPayload.token_type === 'string' ? tokenPayload.token_type : 'Bearer',
+      expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : null,
+    });
+
+    const account = this.connectDirectCredentialAccount({
       workspaceId: oauthState.workspaceId,
       actorUserId: oauthState.userId,
       providerKey: oauthState.providerKey,
-      accountLabel: input.accountLabel || `${oauthState.providerKey} OAuth Account`,
+      accountLabel: input.accountLabel || `${provider.displayName} OAuth Account`,
       authType: 'oauth2',
-      rawSecret: tokenToStore,
+      rawSecret: tokenBundle,
       scopes: oauthState.scopes,
     });
+    this.store.recordAudit({
+      workspaceId: oauthState.workspaceId,
+      actorUserId: oauthState.userId,
+      action: 'integration.oauth_token_exchanged',
+      resourceType: 'connected_account',
+      resourceId: account.id,
+      metadata: { providerKey: oauthState.providerKey, hasRefreshToken: !!refreshToken },
+    });
+    return account;
   }
 
   testAccountConnection(workspaceId: string, accountId: string) {
