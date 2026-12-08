@@ -4335,39 +4335,17 @@ class LwflowViewModel(
         attachmentPayloads = attachments,
       )
     }
-    val pendingClarificationTask =
-      _chatTasksById.value.values
-        .filter { it.conversationId == conversationId && it.status == ChatTaskLifecycleStatus.NEEDS_INPUT }
-        .maxByOrNull { it.updatedAtEpochMs }
-
-    if (pendingClarificationTask != null) {
-      val enrichedGoal = "${pendingClarificationTask.userGoal}. $sanitizedDisplay"
-      val updatedTask =
-        pendingClarificationTask.copy(
-          userGoal = enrichedGoal,
-          updatedAtEpochMs = System.currentTimeMillis(),
-        )
-      viewModelScope.launch {
-        advanceAndPersistTask(updatedTask)
-      }
-      return
-    }
-
-    if (PluginCapabilityRegistry.isAutomationOrPluginRequest(sanitizedDisplay)) {
-      orchestrateAutomationFromChat(
-        cleanGoal = sanitizedDisplay,
-        conversationId = conversationId,
-        modelChoice = modelChoice,
-      )
-    } else {
-      executeAiChatTurn(
-        clean = sanitizedDisplay,
-        history = historySnapshot,
-        modelChoice = modelChoice,
-        attachments = attachments,
-        conversationId = conversationId,
-      )
-    }
+    // AI Chat is a conversation surface only. Plugin mentions/questions must
+    // never be routed into workflow orchestration or create workflow tasks.
+    // Plugin read actions are handled by the dedicated plugin-tool path; until
+    // a selected plugin action is resolved, keep this request in normal chat.
+    executeAiChatTurn(
+      clean = sanitizedDisplay,
+      history = historySnapshot,
+      modelChoice = modelChoice,
+      attachments = attachments,
+      conversationId = conversationId,
+    )
   }
 
   // ============================================================================
