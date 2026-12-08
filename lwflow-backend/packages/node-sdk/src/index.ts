@@ -1,4 +1,5 @@
 import { NODE_CATEGORIES, type NodeCategoryId, type PermissionKey } from '@lwflow/shared-types';
+import { buildSkillSystemPrompt } from '@lwflow/agent-skills';
 import { validateSafeOutboundUrl, redactSecrets } from '@lwflow/security';
 import { evaluateBranchCondition, resolveTemplateString } from '@lwflow/workflow-schema';
 
@@ -773,10 +774,16 @@ const CORE_NODES: NodeDescriptor[] = [
       // Invoke primary/fallback models cleanly
       const prompt = resolveTemplateString(String(ctx.config.prompt ?? 'Execute task'), ctx.input);
       const baseSystemPrompt = String(ctx.config.systemPrompt ?? 'Execute safely respecting tool policies.');
+      const skillSelection = buildSkillSystemPrompt(
+        baseSystemPrompt,
+        prompt,
+        'agent',
+        Array.isArray(ctx.config.skillIds) ? ctx.config.skillIds.map(String) : [],
+      );
       const augmentedSystemPrompt =
         memorySnippets.length > 0
-          ? `${baseSystemPrompt}\n\nScoped Memory (${memorySnippets.length}):\n${memorySnippets.join('\n')}`
-          : baseSystemPrompt;
+          ? `${skillSelection.instructions}\n\nScoped Memory (${memorySnippets.length}):\n${memorySnippets.join('\n')}`
+          : skillSelection.instructions;
       const augmentedPrompt =
         toolTrace.length > 0
           ? `${prompt}\n\nTool Execution Results:\n${JSON.stringify(toolTrace)}`
@@ -839,6 +846,7 @@ const CORE_NODES: NodeDescriptor[] = [
             fallbackTrail,
             toolTrace,
             memoryCount: memorySnippets.length,
+            selectedSkills: skillSelection.skillIds,
           }, started);
         } catch (err) {
           const msg = redactSecrets(err instanceof Error ? err.message : String(err), Object.values(ctx.resolvedSecrets));

@@ -10,6 +10,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      '@lwflow/agent-skills': path.resolve(__dirname, 'packages/agent-skills/src/index.ts'),
       '@lwflow/shared-types': path.resolve(__dirname, 'packages/shared-types/src/index.ts'),
       '@lwflow/shared-schemas': path.resolve(__dirname, 'packages/shared-schemas/src/index.ts'),
       '@lwflow/workflow-schema': path.resolve(__dirname, 'packages/workflow-schema/src/index.ts'),

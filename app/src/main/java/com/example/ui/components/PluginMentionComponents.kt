@@ -184,9 +184,9 @@ object PluginMentionParser {
     } else {
       ""
     }
-    val inserted = "$token "
+    val inserted = if (after.startsWith(" ")) token else "$token "
     val newText = "$before$inserted$after"
-    val newCursor = before.length + inserted.length
+    val newCursor = before.length + token.length + 1
     return Pair(newText, newCursor)
   }
 

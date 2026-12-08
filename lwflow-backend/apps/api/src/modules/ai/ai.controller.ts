@@ -28,6 +28,13 @@ export class AiController {
     return this.service.listAvailableModels(req.workspaceId);
   }
 
+  @Get('skills')
+  @RequirePermissions('ai:use')
+  @ApiOperation({ summary: 'List the installed LWflow AI skill pack and task skill definitions' })
+  skills() {
+    return this.service.listSkills();
+  }
+
   @Post('complete')
   @RequirePermissions('ai:use')
   @ApiOperation({ summary: 'Execute a structured or multimodal AI prompt through the provider gateway with fallback support' })

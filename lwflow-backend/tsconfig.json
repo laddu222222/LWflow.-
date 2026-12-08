@@ -23,6 +23,7 @@
     "baseUrl": ".",
     "paths": {
       "@lwflow/shared-types": ["packages/shared-types/src/index.ts"],
+      "@lwflow/agent-skills": ["packages/agent-skills/src/index.ts"],
       "@lwflow/shared-schemas": ["packages/shared-schemas/src/index.ts"],
       "@lwflow/workflow-schema": ["packages/workflow-schema/src/index.ts"],
       "@lwflow/node-sdk": ["packages/node-sdk/src/index.ts"],

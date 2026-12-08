@@ -6,6 +6,7 @@ on:
       - main
       - master
       - fix/ai-chat-workflow-separation
+      - feat/lwflow-21-skill-pack
   pull_request:
 
 jobs:

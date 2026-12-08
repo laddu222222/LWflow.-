@@ -196,10 +196,10 @@ class AiChatPluginUiAndMigrationTest {
     )
     v3Db.close()
 
-    // Open with Room v4 applying MIGRATION_3_4
+    // Open with Room v5 applying MIGRATION_3_4 and MIGRATION_4_5
     val migratedDb =
       Room.databaseBuilder(context, LwflowDatabase::class.java, dbFile.absolutePath)
-        .addMigrations(LwflowDatabase.MIGRATION_3_4)
+        .addMigrations(LwflowDatabase.MIGRATION_3_4, LwflowDatabase.MIGRATION_4_5)
         .allowMainThreadQueries()
         .build()
 
