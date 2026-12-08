@@ -437,22 +437,22 @@ fun AiChatScreen(
                 shape = RoundedCornerShape(20.dp),
                 color = if (selectedAiTabMode == AiAiTabMode.WORKFLOW_AI) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 contentColor = if (selectedAiTabMode == AiAiTabMode.WORKFLOW_AI) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("ai_tab_workflow_ai_button"),
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("ai_tab_ai_chat_button"),
               ) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                  Text("Workflow AI", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                  Text("AI Chat", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
               }
 
               Surface(
-                onClick = { selectedAiTabMode = AiAiTabMode.WORKSPACE_HUB },
+                onClick = { onOpenWorkflowCreator?.invoke() },
                 shape = RoundedCornerShape(20.dp),
-                color = if (selectedAiTabMode == AiAiTabMode.WORKSPACE_HUB) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                contentColor = if (selectedAiTabMode == AiAiTabMode.WORKSPACE_HUB) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("ai_tab_workspace_hub_button"),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("ai_tab_workflow_ai_button"),
               ) {
                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                  Text("AI Chat", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                  Text("Workflow AI", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
               }
             }
@@ -1128,7 +1128,7 @@ fun AiChatScreen(
             TextButton(onClick = {
               val candidate = linkInput.trim()
               val parsed = runCatching { Uri.parse(candidate) }.getOrNull()
-              if (parsed?.scheme in listOf("http", "https") && !parsed.host.isNullOrBlank()) {
+              if (parsed != null && parsed.scheme in listOf("http", "https") && !parsed.host.isNullOrBlank()) {
                 attachedPayloads = (attachedPayloads.filterNot { it.filename == "link.txt" } +
                   AiAttachmentPayload(filename = "link.txt", mimeType = "text/uri-list", textContent = candidate)).take(4)
                 composerNotice = null
