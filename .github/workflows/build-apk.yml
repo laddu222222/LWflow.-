@@ -6,6 +6,7 @@ on:
       - main
       - master
       - fix/ai-chat-workflow-separation
+      - feat/lwflow-21-skill-pack
   pull_request:
   workflow_dispatch:
 
@@ -105,6 +106,11 @@ jobs:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           python3 .github/scripts/setup_google_services.py
+
+      - name: Run Native Android unit tests
+        if: steps.detect.outputs.mode == 'native'
+        run: |
+          gradle testDebugUnitTest --no-daemon
 
       - name: Build Native Debug APK
         if: steps.detect.outputs.mode == 'native'
