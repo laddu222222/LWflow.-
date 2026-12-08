@@ -428,8 +428,54 @@ export class IntegrationsService {
     if (!account.scopes.includes(requiredScope)) {
       throw new BadRequestException('The connected Gmail account is missing read-only permission. Reconnect Gmail with Gmail read access.');
     }
-    const secrets = this.credentials.resolveSecretForWorker(input.workspaceId, account.credentialId);
-    const accessToken = secrets.oauthToken || secrets.bearer;
+    let secrets = this.credentials.resolveSecretForWorker(input.workspaceId, account.credentialId);
+    let accessToken = secrets.oauthToken || secrets.bearer;
+    const refreshToken = secrets.oauthRefreshToken;
+    const expiresAt = Number(secrets.oauthExpiresAt);
+    if (refreshToken && Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() + 60_000) {
+      const provider = this.getProvider('gmail');
+      const oauth = provider.oauthConfig!;
+      const clientId = process.env.GMAIL_CLIENT_ID;
+      const clientSecret = process.env.GMAIL_CLIENT_SECRET;
+      if (!clientId || !clientSecret) throw new BadRequestException('Gmail OAuth client credentials are not configured on the server.');
+      const refreshForm = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+        client_id: clientId,
+        client_secret: clientSecret,
+      });
+      const refreshCheck = validateSafeOutboundUrl(oauth.tokenUrl);
+      if (!refreshCheck.ok) throw new BadRequestException('Gmail OAuth token endpoint failed outbound validation.');
+      const refreshController = new AbortController();
+      const refreshTimeout = setTimeout(() => refreshController.abort(), 12000);
+      try {
+        const refreshed = await fetch(oauth.tokenUrl, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: refreshForm.toString(),
+          signal: refreshController.signal,
+          redirect: 'error',
+        });
+        const refreshPayload = await refreshed.json() as Record<string, unknown>;
+        if (!refreshed.ok || typeof refreshPayload.access_token !== 'string') {
+          account.status = 'expired';
+          throw new BadRequestException('Gmail access token refresh failed. Reconnect the account.');
+        }
+        const nextRefreshToken = typeof refreshPayload.refresh_token === 'string' ? refreshPayload.refresh_token : refreshToken;
+        const nextExpiresIn = Number(refreshPayload.expires_in);
+        const nextBundle = JSON.stringify({
+          accessToken: refreshPayload.access_token,
+          refreshToken: nextRefreshToken,
+          tokenType: typeof refreshPayload.token_type === 'string' ? refreshPayload.token_type : 'Bearer',
+          expiresAt: Number.isFinite(nextExpiresIn) && nextExpiresIn > 0 ? Date.now() + nextExpiresIn * 1000 : null,
+        });
+        this.credentials.rotateCredential(input.workspaceId, account.credentialId, input.actorUserId, nextBundle);
+        secrets = this.credentials.resolveSecretForWorker(input.workspaceId, account.credentialId);
+        accessToken = secrets.oauthToken || secrets.bearer;
+      } finally {
+        clearTimeout(refreshTimeout);
+      }
+    }
     if (!accessToken) throw new BadRequestException('Gmail credential is unavailable. Reconnect the account.');
 
     let url: URL;
