@@ -294,8 +294,26 @@ export class IntegrationsService {
       (a) => a.workspaceId === workspaceId && a.status === 'connected',
     );
 
-    const resolvedMentions = [];
-    const missingConnections = [];
+    const resolvedMentions: Array<{
+      token: string;
+      providerKey: string;
+      displayName: string;
+      category: string;
+      actionKey: string | null;
+      actionName: string | null;
+      description: string;
+      isConnected: boolean;
+      connectedAccountId: string | null;
+      requiresApproval: boolean;
+      requiredScopes: string[];
+      capabilityStatus: string;
+    }> = [];
+    const missingConnections: Array<{
+      providerKey: string;
+      displayName: string;
+      authMethod: string;
+      docsHint: string;
+    }> = [];
 
     for (const match of rawTokens) {
       const providerSlug = match[1].toLowerCase().replace(/-/g, '_');
@@ -324,7 +342,7 @@ export class IntegrationsService {
       const isConnected = !!connection;
 
       const requiresApproval =
-        action?.requiredScopes?.length > 0 ||
+        (action?.requiredScopes?.length ?? 0) > 0 ||
         action?.key.includes('send') ||
         action?.key.includes('post') ||
         action?.key.includes('create') ||
