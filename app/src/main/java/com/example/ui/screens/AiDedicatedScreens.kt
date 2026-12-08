@@ -578,6 +578,90 @@ fun AiChatScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        if (messages.isEmpty()) {
+          item(key = "ai_chat_welcome_hero") {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 16.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+              Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.size(64.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = if (isDark) NeonCyan else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(30.dp),
+                  )
+                }
+              }
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = "How can I help you today?",
+                  style = MaterialTheme.typography.headlineSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = "Ask anything, @mention a plugin, or pick a quick starter below.",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              val quickPrompts =
+                listOf(
+                  "Build a workflow" to "Create a workflow that summarizes daily emails and posts to Slack",
+                  "Debug an API" to "Help me debug a failing HTTP webhook node with 401 Unauthorized",
+                  "Automate Slack" to "Send a formatted status update to @Slack every morning at 9 AM",
+                  "Explain a node" to "Explain how retry policies and error branches work in LWflow",
+                )
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                quickPrompts.forEach { (title, promptText) ->
+                  Surface(
+                    onClick = { input = promptText },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isDark) GlassPanelTranslucentDark else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, if (isDark) GlassBorderSubtle else MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text(
+                          promptText,
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          maxLines = 1,
+                        )
+                      }
+                      Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
         items(messages, key = { it.id }) { msg ->
           val cardTask =
             if (!msg.isUser && msg.taskId != null) {
