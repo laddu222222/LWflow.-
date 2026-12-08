@@ -1,0 +1,37 @@
+name: LWflow Backend CI
+
+on:
+  push:
+    paths:
+      - 'lwflow-backend/**'
+  pull_request:
+    paths:
+      - 'lwflow-backend/**'
+
+jobs:
+  verify-backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lwflow-backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: lwflow-backend/package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Validate & generate Prisma schema
+        env:
+          DATABASE_URL: postgresql://lwflow:lwflow@localhost:5432/lwflow
+        run: |
+          npm run prisma:validate
+          npm run prisma:generate
+      - name: TypeScript typecheck & build
+        run: |
+          npm run typecheck
+          npm run build
+      - name: Run backend tests
+        run: npm test
