@@ -276,7 +276,7 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
       type: 'ai_memory',
       category: 'ai_nodes',
       label: 'Support Memory',
-      config: { namespace: 'support', mode: 'read_write', retrievalLimit: 5 },
+      config: { namespace: 'support', mode: 'read_write', memoryMode: 'read_write', retrievalLimit: 5 },
       inputPorts: [],
       outputPorts: ['ai_memory'],
       posX: 180,
@@ -308,13 +308,13 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
     const conns: GraphConnection[] = [
       normalizeConnection({ id: 'f1', sourceId: 'trig1', targetId: 'agent1', sourceOutputPort: 'main', targetInputPort: 'main', connectionType: 'sequential' }),
       normalizeConnection({ id: 'cm1', sourceId: 'm1', targetId: 'agent1', sourceOutputPort: 'ai_model', targetInputPort: 'ai_model', connectionType: 'ai_model', displayOrder: 0 }),
-      normalizeConnection({ id: 'cmem', sourceId: 'mem1', targetId: 'agent1', sourceOutputPort: 'ai_memory', targetInputPort: 'ai_memory', connectionType: 'ai_memory', displayOrder: 0 }),
+      normalizeConnection({ id: 'cmem', sourceId: 'mem1', targetId: 'agent1', sourceOutputPort: 'ai_memory', targetInputPort: 'ai_memory', connectionType: 'ai_memory', displayOrder: 0, settings: { memoryNamespace: 'support', memoryMode: 'read_write' } }),
       normalizeConnection({ id: 'cmcp', sourceId: 'mcp1', targetId: 'agent1', sourceOutputPort: 'mcp_tool', targetInputPort: 'mcp_tool', connectionType: 'mcp_tool', displayOrder: 0, settings: { requiresApproval: true } }),
     ];
 
     const writes: string[] = [];
     const memoryAccessor = {
-      read: async (scopeKey: string) => (scopeKey.startsWith('ws_tenant_a::user_1::') ? ['prior-note'] : []),
+      read: async (scopeKey: string) => (scopeKey.startsWith('ws_tenant_a:user_1:') ? ['prior-note'] : []),
       write: async (scopeKey: string, entry: string) => {
         writes.push(`${scopeKey}=>${entry}`);
       },
@@ -326,7 +326,7 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
       actorUserId: 'user_1',
       nodes,
       connections: conns,
-      initialPayload: {},
+      initialPayload: { customerId: '99' },
       registry: defaultNodeRegistry,
       memoryAccessor,
       approvalHook: async () => ({ approved: false, pauseRequired: true, reason: 'Approve MCP CRM lookup' }),
@@ -341,7 +341,7 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
       actorUserId: 'user_1',
       nodes,
       connections: conns,
-      initialPayload: {},
+      initialPayload: { customerId: '99' },
       resumeFromNodeKey: 'agent1',
       resumeApproved: true,
       registry: defaultNodeRegistry,
@@ -354,6 +354,6 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
       }),
     });
     expect(resumed.status).toBe('SUCCEEDED');
-    expect(writes.some((w) => w.startsWith('ws_tenant_a::user_1::support=>'))).toBe(true);
+    expect(writes.some((w) => w.startsWith('ws_tenant_a:user_1:support=>'))).toBe(true);
   });
 });

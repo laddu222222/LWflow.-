@@ -46,7 +46,7 @@ function createInMemoryPrismaMock(): PrismaClientLike {
   let seq = 1;
 
   const mock = {
-    aiChatSession: {
+    aIChatSession: {
       findMany: async ({ where }: any) => {
         const q = where?.title?.contains?.toLowerCase?.();
         return Array.from(sessions.values())
@@ -109,7 +109,7 @@ function createInMemoryPrismaMock(): PrismaClientLike {
         return { id: where.id };
       },
     },
-    aiChatMessage: {
+    aIChatMessage: {
       create: async ({ data }: any) => {
         const msg: MockChatMessage = {
           id: `msg_${seq++}`,
@@ -129,7 +129,7 @@ function createInMemoryPrismaMock(): PrismaClientLike {
         return { count: 1 };
       },
     },
-    aiWorkflowHistory: {
+    aIWorkflowHistory: {
       findMany: async ({ where }: any) => {
         const q = where?.OR?.[0]?.title?.contains?.toLowerCase?.();
         return Array.from(workflowHistories.values())

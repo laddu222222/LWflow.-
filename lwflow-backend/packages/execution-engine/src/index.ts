@@ -167,7 +167,7 @@ function resolveAgentBindings(
         label: src.label,
         backend: String(src.config.backend ?? 'conversation'),
         namespace: String(settings.memoryNamespace ?? src.config.namespace ?? src.id),
-        mode: (settings.memoryMode === 'read_write' ? 'read_write' : 'read_only'),
+        mode: settings.memoryMode === 'read_write' || src.config.memoryMode === 'read_write' || src.config.mode === 'read_write' ? 'read_write' : 'read_only',
         retrievalLimit: Number(settings.retrievalLimit ?? src.config.retrievalLimit ?? 10),
         retentionDays: typeof settings.retentionDays === 'number' ? settings.retentionDays : undefined,
         enabled,
@@ -319,7 +319,7 @@ export async function executeWorkflowGraph(options: GraphRunOptions): Promise<Gr
     }
 
     const incomingControlEdges = (incomingByTarget.get(node.id) ?? []).filter((e) => !isResourceConnection(e));
-    if (!node.type.startsWith('trigger_') && incomingControlEdges.length > 0 && !incomingControlEdges.some((e) => activeEdges.has(e.id))) {
+    if (node.id !== options.resumeFromNodeKey && !node.type.startsWith('trigger_') && incomingControlEdges.length > 0 && !incomingControlEdges.some((e) => activeEdges.has(e.id))) {
       steps.push({
         nodeKey: node.id,
         nodeType: node.type,

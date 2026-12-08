@@ -155,6 +155,31 @@ export class IntegrationsController {
     return this.service.listRegisteredActions(req.workspaceId, providerKey);
   }
 
+
+  @Post('actions/execute-read')
+  @RequirePermissions('integration:read')
+  @ApiOperation({ summary: 'Execute a strictly allowlisted read-only App Plugin action for AI Chat' })
+  executeAiChatReadAction(
+    @CurrentUser() user: AuthenticatedPrincipal,
+    @Req() req: Request & { workspaceId: string },
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          providerKey: z.string().min(1).max(80),
+          actionKey: z.string().min(1).max(80),
+          params: z.record(z.unknown()).optional(),
+        }),
+      ),
+    )
+    body: { providerKey: string; actionKey: string; params?: Record<string, unknown> },
+  ) {
+    return this.service.executeAiChatReadAction({
+      workspaceId: req.workspaceId,
+      actorUserId: user.userId,
+      ...body,
+    });
+  }
+
   @Post('actions/validate')
   @RequirePermissions('integration:read')
   @ApiOperation({ summary: 'Validate action configuration, connection, and required scopes prior to workflow run' })

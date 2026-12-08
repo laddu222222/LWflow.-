@@ -157,6 +157,49 @@ class LwflowBackendClient {
       }
     }
 
+
+
+  suspend fun connectGmailPluginAccount(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    accountLabel: String,
+    authType: String,
+    rawSecret: String,
+    scopes: List<String>,
+  ): BackendApiResponse {
+    val normalizedAuth = when (authType.trim().lowercase()) {
+      "oauth2", "google_oauth" -> "oauth2"
+      "api_key", "apikey" -> "api_key"
+      "basic" -> "basic"
+      "bot_token" -> "bot_token"
+      "hmac" -> "hmac"
+      else -> "bearer"
+    }
+    val body = JSONObject()
+      .put("providerKey", "gmail")
+      .put("accountLabel", accountLabel)
+      .put("authType", normalizedAuth)
+      .put("rawSecret", rawSecret)
+      .put("scopes", JSONArray(scopes))
+    return postJson(baseUrl, "/integrations/connect", body, bearerToken, workspaceId)
+  }
+
+  suspend fun executeAiChatPluginRead(
+    baseUrl: String,
+    bearerToken: String,
+    workspaceId: String,
+    providerKey: String,
+    actionKey: String,
+    params: JSONObject = JSONObject(),
+  ): BackendApiResponse {
+    val body = JSONObject()
+      .put("providerKey", providerKey)
+      .put("actionKey", actionKey)
+      .put("params", params)
+    return postJson(baseUrl, "/integrations/actions/execute-read", body, bearerToken, workspaceId)
+  }
+
   suspend fun patchJson(
     baseUrl: String,
     apiPath: String,

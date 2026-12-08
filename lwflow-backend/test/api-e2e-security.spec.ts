@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -28,6 +28,7 @@ describe('LWflow API E2E Journey (12 Steps) & Security Regression Suite', () => 
     process.env.CREDENTIAL_MASTER_KEY = 'e2e-test-vault-master-key-32-characters!';
     process.env.X_CLIENT_ID = 'test_x_oauth_client_id';
     process.env.X_CLIENT_SECRET = 'test_x_oauth_client_secret';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ access_token: 'test-x-access-token', refresh_token: 'test-x-refresh-token', token_type: 'Bearer', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -41,6 +42,7 @@ describe('LWflow API E2E Journey (12 Steps) & Security Regression Suite', () => 
 
   afterAll(async () => {
     await app.close();
+    vi.unstubAllGlobals();
   });
 
   it('completes the full 12-step operator automation lifecycle end-to-end', async () => {

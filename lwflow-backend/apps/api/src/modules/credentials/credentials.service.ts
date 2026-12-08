@@ -107,7 +107,30 @@ export class CredentialsService {
     const cfg = loadAppConfig();
     const plaintext = decryptSecret(entity.envelope, cfg.vaultMasterKey);
     if (entity.authType === 'api_key') return { apiKey: plaintext };
-    if (entity.authType === 'oauth2') return { oauthToken: plaintext, bearer: plaintext };
+    if (entity.authType === 'oauth2') {
+      // New OAuth credentials are stored as an encrypted token bundle. Keep
+      // backward compatibility with legacy credentials that contain only a token.
+      try {
+        const bundle = JSON.parse(plaintext) as {
+          accessToken?: unknown;
+          refreshToken?: unknown;
+          tokenType?: unknown;
+          expiresAt?: unknown;
+        };
+        if (typeof bundle.accessToken === 'string' && bundle.accessToken) {
+          return {
+            oauthToken: bundle.accessToken,
+            bearer: bundle.accessToken,
+            ...(typeof bundle.refreshToken === 'string' ? { oauthRefreshToken: bundle.refreshToken } : {}),
+            ...(typeof bundle.tokenType === 'string' ? { tokenType: bundle.tokenType } : {}),
+            ...(typeof bundle.expiresAt === 'number' ? { oauthExpiresAt: String(bundle.expiresAt) } : {}),
+          };
+        }
+      } catch {
+        // Legacy plain-text OAuth token.
+      }
+      return { oauthToken: plaintext, bearer: plaintext };
+    }
     return { bearer: plaintext };
   }
 

@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.ui.window.Popup
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -210,6 +212,8 @@ fun AiChatScreen(
   }
   var awaitingEnhanceApply by remember { mutableStateOf(false) }
   var showAttachMenu by remember { mutableStateOf(false) }
+  var showLinkDialog by remember { mutableStateOf(false) }
+  var linkInput by remember { mutableStateOf("") }
   var showModelMenu by remember { mutableStateOf(false) }
   var showToolsMenu by remember { mutableStateOf(false) }
   var attachedPayloads by remember { mutableStateOf<List<AiAttachmentPayload>>(emptyList()) }
@@ -379,6 +383,11 @@ fun AiChatScreen(
   val imagePickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
       if (uri != null) loadAttachmentFromUri(uri, "image/jpeg")
+    }
+
+  val videoPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+      if (uri != null) loadAttachmentFromUri(uri, "video/mp4")
     }
 
   val docPickerLauncher =
@@ -744,21 +753,56 @@ fun AiChatScreen(
         if (isDark) MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
         else MaterialTheme.colorScheme.outlineVariant
 
-      Surface(
-        modifier =
-          Modifier.fillMaxWidth()
-            .padding(
-              start = 12.dp,
-              end = 12.dp,
-              top = 4.dp,
-              bottom = if (isPrimaryTab && !imeVisible) 84.dp else 8.dp,
-            ),
-        shape = RoundedCornerShape(22.dp),
-        color = composerSurface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, composerBorder),
-        tonalElevation = 4.dp,
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(
+          start = 12.dp,
+          end = 12.dp,
+          top = 4.dp,
+          bottom = if (isPrimaryTab && !imeVisible) 84.dp else 8.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Bottom,
       ) {
+        Surface(
+          modifier = Modifier.width(48.dp).testTag("ai_chat_vertical_attachments"),
+          shape = RoundedCornerShape(24.dp),
+          color = composerSurface,
+          border = BorderStroke(1.dp, composerBorder),
+          tonalElevation = 4.dp,
+        ) {
+          Column(
+            modifier = Modifier.padding(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            IconButton(onClick = { imagePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, modifier = Modifier.size(40.dp).testTag("attach_photo_vertical")) {
+              Icon(Icons.Default.Image, contentDescription = "Photo", tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = { videoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }, modifier = Modifier.size(40.dp).testTag("attach_video_vertical")) {
+              Icon(Icons.Default.Movie, contentDescription = "Video", tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = { docPickerLauncher.launch(arrayOf("application/json", "text/*", "application/pdf")) }, modifier = Modifier.size(40.dp).testTag("attach_documents_vertical")) {
+              Icon(Icons.Default.Description, contentDescription = "Files", tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = { filePickerLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.size(40.dp).testTag("attach_folder_vertical")) {
+              Icon(Icons.Default.FolderOpen, contentDescription = "Folder", tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = { showLinkDialog = true }, modifier = Modifier.size(40.dp).testTag("attach_link_vertical")) {
+              Icon(Icons.Default.Link, contentDescription = "Link", tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = { showAttachMenu = true }, modifier = Modifier.size(40.dp).testTag("attach_more_vertical")) {
+              Icon(Icons.Default.MoreVert, contentDescription = "More attachment options", tint = MaterialTheme.colorScheme.primary)
+            }
+          }
+        }
+        Surface(
+          modifier = Modifier.weight(1f),
+          shape = RoundedCornerShape(22.dp),
+          color = composerSurface,
+          contentColor = MaterialTheme.colorScheme.onSurface,
+          border = BorderStroke(1.dp, composerBorder),
+          tonalElevation = 4.dp,
+        ) {
         Column(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
           verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -821,7 +865,7 @@ fun AiChatScreen(
               activeMentionQuery = trigger?.query.orEmpty()
               showPluginMentionPopup = trigger != null
             },
-            placeholder = { Text("Ask anything or describe a workflow") },
+            placeholder = { Text("Ask anything or use your connected plugins...") },
             minLines = 1,
             maxLines = 4,
             shape = RoundedCornerShape(16.dp),
@@ -1066,6 +1110,37 @@ fun AiChatScreen(
             }
           }
         }
+      }
+      if (showLinkDialog) {
+        AlertDialog(
+          onDismissRequest = { showLinkDialog = false },
+          title = { Text("Attach a link") },
+          text = {
+            OutlinedTextField(
+              value = linkInput,
+              onValueChange = { linkInput = it },
+              singleLine = true,
+              placeholder = { Text("https://example.com") },
+              modifier = Modifier.fillMaxWidth().testTag("ai_chat_link_input"),
+            )
+          },
+          confirmButton = {
+            TextButton(onClick = {
+              val candidate = linkInput.trim()
+              val parsed = runCatching { Uri.parse(candidate) }.getOrNull()
+              if (parsed?.scheme in listOf("http", "https") && !parsed.host.isNullOrBlank()) {
+                attachedPayloads = (attachedPayloads.filterNot { it.filename == "link.txt" } +
+                  AiAttachmentPayload(filename = "link.txt", mimeType = "text/uri-list", textContent = candidate)).take(4)
+                composerNotice = null
+                showLinkDialog = false
+                linkInput = ""
+              } else {
+                composerNotice = "Enter a valid http or https link."
+              }
+            }) { Text("Attach") }
+          },
+          dismissButton = { TextButton(onClick = { showLinkDialog = false }) { Text("Cancel") } },
+        )
       }
     }
   }
