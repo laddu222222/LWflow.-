@@ -128,6 +128,11 @@ import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.MetricTile
 import com.example.ui.components.PillTone
+import com.example.ui.components.MentionTriggerInfo
+import com.example.ui.components.PluginMentionChipsRow
+import com.example.ui.components.PluginMentionData
+import com.example.ui.components.PluginMentionParser
+import com.example.ui.components.PluginMentionSelectorPopup
 import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.isDarkSurfaceTheme
@@ -196,6 +201,13 @@ fun AiChatScreen(
   val coroutineScope = rememberCoroutineScope()
   var selectedAiTabMode by remember { mutableStateOf(AiAiTabMode.WORKFLOW_AI) }
   var input by remember { mutableStateOf("") }
+  var showPluginMentionPopup by remember { mutableStateOf(false) }
+  var activeMentionQuery by remember { mutableStateOf("") }
+  var activeMentionTrigger by remember { mutableStateOf<MentionTriggerInfo?>(null) }
+  var selectedPluginMentions by remember { mutableStateOf<List<PluginMentionData>>(emptyList()) }
+  val connectedPluginAccounts = remember(dashboardState) {
+    (dashboardState as? UiState.Success)?.data?.connections.orEmpty()
+  }
   var awaitingEnhanceApply by remember { mutableStateOf(false) }
   var showAttachMenu by remember { mutableStateOf(false) }
   var showModelMenu by remember { mutableStateOf(false) }
@@ -780,15 +792,53 @@ fun AiChatScreen(
               }
             }
           }
+          if (selectedPluginMentions.isNotEmpty()) {
+            PluginMentionChipsRow(
+              mentions = selectedPluginMentions,
+              onRemoveMention = { mention ->
+                selectedPluginMentions = selectedPluginMentions.filterNot { it.uniqueKey == mention.uniqueKey }
+                val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
+                input = input.replace(token, "").replace(Regex("\\s{2,}"), " ").trimStart()
+              },
+            )
+          }
           OutlinedTextField(
             value = input,
-            onValueChange = { input = it },
+            onValueChange = { newValue ->
+              input = newValue
+              val trigger = PluginMentionParser.detectTrigger(newValue, newValue.length)
+              activeMentionTrigger = trigger
+              activeMentionQuery = trigger?.query.orEmpty()
+              showPluginMentionPopup = trigger != null
+            },
             placeholder = { Text("Ask anything or describe a workflow") },
             minLines = 1,
             maxLines = 4,
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().testTag("ai_chat_input"),
           )
+          if (showPluginMentionPopup && activeMentionTrigger != null) {
+            PluginMentionSelectorPopup(
+              onDismiss = {
+                showPluginMentionPopup = false
+                activeMentionTrigger = null
+              },
+              onSelectPlugin = { mention ->
+                val trigger = activeMentionTrigger
+                if (trigger != null) {
+                  val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
+                  input = PluginMentionParser.applyMentionReplacement(input, trigger, token).first
+                  selectedPluginMentions = selectedPluginMentions.filterNot { it.uniqueKey == mention.uniqueKey } + mention
+                }
+                showPluginMentionPopup = false
+                activeMentionTrigger = null
+              },
+              installedPluginIds = connectedPluginAccounts.map { it.providerKey }.toSet(),
+              connectedAccounts = connectedPluginAccounts,
+              initialQuery = activeMentionQuery,
+              modifier = Modifier.testTag("ai_chat_plugin_mention_popup"),
+            )
+          }
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -985,6 +1035,7 @@ fun AiChatScreen(
                 val payloads = attachedPayloads
                 if (text.isNotEmpty() || payloads.isNotEmpty()) {
                   input = ""
+                  selectedPluginMentions = emptyList()
                   attachedPayloads = emptyList()
                   composerNotice = null
                   if (onSendMessageWithAttachments != null) {
