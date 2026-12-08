@@ -29,6 +29,7 @@ import com.example.domain.engine.AiConversationMessage
 import com.example.domain.engine.AiErrorDiagnosis
 import com.example.domain.engine.AiWorkflowEditResult
 import com.example.domain.engine.AiWorkflowGenerator
+import com.example.domain.engine.LwflowSkillRuntime
 import com.example.domain.engine.EnhancedPromptResult
 import com.example.domain.engine.GeneratedWorkflowProposal
 import com.example.domain.engine.NodeConfigurationEngine
@@ -3444,6 +3445,7 @@ class LwflowViewModel(
             liveCatalog = directState.availableModels,
             liveCatalogBaseUrl = directState.resolvedBaseUrl,
             liveCatalogProtocol = directState.resolvedProtocol,
+            additionalSystemInstructions = workflowSkills.instructions,
           )
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         res.fold(
@@ -3523,6 +3525,7 @@ class LwflowViewModel(
         val models = aiModels.value
         val privacy = aiPreferences.value.privacyRedactionEnabled
         val directState = _directApiState.value
+        val workflowSkills = LwflowSkillRuntime.loadAndSelect(appContext, clean, "workflow_ai")
         val res =
           AiWorkflowGenerator.generateWorkflowProposalWithAi(
             aiModelService = aiModelService,
@@ -4995,6 +4998,7 @@ class LwflowViewModel(
         val prefsSnapshot = aiPreferences.value
         try {
           val directState = _directApiState.value
+          val chatSkills = LwflowSkillRuntime.loadAndSelect(appContext, clean, "ai_chat")
           val pluginContext = resolveAiChatPluginContext(clean)
           val chatPolicy = "LWflow AI Chat is conversation-only. Do not create or execute workflows, do not perform external write actions, and never claim an email or other external action was sent, published, created, updated, or deleted. If the user wants automation, explain that Workflow AI creates the workflow for review."
           val chatPromptWithPluginContext = buildString {
@@ -5018,6 +5022,7 @@ class LwflowViewModel(
               liveCatalog = directState.availableModels,
               liveCatalogBaseUrl = directState.resolvedBaseUrl,
               liveCatalogProtocol = directState.resolvedProtocol,
+              additionalSystemInstructions = chatSkills.instructions,
             )
           val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
           result.fold(
