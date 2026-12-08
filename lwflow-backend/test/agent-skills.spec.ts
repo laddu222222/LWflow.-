@@ -32,6 +32,8 @@ describe('LWflow runtime skill registry', () => {
     const selection = selectSkillsForTask(
       'Schedule a recurring webhook trigger and send a notification after human approval',
       'workflow_ai',
+      [],
+      9,
     );
     expect(selection.skillIds).toContain('trigger-management');
     expect(selection.skillIds).toContain('workflow-scheduling');
