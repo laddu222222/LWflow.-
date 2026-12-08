@@ -370,6 +370,7 @@ object AiWorkflowGenerator {
     liveCatalog: List<AiCatalogModel> = emptyList(),
     liveCatalogBaseUrl: String = "",
     liveCatalogProtocol: AiProtocol? = null,
+    additionalSystemInstructions: String = "",
   ): Result<GeneratedWorkflowProposal> {
     val clean = sanitizePromptText(prompt.trim(), privacyRedactionEnabled)
     if (clean.isEmpty()) {
@@ -422,7 +423,7 @@ object AiWorkflowGenerator {
         "testPlan": ["string"],
         "clarificationQuestion": "string or null"
       }
-      """.trimIndent()
+      """.trimIndent() + if (additionalSystemInstructions.isBlank()) "" else "\\n\\n$additionalSystemInstructions"
 
     return try {
       val (modelUsed, parsedProposal) =
@@ -1703,6 +1704,7 @@ object AiWorkflowGenerator {
     liveCatalog: List<AiCatalogModel> = emptyList(),
     liveCatalogBaseUrl: String = "",
     liveCatalogProtocol: AiProtocol? = null,
+    additionalSystemInstructions: String = "",
   ): Result<String> {
     val clean = sanitizePromptText(userPrompt.trim(), privacyRedactionEnabled)
     if (clean.isEmpty() && attachments.isEmpty()) {
@@ -1734,7 +1736,7 @@ object AiWorkflowGenerator {
     return aiModelService.generateWithConfiguredModel(
       models = models,
       preferredIdOrName = verified.id,
-      systemPrompt = GENERAL_CHAT_SYSTEM_PROMPT,
+      systemPrompt = if (additionalSystemInstructions.isBlank()) GENERAL_CHAT_SYSTEM_PROMPT else "$GENERAL_CHAT_SYSTEM_PROMPT\\n\\n$additionalSystemInstructions",
       messages = validHistory + AiChatTurn(isUser = true, text = effectivePrompt, attachments = attachments),
       temperature = 0.7f,
       maxTokens = 2048,
