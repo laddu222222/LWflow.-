@@ -309,6 +309,28 @@ export const INTEGRATION_PROVIDER_CATALOG: IntegrationProviderSpec[] = [
     operations: [
       { key: 'publish_thread', kind: 'action', displayName: 'Publish Thread', description: 'Creates and publishes a Threads media container.', requiredScopes: ['threads_content_publish'], accountTypes: ['creator', 'business', 'personal'], apiVersion: 'v1.0', capabilityStatus: 'policy_gated' },
     ],
+  },,
+  {
+    providerKey: 'gmail',
+    displayName: 'Gmail',
+    category: 'communication',
+    description: 'Read Gmail messages and message metadata through the official Gmail API.',
+    authMethod: 'oauth2',
+    version: 'v1',
+    rateLimitRpm: 60,
+    retryPolicy: { maxRetries: 2, backoffMs: 1000 },
+    oauthConfig: {
+      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+      tokenUrl: 'https://oauth2.googleapis.com/token',
+      revokeUrl: 'https://oauth2.googleapis.com/revoke',
+      pkceRequired: true,
+      defaultScopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+    },
+    docsHint: 'Read-only Gmail access. Sending, deleting, modifying labels, and drafting are not available in AI Chat.',
+    operations: [
+      { key: 'list_messages', kind: 'action', displayName: 'List Messages', description: 'Searches and lists Gmail message IDs and thread IDs.', requiredScopes: ['https://www.googleapis.com/auth/gmail.readonly'], capabilityStatus: 'implemented' },
+      { key: 'get_message', kind: 'action', displayName: 'Get Message', description: 'Reads a Gmail message including headers and body payload.', requiredScopes: ['https://www.googleapis.com/auth/gmail.readonly'], capabilityStatus: 'implemented' },
+    ],
   },
 ];
 
