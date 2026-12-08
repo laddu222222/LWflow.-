@@ -3445,7 +3445,6 @@ class LwflowViewModel(
             liveCatalog = directState.availableModels,
             liveCatalogBaseUrl = directState.resolvedBaseUrl,
             liveCatalogProtocol = directState.resolvedProtocol,
-            additionalSystemInstructions = workflowSkills.instructions,
           )
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         res.fold(
@@ -3538,6 +3537,7 @@ class LwflowViewModel(
             liveCatalog = directState.availableModels,
             liveCatalogBaseUrl = directState.resolvedBaseUrl,
             liveCatalogProtocol = directState.resolvedProtocol,
+            additionalSystemInstructions = workflowSkills.instructions,
           )
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         res.fold(
