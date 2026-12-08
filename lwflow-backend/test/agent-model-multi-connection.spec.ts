@@ -276,7 +276,7 @@ describe('AI Agent & AI Model Universal Multi-Connection System', () => {
       type: 'ai_memory',
       category: 'ai_nodes',
       label: 'Support Memory',
-      config: { namespace: 'support', mode: 'read_write', retrievalLimit: 5 },
+      config: { namespace: 'support', mode: 'read_write', memoryMode: 'read_write', retrievalLimit: 5 },
       inputPorts: [],
       outputPorts: ['ai_memory'],
       posX: 180,
