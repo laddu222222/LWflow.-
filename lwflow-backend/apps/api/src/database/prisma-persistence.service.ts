@@ -34,9 +34,9 @@ export type PrismaClientLike = Pick<
   | 'socialPost'
   | 'browserTask'
   | 'workspaceApiKey'
-  | 'aiChatSession'
-  | 'aiChatMessage'
-  | 'aiWorkflowHistory'
+  | 'aIChatSession'
+  | 'aIChatMessage'
+  | 'aIWorkflowHistory'
 >;
 
 export interface StorageHealthStatus {
@@ -82,7 +82,9 @@ export class PrismaPersistenceService implements OnModuleDestroy {
           datasources: { db: { url: cfg.DATABASE_URL } },
         });
       }
-      await this.client.$connect();
+      const client = this.client;
+      if (!client) throw new Error('Prisma client initialization failed');
+      await client.$connect();
       this.isConnected = true;
       return { mode: 'postgres', connected: true, detail: 'postgresql_connected' };
     } catch (err) {
