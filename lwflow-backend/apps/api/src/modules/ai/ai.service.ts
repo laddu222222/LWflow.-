@@ -242,7 +242,7 @@ export class AiService {
     let lastNodeId = 'node_1';
     let idx = 2;
 
-    const addNode = (partial: Omit<GraphNode, 'id' | 'posX' | 'posY' | 'enabled'>) => {
+    const addNode = (partial: Pick<GraphNode, 'type' | 'category' | 'label' | 'config' | 'inputPorts' | 'outputPorts'> & Partial<Pick<GraphNode, 'version' | 'credentialId' | 'executionSettings'>>) => {
       const id = `node_${idx}`;
       nodes.push({
         ...partial,
@@ -1209,7 +1209,7 @@ export class AiService {
   async listChatSessions(workspaceId: string, userId: string, query?: { q?: string; isPinned?: boolean; isArchived?: boolean }) {
     const client = this.prisma?.getClient();
     if (client) {
-      return client.aiChatSession.findMany({
+      return client.aIChatSession.findMany({
         where: {
           workspaceId,
           userId,
@@ -1228,7 +1228,7 @@ export class AiService {
     const client = this.prisma?.getClient();
     const title = dto.title?.trim() || dto.initialMessage?.slice(0, 60) || 'New Chat';
     if (client) {
-      return client.aiChatSession.create({
+      return client.aIChatSession.create({
         data: {
           workspaceId,
           userId,
@@ -1246,7 +1246,7 @@ export class AiService {
   async getChatSession(workspaceId: string, userId: string, sessionId: string) {
     const client = this.prisma?.getClient();
     if (client) {
-      const session = await client.aiChatSession.findFirst({
+      const session = await client.aIChatSession.findFirst({
         where: { id: sessionId, workspaceId, userId },
         include: { messages: { orderBy: { createdAt: 'asc' } } },
       });
@@ -1259,9 +1259,9 @@ export class AiService {
   async updateChatSession(workspaceId: string, userId: string, sessionId: string, dto: { title?: string; isPinned?: boolean; isArchived?: boolean }) {
     const client = this.prisma?.getClient();
     if (client) {
-      const existing = await client.aiChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
+      const existing = await client.aIChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
       if (!existing) throw new NotFoundException('Chat session not found');
-      return client.aiChatSession.update({
+      return client.aIChatSession.update({
         where: { id: sessionId },
         data: {
           ...(dto.title !== undefined ? { title: dto.title.trim() || existing.title } : {}),
@@ -1277,10 +1277,10 @@ export class AiService {
   async deleteChatSession(workspaceId: string, userId: string, sessionId: string) {
     const client = this.prisma?.getClient();
     if (client) {
-      const existing = await client.aiChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
+      const existing = await client.aIChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
       if (!existing) throw new NotFoundException('Chat session not found');
-      await client.aiChatMessage.deleteMany({ where: { sessionId } });
-      await client.aiChatSession.delete({ where: { id: sessionId } });
+      await client.aIChatMessage.deleteMany({ where: { sessionId } });
+      await client.aIChatSession.delete({ where: { id: sessionId } });
       return { success: true };
     }
     return { success: true };
@@ -1289,9 +1289,9 @@ export class AiService {
   async addChatMessage(workspaceId: string, userId: string, sessionId: string, dto: { role: string; content: string; metadataJson?: any }) {
     const client = this.prisma?.getClient();
     if (client) {
-      const existing = await client.aiChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
+      const existing = await client.aIChatSession.findFirst({ where: { id: sessionId, workspaceId, userId } });
       if (!existing) throw new NotFoundException('Chat session not found');
-      const msg = await client.aiChatMessage.create({
+      const msg = await client.aIChatMessage.create({
         data: {
           sessionId,
           role: dto.role,
@@ -1299,7 +1299,7 @@ export class AiService {
           metadataJson: dto.metadataJson ?? {},
         },
       });
-      await client.aiChatSession.update({
+      await client.aIChatSession.update({
         where: { id: sessionId },
         data: { updatedAt: new Date() },
       });
@@ -1312,7 +1312,7 @@ export class AiService {
   async listWorkflowHistory(workspaceId: string, userId: string, query?: { q?: string; isArchived?: boolean }) {
     const client = this.prisma?.getClient();
     if (client) {
-      return client.aiWorkflowHistory.findMany({
+      return client.aIWorkflowHistory.findMany({
         where: {
           workspaceId,
           userId,
@@ -1333,7 +1333,7 @@ export class AiService {
   async saveWorkflowHistory(workspaceId: string, userId: string, dto: { title: string; prompt: string; workflowSnapshotJson: any; versionNumber?: number }) {
     const client = this.prisma?.getClient();
     if (client) {
-      return client.aiWorkflowHistory.create({
+      return client.aIWorkflowHistory.create({
         data: {
           workspaceId,
           userId,
@@ -1350,9 +1350,9 @@ export class AiService {
   async updateWorkflowHistory(workspaceId: string, userId: string, historyId: string, dto: { title?: string; isArchived?: boolean }) {
     const client = this.prisma?.getClient();
     if (client) {
-      const existing = await client.aiWorkflowHistory.findFirst({ where: { id: historyId, workspaceId, userId } });
+      const existing = await client.aIWorkflowHistory.findFirst({ where: { id: historyId, workspaceId, userId } });
       if (!existing) throw new NotFoundException('Workflow history entry not found');
-      return client.aiWorkflowHistory.update({
+      return client.aIWorkflowHistory.update({
         where: { id: historyId },
         data: {
           ...(dto.title !== undefined ? { title: dto.title.trim() || existing.title } : {}),
@@ -1366,9 +1366,9 @@ export class AiService {
   async deleteWorkflowHistory(workspaceId: string, userId: string, historyId: string) {
     const client = this.prisma?.getClient();
     if (client) {
-      const existing = await client.aiWorkflowHistory.findFirst({ where: { id: historyId, workspaceId, userId } });
+      const existing = await client.aIWorkflowHistory.findFirst({ where: { id: historyId, workspaceId, userId } });
       if (!existing) throw new NotFoundException('Workflow history entry not found');
-      await client.aiWorkflowHistory.delete({ where: { id: historyId } });
+      await client.aIWorkflowHistory.delete({ where: { id: historyId } });
       return { success: true };
     }
     return { success: true };
