@@ -249,7 +249,7 @@ export class IntegrationsService {
       const isConnected = !!connection;
 
       const requiresApproval =
-        action?.requiredScopes?.length > 0 ||
+        (action?.requiredScopes?.length ?? 0) > 0 ||
         action?.key.includes('send') ||
         action?.key.includes('post') ||
         action?.key.includes('create') ||

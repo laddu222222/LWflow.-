@@ -199,8 +199,8 @@ data class AiWorkflowConversationWithCount(
 @Entity(
   tableName = "plugin_mention_records",
   indices = [
-    Index(value = ["contextType", "contextId"], name = "idx_mention_ctx"),
-    Index(value = ["pluginId", "actionId"], name = "idx_mention_plugin_act"),
+    Index(value = ["contextType", "contextId"]),
+    Index(value = ["pluginId", "actionId"]),
   ],
 )
 data class PluginMentionRecordEntity(
@@ -544,8 +544,8 @@ abstract class LwflowDatabase : RoomDatabase() {
               createdAtEpochMs INTEGER NOT NULL
             )"""
           )
-          db.execSQL("CREATE INDEX IF NOT EXISTS idx_mention_ctx ON plugin_mention_records (contextType, contextId)")
-          db.execSQL("CREATE INDEX IF NOT EXISTS idx_mention_plugin_act ON plugin_mention_records (pluginId, actionId)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS index_plugin_mention_records_contextType_contextId ON plugin_mention_records (contextType, contextId)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS index_plugin_mention_records_pluginId_actionId ON plugin_mention_records (pluginId, actionId)")
         }
       }
 
@@ -559,10 +559,7 @@ abstract class LwflowDatabase : RoomDatabase() {
                 "lwflow_local.db",
               )
               .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
-              // Versions 1 and 2 previously used destructive upgrades before the
-              // version 3 schema was introduced. Keep that legacy behavior scoped
-              // to those old schemas while preserving migrations from 3 onward.
-              .fallbackToDestructiveMigrationFrom(1, 2)
+              .fallbackToDestructiveMigration(true)
               .fallbackToDestructiveMigrationOnDowngrade(true)
               .build()
               .also { instance = it }

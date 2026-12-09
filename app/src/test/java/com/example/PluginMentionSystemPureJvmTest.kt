@@ -11,7 +11,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Date
 
 class PluginMentionSystemPureJvmTest {
 
@@ -74,12 +73,13 @@ class PluginMentionSystemPureJvmTest {
     val accounts = listOf(
       ConnectedAccount(
         id = "acc_gmail_01",
+        connectionId = "acc_gmail_01",
         workspaceId = "ws_test",
-        providerKey = "gmail",
+        integrationId = "gmail",
+        integrationName = "Gmail",
         accountLabel = "Work Gmail",
-        status = com.example.domain.model.ConnectionStatus.CONNECTED,
+        status = com.example.domain.model.ConnectionStatus.CONNECTED.wireValue,
         scopes = listOf("gmail.send", "gmail.readonly"),
-        connectedAt = Date(),
       ),
     )
 
@@ -91,11 +91,11 @@ class PluginMentionSystemPureJvmTest {
     assertTrue(gmailMention?.isConnected == true)
     assertTrue(gmailMention?.isInstalled == true)
 
-    // Slack is installed but NOT connected -> AUTHENTICATION_REQUIRED
+    // Slack is installed but NOT connected -> INSTALLED_DISCONNECTED
     val slackMention = PluginMentionParser.resolveMentionData("slack", null, installed, accounts)
     assertNotNull(slackMention)
     assertEquals("Slack", slackMention?.pluginName)
-    assertEquals(PluginReadinessStatus.AUTHENTICATION_REQUIRED, slackMention?.connectionStatus)
+    assertEquals(PluginReadinessStatus.INSTALLED_DISCONNECTED, slackMention?.connectionStatus)
     assertFalse(slackMention?.isConnected == true)
     assertTrue(slackMention?.isInstalled == true)
 
@@ -112,12 +112,13 @@ class PluginMentionSystemPureJvmTest {
     val accounts = listOf(
       ConnectedAccount(
         id = "acc_gmail_01",
+        connectionId = "acc_gmail_01",
         workspaceId = "ws_test",
-        providerKey = "gmail",
+        integrationId = "gmail",
+        integrationName = "Gmail",
         accountLabel = "Ops Gmail",
-        status = com.example.domain.model.ConnectionStatus.CONNECTED,
+        status = com.example.domain.model.ConnectionStatus.CONNECTED.wireValue,
         scopes = listOf("gmail.send", "gmail.readonly"),
-        connectedAt = Date(),
       ),
     )
 
