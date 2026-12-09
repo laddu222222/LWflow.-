@@ -384,6 +384,8 @@ private fun LwflowMainShell(
   val backendHealth by viewModel.backendHealth.collectAsStateWithLifecycle()
   val backendAuthEmail by viewModel.backendAuthEmail.collectAsStateWithLifecycle()
   val isBackendAuthenticating by viewModel.isBackendAuthenticating.collectAsStateWithLifecycle()
+  val isTestingBackendHealth by viewModel.isTestingBackendHealth.collectAsStateWithLifecycle()
+  val isSyncingBackend by viewModel.isSyncingBackend.collectAsStateWithLifecycle()
   val terminalState by viewModel.terminalState.collectAsStateWithLifecycle()
   val aiMediaState by viewModel.aiMediaState.collectAsStateWithLifecycle()
   val isEditingWorkflowWithAi by viewModel.isEditingWorkflowWithAi.collectAsStateWithLifecycle()
@@ -1226,6 +1228,8 @@ private fun LwflowMainShell(
                     backendHealth = backendHealth,
                     backendAuthEmail = backendAuthEmail,
                     isBackendAuthenticating = isBackendAuthenticating,
+                    isTestingBackendHealth = isTestingBackendHealth,
+                    isSyncingBackend = isSyncingBackend,
                     onTestBackendHealth = viewModel::saveAndTestBackendHealth,
                     onAuthenticateBackend = { url, email, password, isRegister ->
                       viewModel.authenticateBackend(url, email, password, isRegister)

@@ -410,6 +410,12 @@ class LwflowViewModel(
   private val _isBackendAuthenticating = MutableStateFlow(false)
   val isBackendAuthenticating: StateFlow<Boolean> = _isBackendAuthenticating.asStateFlow()
 
+  private val _isTestingBackendHealth = MutableStateFlow(false)
+  val isTestingBackendHealth: StateFlow<Boolean> = _isTestingBackendHealth.asStateFlow()
+
+  private val _isSyncingBackend = MutableStateFlow(false)
+  val isSyncingBackend: StateFlow<Boolean> = _isSyncingBackend.asStateFlow()
+
   private val _terminalState = MutableStateFlow(TerminalSandboxState())
   val terminalState: StateFlow<TerminalSandboxState> = _terminalState.asStateFlow()
 
@@ -5216,7 +5222,7 @@ class LwflowViewModel(
           val test = outcome.testResult
           val saved = outcome.savedConfig
           if (test?.ok == true && saved != null) {
-            _snackbarMessage.value = "${saved.effectiveDisplayName} connected & selected (${test.responseTimeMs}ms)"
+            _snackbarMessage.value = "${saved.effectiveDisplayName} connected & selected (${formatLatencyHumanShort(test.responseTimeMs)})"
           } else {
             val errMsg = test?.errorMessage ?: "Model verification failed."
             _directApiState.update { it.copy(errorMessage = errMsg) }
@@ -5290,8 +5296,8 @@ class LwflowViewModel(
           val test = outcome.testResult
           if (saved != null && test != null) {
             _snackbarMessage.value =
-              if (test.ok) "${saved.modelName} connected (${test.responseTimeMs}ms)"
-              else "${saved.modelName} test failed: ${test.errorMessage ?: "Connection failed"}"
+              if (test.ok) "${saved.effectiveDisplayName} connected (${formatLatencyHumanShort(test.responseTimeMs)})"
+              else "${saved.effectiveDisplayName} test failed: ${test.errorMessage ?: "Connection failed"}"
           }
         }
         onCompleted(outcome)
@@ -5315,8 +5321,8 @@ class LwflowViewModel(
         preferences.setAiDefaultModelId(defaultName)
         val res = outcome.testResult
         _snackbarMessage.value =
-          if (res?.ok == true) "${target.modelName} connected (${res.responseTimeMs}ms)"
-          else "${target.modelName} failed: ${res?.errorMessage ?: outcome.validationError ?: "Check configuration"}"
+          if (res?.ok == true) "${target.effectiveDisplayName} connected (${formatLatencyHumanShort(res.responseTimeMs)})"
+          else "${target.effectiveDisplayName} test failed: ${res?.errorMessage ?: outcome.validationError ?: "Check configuration"}"
       } finally {
         _testingConnectionMode.value = null
         _testingAiModelId.value = null
@@ -5681,17 +5687,44 @@ class LwflowViewModel(
     }
   }
 
+  private fun formatLatencyHumanShort(latencyMs: Long): String =
+    if (latencyMs < 1000L) "${latencyMs} ms"
+    else String.format(Locale.US, "%.1f s", latencyMs / 1000.0)
+
   // ---- Backend Server Health, JWT Authentication & Cloud Sync ----
 
   fun saveAndTestBackendHealth(baseUrl: String) {
+    if (_isTestingBackendHealth.value) return
     val clean = baseUrl.trim().trimEnd('/')
+    if (clean.isEmpty()) {
+      _snackbarMessage.value = "Enter a Server URL first (for example http://10.0.2.2:4000 or your HTTPS endpoint)."
+      return
+    }
+    if (!backendClient.isValidBackendUrl(clean)) {
+      _backendHealth.value =
+        BackendHealthSnapshot(
+          reachable = false,
+          status = "invalid_url",
+          storageDetail = "unconfigured",
+          redisDetail = "unconfigured",
+          temporalDetail = "unconfigured",
+          errorMessage = "Server URL must start with https:// (or http://10.0.2.2 / http://localhost for local dev).",
+        )
+      _snackbarMessage.value = "Enter a valid HTTPS or local development Server URL."
+      return
+    }
+    _isTestingBackendHealth.value = true
     viewModelScope.launch {
-      preferences.saveBackendConnection(clean, backendWorkspaceId.value)
-      val snap = backendClient.checkHealthReady(clean)
-      _backendHealth.value = snap
-      _snackbarMessage.value =
-        if (snap.reachable) "Backend healthy (${snap.storageDetail}, ${snap.redisDetail})"
-        else snap.errorMessage ?: "Backend unreachable"
+      try {
+        preferences.saveBackendConnection(clean, backendWorkspaceId.value)
+        val snap = backendClient.checkHealthReady(clean)
+        _backendHealth.value = snap
+        _snackbarMessage.value =
+          if (snap.reachable) "LWflow Server online (${formatLatencyHumanShort(snap.latencyMs)})"
+          else snap.errorMessage ?: "Server unreachable"
+      } finally {
+        _isTestingBackendHealth.value = false
+      }
     }
   }
 
@@ -5705,7 +5738,7 @@ class LwflowViewModel(
   ) {
     val cleanBase = baseUrl.trim().trimEnd('/')
     if (!backendClient.isValidBackendUrl(cleanBase)) {
-      _snackbarMessage.value = "Use HTTPS (or http://10.0.2.2 / http://localhost) for Backend URL."
+      _snackbarMessage.value = "Use HTTPS (or http://10.0.2.2 / http://localhost) for Server URL."
       return
     }
     if (email.isBlank() || password.length < 8) {
@@ -5764,20 +5797,63 @@ class LwflowViewModel(
     _backendAuthEmail.value = ""
     _backendHealth.value = null
     _terminalState.value = TerminalSandboxState()
-    _snackbarMessage.value = "Disconnected backend server session"
+    _snackbarMessage.value = "Disconnected server session"
   }
 
   fun triggerCloudSync(backendUrl: String, workspaceId: String) {
+    if (_isSyncingBackend.value) return
+    val candidateUrl = backendUrl.trim().trimEnd('/').ifBlank { backendBaseUrl.value.trim().trimEnd('/') }
+    _isSyncingBackend.value = true
     viewModelScope.launch {
-      val clean = backendUrl.trim().trimEnd('/').ifBlank { backendBaseUrl.value }
-      preferences.saveBackendConnection(clean, workspaceId)
-      val snap = backendClient.checkHealthReady(clean)
-      _backendHealth.value = snap
-      if (snap.reachable) {
-        repository.syncWorkspaceIfSignedIn(clean, workspaceId)
-        _snackbarMessage.value = "Cloud synced (${snap.storageDetail}, ${snap.redisDetail})"
-      } else {
-        _snackbarMessage.value = snap.errorMessage ?: "Cloud sync unavailable"
+      try {
+        if (candidateUrl.isEmpty()) {
+          val fbSync = repository.syncWorkspaceIfSignedIn("", workspaceId)
+          _snackbarMessage.value =
+            fbSync.fold(
+              onSuccess = { snap ->
+                _backendHealth.value = snap
+                "Cloud workspace synced"
+              },
+              onFailure = { "Enter a Server URL or sign in above to sync your workspace." },
+            )
+          return@launch
+        }
+
+        if (!backendClient.isValidBackendUrl(candidateUrl)) {
+          _snackbarMessage.value = "Enter a valid HTTPS or local Server URL before syncing."
+          return@launch
+        }
+
+        preferences.saveBackendConnection(candidateUrl, workspaceId)
+        val snap = backendClient.checkHealthReady(candidateUrl)
+        _backendHealth.value = snap
+        if (!snap.reachable) {
+          _snackbarMessage.value = snap.errorMessage ?: "Server unreachable"
+          return@launch
+        }
+
+        val token = vault.readSecret("lwflow_backend_access_token")?.trim().orEmpty()
+        if (token.isNotBlank()) {
+          val sessionCheck = backendClient.listPluginCapabilities(candidateUrl, token, workspaceId)
+          if (!sessionCheck.ok) {
+            _snackbarMessage.value =
+              "Server is healthy, but session authorization failed (${sessionCheck.errorMessage ?: "please sign in again"})."
+            return@launch
+          }
+          loadAiChatSessions()
+          loadAiWorkflowHistory()
+          _snackbarMessage.value = "Synced with LWflow Server (${formatLatencyHumanShort(snap.latencyMs)})"
+          return@launch
+        }
+
+        val fbSync = repository.syncWorkspaceIfSignedIn(candidateUrl, workspaceId)
+        _snackbarMessage.value =
+          fbSync.fold(
+            onSuccess = { "Synced with LWflow Server (${formatLatencyHumanShort(snap.latencyMs)})" },
+            onFailure = { "Server reachable — sign in below to sync workspace data" },
+          )
+      } finally {
+        _isSyncingBackend.value = false
       }
     }
   }

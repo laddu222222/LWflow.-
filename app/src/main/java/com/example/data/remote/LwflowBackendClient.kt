@@ -10,8 +10,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 data class BackendHealthSnapshot(
   val reachable: Boolean,
@@ -20,6 +25,7 @@ data class BackendHealthSnapshot(
   val redisDetail: String,
   val temporalDetail: String,
   val errorMessage: String? = null,
+  val latencyMs: Long = 0L,
 )
 
 data class BackendApiResponse(
@@ -62,21 +68,31 @@ class LwflowBackendClient {
           storageDetail = "unconfigured",
           redisDetail = "unconfigured",
           temporalDetail = "unconfigured",
-          errorMessage = "Backend URL must use HTTPS (or http://10.0.2.2 / http://localhost for local dev).",
+          errorMessage = "Server URL must start with https:// (or http://10.0.2.2 / http://localhost for local testing).",
         )
       }
+      val startedAt = System.currentTimeMillis()
       val req = Request.Builder().url("$cleanBase/api/v1/health/ready").get().build()
       try {
         http.newCall(req).execute().use { res ->
+          val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
           val raw = res.body?.string().orEmpty()
           if (!res.isSuccessful) {
+            val friendlyHttp =
+              when (res.code) {
+                404 -> "Health endpoint (/api/v1/health/ready) not found. Verify this is an LWflow Server URL."
+                401, 403 -> "Server rejected health check (HTTP ${res.code}). Check access settings."
+                in 500..599 -> "LWflow Server is unavailable or still starting up (HTTP ${res.code})."
+                else -> "Server health check failed with HTTP ${res.code}."
+              }
             return@withContext BackendHealthSnapshot(
               reachable = false,
               status = "http_${res.code}",
               storageDetail = "unknown",
               redisDetail = "unknown",
               temporalDetail = "unknown",
-              errorMessage = "Backend health probe returned HTTP ${res.code}",
+              errorMessage = friendlyHttp,
+              latencyMs = elapsed,
             )
           }
           val root = JSONObject(raw)
@@ -85,22 +101,45 @@ class LwflowBackendClient {
           BackendHealthSnapshot(
             reachable = true,
             status = data.optString("status", "ready"),
-            storageDetail = deps.optString("storage", "unknown"),
-            redisDetail = deps.optString("redis", "unknown"),
-            temporalDetail = deps.optString("temporal", "unknown"),
+            storageDetail = deps.optString("storage", "ready"),
+            redisDetail = deps.optString("redis", "ready"),
+            temporalDetail = deps.optString("temporal", "ready"),
+            latencyMs = elapsed,
           )
         }
       } catch (e: Exception) {
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
         BackendHealthSnapshot(
           reachable = false,
           status = "unreachable",
           storageDetail = "unreachable",
           redisDetail = "unreachable",
           temporalDetail = "unreachable",
-          errorMessage = e.localizedMessage ?: "Failed reaching LWflow backend",
+          errorMessage = formatBackendException(e, fallback = "Unable to reach your LWflow Server."),
+          latencyMs = elapsed,
         )
       }
     }
+
+  private fun formatBackendException(
+    err: Exception,
+    secrets: Collection<String> = emptyList(),
+    fallback: String = "Network request failed.",
+  ): String {
+    val msgLower = err.localizedMessage.orEmpty().lowercase()
+    return when {
+      err is SocketTimeoutException || err is InterruptedIOException || msgLower.contains("timed out") || msgLower == "timeout" ->
+        "Connection timed out reaching your LWflow Server. Verify the server is running and reachable."
+      err is UnknownHostException || msgLower.contains("unable to resolve host") ->
+        "Server host not found. Check the URL spelling and your internet connection."
+      err is ConnectException || msgLower.contains("failed to connect") ->
+        "Could not connect to the LWflow Server. Make sure the server is running and the port is accessible."
+      err is SSLException ->
+        "Secure HTTPS/TLS handshake failed with the server."
+      else ->
+        AndroidKeystoreVault.redactSecrets(err.localizedMessage ?: fallback, secrets)
+    }
+  }
 
   suspend fun postJson(
     baseUrl: String,
@@ -152,7 +191,7 @@ class LwflowBackendClient {
           ok = false,
           statusCode = 0,
           payload = null,
-          errorMessage = AndroidKeystoreVault.redactSecrets(e.localizedMessage ?: "Network request failed", secrets),
+          errorMessage = formatBackendException(e, secrets),
         )
       }
     }
@@ -198,7 +237,7 @@ class LwflowBackendClient {
           ok = false,
           statusCode = 0,
           payload = null,
-          errorMessage = AndroidKeystoreVault.redactSecrets(e.localizedMessage ?: "Network request failed", secrets),
+          errorMessage = formatBackendException(e, secrets),
         )
       }
     }
@@ -243,7 +282,7 @@ class LwflowBackendClient {
           ok = false,
           statusCode = 0,
           payload = null,
-          errorMessage = AndroidKeystoreVault.redactSecrets(e.localizedMessage ?: "Network request failed", secrets),
+          errorMessage = formatBackendException(e, secrets),
         )
       }
     }
@@ -288,7 +327,7 @@ class LwflowBackendClient {
           ok = false,
           statusCode = 0,
           payload = null,
-          errorMessage = AndroidKeystoreVault.redactSecrets(e.localizedMessage ?: "Network request failed", secrets),
+          errorMessage = formatBackendException(e, secrets),
         )
       }
     }

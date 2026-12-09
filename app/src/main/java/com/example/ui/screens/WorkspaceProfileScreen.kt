@@ -23,20 +23,30 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AddBusiness
 import androidx.compose.material.icons.filled.Approval
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,7 +93,7 @@ import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPill
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun WorkspaceProfileScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
@@ -112,6 +122,8 @@ fun WorkspaceProfileScreen(
   backendHealth: BackendHealthSnapshot? = null,
   backendAuthEmail: String = "",
   isBackendAuthenticating: Boolean = false,
+  isTestingBackendHealth: Boolean = false,
+  isSyncingBackend: Boolean = false,
   onTestBackendHealth: (String) -> Unit = {},
   onAuthenticateBackend: (url: String, email: String, password: String, isRegister: Boolean) -> Unit = { _, _, _, _ -> },
   onDisconnectBackend: () -> Unit = {},
@@ -131,6 +143,7 @@ fun WorkspaceProfileScreen(
   var backendUrlInput by remember(savedBackendUrl) { mutableStateOf(savedBackendUrl) }
   var serverEmailInput by remember { mutableStateOf(backendAuthEmail) }
   var serverPasswordInput by remember { mutableStateOf("") }
+  var serverPasswordVisible by remember { mutableStateOf(false) }
   var serverRegisterMode by remember { mutableStateOf(false) }
 
   val signedInSession =
@@ -273,11 +286,18 @@ fun WorkspaceProfileScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                       Button(
                         onClick = { onSyncCloudNow(backendUrlInput, data.activeWorkspace.workspaceId) },
+                        enabled = !isSyncingBackend,
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("profile_sync_now_button"),
                       ) {
-                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sync Now")
+                        if (isSyncingBackend) {
+                          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                          Spacer(Modifier.width(6.dp))
+                          Text("Syncing...")
+                        } else {
+                          Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                          Spacer(Modifier.width(6.dp))
+                          Text("Sync Now")
+                        }
                       }
                       OutlinedButton(
                         onClick = onSignOut,
@@ -392,101 +412,278 @@ fun WorkspaceProfileScreen(
 
             // LWflow Server, NestJS Backend & Linux Sandbox Card
             item {
+              val cleanUrlDraft = backendUrlInput.trim()
+              val urlLooksInvalid =
+                cleanUrlDraft.isNotEmpty() &&
+                  !(cleanUrlDraft.startsWith("https://", ignoreCase = true) ||
+                    cleanUrlDraft.startsWith("http://10.0.2.2", ignoreCase = true) ||
+                    cleanUrlDraft.startsWith("http://127.0.0.1", ignoreCase = true) ||
+                    cleanUrlDraft.startsWith("http://localhost", ignoreCase = true))
+              val backendStatusLabel =
+                when {
+                  isTestingBackendHealth -> "Checking..."
+                  isSyncingBackend -> "Syncing..."
+                  backendHealth?.reachable == true && backendAuthEmail.isNotBlank() -> "Connected"
+                  backendHealth?.reachable == true -> "Server Online"
+                  backendHealth != null && !backendHealth.reachable -> "Unreachable"
+                  backendAuthEmail.isNotBlank() -> "Session Saved"
+                  else -> "Local Mode"
+                }
+              val backendStatusTone =
+                when {
+                  isTestingBackendHealth || isSyncingBackend -> PillTone.PRIMARY
+                  backendHealth?.reachable == true -> PillTone.SUCCESS
+                  backendHealth != null && !backendHealth.reachable -> PillTone.ERROR
+                  backendAuthEmail.isNotBlank() -> PillTone.WARNING
+                  else -> PillTone.NEUTRAL
+                }
+
               LwflowGlassCard(
                 modifier = Modifier.fillMaxWidth().testTag("backend_server_connection_card"),
-                highlightBorder = backendAuthEmail.isNotBlank(),
+                highlightBorder = backendHealth?.reachable == true || backendAuthEmail.isNotBlank(),
               ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                   Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Text(
-                      text = "LWflow Server & Sandbox",
-                      style = MaterialTheme.typography.titleMedium,
-                      fontWeight = FontWeight.Bold,
-                    )
-                    StatusPill(
-                      label =
-                        when {
-                          backendHealth?.reachable == true && backendAuthEmail.isNotBlank() -> "Connected"
-                          backendHealth?.reachable == true -> "Healthy"
-                          backendAuthEmail.isNotBlank() -> "Token Saved"
-                          else -> "Offline"
-                        },
-                      tone = if (backendHealth?.reachable == true || backendAuthEmail.isNotBlank()) PillTone.SUCCESS else PillTone.NEUTRAL,
-                    )
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      modifier = Modifier.weight(1f),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.Dns,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                      )
+                      Text(
+                        text = "LWflow Server & Sandbox",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                      )
+                    }
+                    StatusPill(label = backendStatusLabel, tone = backendStatusTone)
                   }
+
                   Text(
-                    "Connect your NestJS backend (PostgreSQL/Prisma, Redis/BullMQ, Linux Terminal Sandbox & Cloud Playwright).",
+                    text = "Optional self-hosted LWflow Server for cloud sync, background workers, browser automation, and Linux sandbox terminal.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
+
+                  // Quick development presets for faster setup on emulator / local workstation
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    FilterChip(
+                      selected = cleanUrlDraft == "http://10.0.2.2:4000",
+                      onClick = { backendUrlInput = "http://10.0.2.2:4000" },
+                      label = { Text("Emulator (10.0.2.2:4000)") },
+                    )
+                    FilterChip(
+                      selected = cleanUrlDraft == "http://localhost:4000",
+                      onClick = { backendUrlInput = "http://localhost:4000" },
+                      label = { Text("Localhost:4000") },
+                    )
+                  }
+
                   OutlinedTextField(
                     value = backendUrlInput,
                     onValueChange = { backendUrlInput = it },
-                    label = { Text("Server URL (HTTPS or http://10.0.2.2:4000)") },
-                    placeholder = { Text("http://10.0.2.2:4000") },
+                    label = { Text("Server URL") },
+                    placeholder = { Text("https://api.your-domain.com or http://10.0.2.2:4000") },
+                    isError = urlLooksInvalid,
+                    supportingText =
+                      if (urlLooksInvalid) {
+                        { Text("Use https:// for remote servers, or http://10.0.2.2 / http://localhost for local testing.") }
+                      } else {
+                        null
+                      },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("server_url_input"),
                   )
+
                   if (backendHealth != null) {
-                    Text(
-                      text =
-                        if (backendHealth.reachable) {
-                          "Status: ${backendHealth.status} • DB: ${backendHealth.storageDetail} • Redis: ${backendHealth.redisDetail} • Worker: ${backendHealth.temporalDetail}"
-                        } else {
-                          backendHealth.errorMessage ?: "Server unreachable"
-                        },
-                      style = MaterialTheme.typography.labelSmall,
-                      color =
-                        if (backendHealth.reachable) MaterialTheme.colorScheme.secondary
-                        else MaterialTheme.colorScheme.error,
-                    )
+                    if (backendHealth.reachable) {
+                      Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                      ) {
+                        Column(
+                          modifier = Modifier.padding(12.dp),
+                          verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                          Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                          ) {
+                            Row(
+                              horizontalArrangement = Arrangement.spacedBy(6.dp),
+                              verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                              Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(16.dp),
+                              )
+                              Text(
+                                text = "Server Ready",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.secondary,
+                              )
+                            }
+                            if (backendHealth.latencyMs > 0L) {
+                              Text(
+                                text = formatBackendLatency(backendHealth.latencyMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              )
+                            }
+                          }
+                          FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                          ) {
+                            StatusPill(
+                              label = "Storage: ${humanizeSubsystem(backendHealth.storageDetail)}",
+                              tone = subsystemTone(backendHealth.storageDetail),
+                            )
+                            StatusPill(
+                              label = "Queue: ${humanizeSubsystem(backendHealth.redisDetail)}",
+                              tone = subsystemTone(backendHealth.redisDetail),
+                            )
+                            StatusPill(
+                              label = "Workers: ${humanizeSubsystem(backendHealth.temporalDetail)}",
+                              tone = subsystemTone(backendHealth.temporalDetail),
+                            )
+                          }
+                        }
+                      }
+                    } else {
+                      Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                      ) {
+                        Row(
+                          modifier = Modifier.fillMaxWidth().padding(12.dp),
+                          horizontalArrangement = Arrangement.spacedBy(8.dp),
+                          verticalAlignment = Alignment.Top,
+                        ) {
+                          Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp).padding(top = 1.dp),
+                          )
+                          Text(
+                            text = backendHealth.errorMessage ?: "Server is currently unreachable.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                          )
+                        }
+                      }
+                    }
                   }
+
                   Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                       onClick = { onTestBackendHealth(backendUrlInput) },
+                      enabled = !isTestingBackendHealth && !isSyncingBackend && cleanUrlDraft.isNotEmpty(),
                       modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("server_test_health_btn"),
                     ) {
-                      Text("Test Health")
+                      if (isTestingBackendHealth) {
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Checking...", maxLines = 1)
+                      } else {
+                        Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Test Health", maxLines = 1)
+                      }
                     }
                     OutlinedButton(
                       onClick = { onSyncCloudNow(backendUrlInput, data.activeWorkspace.workspaceId) },
+                      enabled = !isSyncingBackend && !isTestingBackendHealth && cleanUrlDraft.isNotEmpty(),
                       modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("server_sync_btn"),
                     ) {
-                      Text("Sync Now")
+                      if (isSyncingBackend) {
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Syncing...", maxLines = 1)
+                      } else {
+                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sync Now", maxLines = 1)
+                      }
                     }
                   }
+
                   if (backendAuthEmail.isNotBlank()) {
-                    Row(
+                    Surface(
+                      shape = RoundedCornerShape(12.dp),
+                      color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                       modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically,
                     ) {
-                      Text("Authenticated: $backendAuthEmail", style = MaterialTheme.typography.bodySmall)
-                      TextButton(
-                        onClick = onDisconnectBackend,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("server_disconnect_btn"),
+                      Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                       ) {
-                        Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                        Column(modifier = Modifier.weight(1f)) {
+                          Text(
+                            text = "Signed in as",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          )
+                          Text(
+                            text = backendAuthEmail,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                          )
+                        }
+                        TextButton(
+                          onClick = onDisconnectBackend,
+                          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("server_disconnect_btn"),
+                        ) {
+                          Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                        }
                       }
                     }
                   } else {
                     OutlinedTextField(
                       value = serverEmailInput,
                       onValueChange = { serverEmailInput = it },
-                      label = { Text("Backend Account Email") },
+                      label = { Text("Server Account Email") },
+                      placeholder = { Text("operator@company.com") },
                       singleLine = true,
                       modifier = Modifier.fillMaxWidth().testTag("server_email_input"),
                     )
                     OutlinedTextField(
                       value = serverPasswordInput,
                       onValueChange = { serverPasswordInput = it },
-                      label = { Text("Backend Password (8+ chars)") },
+                      label = { Text("Password (8+ chars)") },
                       singleLine = true,
-                      visualTransformation = PasswordVisualTransformation(),
+                      visualTransformation = if (serverPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                      trailingIcon = {
+                        IconButton(onClick = { serverPasswordVisible = !serverPasswordVisible }) {
+                          Icon(
+                            imageVector = if (serverPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (serverPasswordVisible) "Hide password" else "Show password",
+                          )
+                        }
+                      },
                       modifier = Modifier.fillMaxWidth().testTag("server_password_input"),
                     )
                     Row(
@@ -497,22 +694,26 @@ fun WorkspaceProfileScreen(
                       FilterChip(
                         selected = serverRegisterMode,
                         onClick = { serverRegisterMode = !serverRegisterMode },
-                        label = { Text(if (serverRegisterMode) "Register New" else "Existing User") },
+                        label = { Text(if (serverRegisterMode) "Create Account" else "Existing User") },
                       )
                       Button(
                         onClick = {
                           onAuthenticateBackend(backendUrlInput, serverEmailInput, serverPasswordInput, serverRegisterMode)
                         },
-                        enabled = !isBackendAuthenticating && backendUrlInput.isNotBlank() && serverEmailInput.contains("@") && serverPasswordInput.length >= 8,
+                        enabled = !isBackendAuthenticating && !urlLooksInvalid && cleanUrlDraft.isNotEmpty() && serverEmailInput.contains("@") && serverPasswordInput.length >= 8,
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("server_auth_submit_btn"),
                       ) {
-                        Text(
-                          when {
-                            isBackendAuthenticating -> "Connecting..."
-                            serverRegisterMode -> "Register & Connect"
-                            else -> "Sign In Server"
-                          }
-                        )
+                        if (isBackendAuthenticating) {
+                          CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                          )
+                          Spacer(Modifier.width(6.dp))
+                          Text("Connecting...")
+                        } else {
+                          Text(if (serverRegisterMode) "Register & Connect" else "Sign In Server")
+                        }
                       }
                     }
                   }
@@ -724,3 +925,25 @@ fun WorkspaceProfileScreen(
     )
   }
 }
+
+private fun formatBackendLatency(latencyMs: Long): String =
+  if (latencyMs < 1000L) "${latencyMs} ms"
+  else String.format(java.util.Locale.US, "%.1f s", latencyMs / 1000.0)
+
+private fun humanizeSubsystem(raw: String): String {
+  val trimmed = raw.trim()
+  return when (trimmed.lowercase()) {
+    "unknown", "" -> "Optional"
+    "unconfigured" -> "Not Set"
+    "connected", "ready", "ok", "up", "in_app" -> "Ready"
+    "unreachable", "down", "error" -> "Offline"
+    else -> trimmed.replaceFirstChar { it.uppercase() }
+  }
+}
+
+private fun subsystemTone(raw: String): PillTone =
+  when (raw.trim().lowercase()) {
+    "connected", "ready", "ok", "up", "in_app", "lwflow-backend" -> PillTone.SUCCESS
+    "unreachable", "down", "error" -> PillTone.ERROR
+    else -> PillTone.NEUTRAL
+  }

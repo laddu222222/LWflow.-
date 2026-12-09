@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
@@ -395,17 +396,20 @@ fun AiModelsScreen(
                   horizontalArrangement = Arrangement.spacedBy(6.dp),
                   verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                  val resolvedLabel = directApiState.apiLabel.ifBlank { "Connected API" }
                   StatusPill(
-                    label = directApiState.apiLabel.ifBlank { "Connected API" },
+                    label = resolvedLabel,
                     tone = PillTone.VIOLET,
                     modifier = Modifier.testTag("ai_direct_resolved_label"),
                   )
-                  StatusPill(
-                    label = directApiState.resolvedProtocol.displayLabel,
-                    tone = PillTone.NEUTRAL,
-                  )
+                  if (!directApiState.resolvedProtocol.displayLabel.equals(resolvedLabel, ignoreCase = true)) {
+                    StatusPill(
+                      label = directApiState.resolvedProtocol.displayLabel,
+                      tone = PillTone.NEUTRAL,
+                    )
+                  }
                   directApiState.lastFetchedLatencyMs?.let { latency ->
-                    StatusPill(label = "${latency}ms", tone = PillTone.PRIMARY)
+                    StatusPill(label = formatLatencyHuman(latency), tone = PillTone.PRIMARY)
                   }
                 }
                 Text(
@@ -1043,7 +1047,9 @@ private fun SavedModelItemCard(
             if (item.resolvedProviderName.isNotBlank()) {
               StatusPill(label = item.resolvedProviderName, tone = PillTone.VIOLET)
             }
-            StatusPill(label = item.resolvedProtocol.displayLabel, tone = PillTone.NEUTRAL)
+            if (!item.resolvedProtocol.displayLabel.equals(item.resolvedProviderName, ignoreCase = true)) {
+              StatusPill(label = item.resolvedProtocol.displayLabel, tone = PillTone.NEUTRAL)
+            }
             StatusPill(label = item.status.label, tone = statusTone)
             item.capabilities.forEach { cap ->
               StatusPill(label = cap.label, tone = capabilityTone(cap))
@@ -1055,7 +1061,7 @@ private fun SavedModelItemCard(
               )
             }
             if (item.isDefault) {
-              StatusPill(label = "Selected Default", tone = PillTone.SUCCESS)
+              StatusPill(label = "Default", tone = PillTone.SUCCESS)
             }
           }
         }
@@ -1081,11 +1087,15 @@ private fun SavedModelItemCard(
       }
 
       if (item.lastResponseTimeMs != null || item.lastTestedEpochMs > 0L) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
           item.lastResponseTimeMs?.let { latency ->
             Text(
-              text = "${latency}ms",
+              text = formatLatencyHuman(latency),
               style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
               color = if (isDarkSurfaceTheme()) NeonCyan else MaterialTheme.colorScheme.primary,
             )
           }
@@ -1100,63 +1110,86 @@ private fun SavedModelItemCard(
       }
 
       if (!item.lastErrorMessage.isNullOrBlank()) {
+        val displayError = remember(item.lastErrorMessage) { formatModelCardError(item.lastErrorMessage) }
         Surface(
           shape = RoundedCornerShape(10.dp),
           color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
           modifier = Modifier.fillMaxWidth(),
         ) {
-          Text(
-            text = item.lastErrorMessage,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(10.dp),
-          )
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
+            Icon(
+              imageVector = Icons.Default.ErrorOutline,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(16.dp).padding(top = 1.dp),
+            )
+            Text(
+              text = displayError,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.weight(1f),
+            )
+          }
         }
       }
 
-      FlowRow(
+      // Row 1: Primary action bar (Test / Retry + Edit)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
+        val isFailed = item.status == com.example.domain.model.AiModelConnectionStatus.FAILED
         OutlinedButton(
           onClick = onTest,
           enabled = !isBusy,
           contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_model_test_${item.id}"),
+          modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("ai_model_test_${item.id}"),
         ) {
           if (isTestingThis) {
             CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(6.dp))
-            Text("Testing...")
+            Text("Testing...", maxLines = 1)
           } else {
             Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Test Connection")
+            Text(if (isFailed) "Retry Test" else "Test Connection", maxLines = 1)
           }
         }
 
         OutlinedButton(
           onClick = onEdit,
           enabled = !isBusy,
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
           modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_model_edit_${item.id}"),
         ) {
           Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(6.dp))
-          Text("Edit")
+          Text("Edit", maxLines = 1)
         }
+      }
 
+      // Row 2: Secondary management actions
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
         if (item.isVerifiedConnected && !item.isDefault) {
           OutlinedButton(
             onClick = onSetDefault,
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_model_default_${item.id}"),
           ) {
-            Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Use as Default")
+            Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("Use Default", maxLines = 1)
           }
         }
 
@@ -1164,12 +1197,12 @@ private fun SavedModelItemCard(
           OutlinedButton(
             onClick = onToggleActive,
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_model_toggle_active_${item.id}"),
           ) {
-            Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (item.isActive) "Deactivate" else "Activate")
+            Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(if (item.isActive) "Deactivate" else "Activate", maxLines = 1)
           }
         }
 
@@ -1177,29 +1210,47 @@ private fun SavedModelItemCard(
           OutlinedButton(
             onClick = onDisconnect,
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
             modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_model_disconnect_${item.id}"),
           ) {
-            Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Disconnect")
+            Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("Disconnect", maxLines = 1)
           }
         }
 
         OutlinedButton(
           onClick = onDelete,
           enabled = !isBusy,
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
           colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
           modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_model_delete_${item.id}"),
         ) {
-          Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(6.dp))
-          Text("Delete")
+          Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp))
+          Spacer(Modifier.width(5.dp))
+          Text("Delete", maxLines = 1)
         }
       }
     }
+  }
+}
+
+private fun formatLatencyHuman(latencyMs: Long): String =
+  if (latencyMs < 1000L) "${latencyMs} ms"
+  else String.format(Locale.US, "%.1f s", latencyMs / 1000.0)
+
+private fun formatModelCardError(rawError: String): String {
+  val trimmed = rawError.trim()
+  val lower = trimmed.lowercase()
+  return when {
+    lower == "timeout" || lower == "read timed out" || lower.contains("timed out waiting for") ->
+      "Connection timed out waiting for the model to respond. Tap Retry Test to verify again."
+    lower.contains("with no text candidates") ->
+      "Model returned HTTP 200 without visible output (likely exhausted tokens reasoning). Tap Retry Test with thinking fallback."
+    lower.contains("unable to resolve host") ->
+      "Could not reach API host. Check your internet connection and Base URL."
+    else -> trimmed
   }
 }
 
