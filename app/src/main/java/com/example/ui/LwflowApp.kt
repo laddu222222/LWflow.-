@@ -44,6 +44,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -88,6 +89,7 @@ import com.example.ui.components.LwflowGlassCanvas
 import com.example.data.catalog.IntegrationCatalog
 import com.example.ui.screens.ActionsLibraryScreen
 import com.example.ui.screens.AiAgentsScreen
+import com.example.ui.screens.AiAiTabMode
 import com.example.ui.screens.AiChatHistoryScreen
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AiExecutionAssistantScreen
@@ -589,59 +591,108 @@ private fun LwflowMainShell(
                 }
 
                 composable(LwflowRoutes.AI_HUB) {
-                  AiChatScreen(
-                    messages = aiChatMessages,
-                    isSending = isSendingAiChat,
-                    defaultModelId = aiPreferences.defaultModelId,
-                    onSendMessage = viewModel::sendAiChatMessage,
-                    onClearChat = viewModel::clearAiChat,
-                    onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
-                    onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
-                    onSendMessageWithAttachments = { text, model, attachments ->
-                      viewModel.sendAiChatMessage(text, model, attachments)
-                    },
-                    onOpenMediaStudio = { navController.navigate(LwflowRoutes.AI_MEDIA_STUDIO) { launchSingleTop = true } },
-                    onOpenWorkflowCreator = { navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true } },
-                    onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
-                    onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
-                    onOpenExecutionAssistant = { navController.navigate(LwflowRoutes.AI_EXECUTION_ASSISTANT) { launchSingleTop = true } },
-                    onOpenFieldAssistant = { navController.navigate(LwflowRoutes.AI_FIELD_ASSISTANT) { launchSingleTop = true } },
-                    onOpenUsageAnalytics = { navController.navigate(LwflowRoutes.AI_USAGE) { launchSingleTop = true } },
-                    onOpenAiPreferences = { navController.navigate(LwflowRoutes.AI_PREFERENCES) { launchSingleTop = true } },
-                    onOpenWorkspaceHub = { navController.navigate(LwflowRoutes.AI_WORKSPACE_HUB) { launchSingleTop = true } },
-                    isEnhancingPrompt = isEnhancingPrompt,
-                    enhancedPrompt = enhancedPrompt,
-                    onEnhancePrompt = viewModel::enhancePrompt,
-                    onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
-                    models = aiModels,
-                    onSelectModel = viewModel::selectAiModel,
-                    onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
-                    isPrimaryTab = true,
-                    onBack = null,
-                    onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
-                    directKeyHint = directApiState.savedKeyHint,
-                    dashboardState = dashboardState,
-                    aiPreferences = aiPreferences,
-                    aiUsageStats = aiUsageStats,
-                    onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
-                    chatTasksById = chatTasksById,
-                    onInstallPlugin = viewModel::installPluginFromChat,
-                    onConnectPluginAccount = { taskId, pluginId ->
-                      viewModel.beginConnectAccountFromChat(taskId, pluginId)
-                      navController.navigate(LwflowRoutes.pluginConnect(pluginId)) { launchSingleTop = true }
-                    },
-                    onAllowPluginPermissions = viewModel::allowPluginPermissionsFromChat,
-                    onSubmitTaskClarification = viewModel::submitClarificationFromChat,
-                    onApproveTaskProposal = viewModel::approveProposalAndRunFromChat,
-                    onEditTaskWorkflow = { taskId ->
-                      viewModel.editChatTaskInWorkflowEditor(taskId) {
+                  var primaryAiMode by rememberSaveable { mutableStateOf(AiAiTabMode.AI_CHAT) }
+                  val activeWsId =
+                    (dashboardState as? UiState.Success)?.data?.activeWorkspace?.workspaceId ?: "ws_default"
+                  if (primaryAiMode == AiAiTabMode.WORKFLOW_AI) {
+                    AiWorkflowCreatorScreen(
+                      dashboardState = dashboardState,
+                      aiConversation = aiConversation,
+                      enhancedPrompt = enhancedPrompt,
+                      isGeneratingWorkflow = isGeneratingWorkflow,
+                      isEnhancingPrompt = isEnhancingPrompt,
+                      initialDraftPrompt = pendingCreatorDraftPrompt,
+                      onConsumeInitialDraft = { pendingCreatorDraftPrompt = "" },
+                      onBack = { primaryAiMode = AiAiTabMode.AI_CHAT },
+                      onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
+                      aiModels = aiModels,
+                      onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
+                      onEnhancePrompt = viewModel::enhancePrompt,
+                      onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
+                      onSubmitPrompt = { prompt, model, attachments ->
+                        viewModel.submitNaturalLanguagePrompt(prompt, model, attachments) { proposal ->
+                          viewModel.saveProposalAsWorkflow(proposal, activeWsId, activate = false) { savedDraft ->
+                            viewModel.openExistingWorkflowEditor(savedDraft)
+                            navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                          }
+                        }
+                      },
+                      onSaveProposal = { prop, wsId, activate ->
+                        viewModel.saveProposalAsWorkflow(prop, wsId, activate)
+                      },
+                      onOpenWorkflowInEditor = { doc ->
+                        viewModel.openExistingWorkflowEditor(doc)
                         navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
-                      }
-                    },
-                    onResolveTaskApproval = viewModel::resolveChatExecutionApproval,
-                    onRetryTask = viewModel::retryChatTaskFromChat,
-                    onCancelTask = viewModel::cancelChatTaskFromChat,
-                  )
+                      },
+                      onOpenAppIntegrationHub = { navigateTab(LwflowRoutes.INTEGRATIONS) },
+                      onOpenHistory = { navController.navigate(LwflowRoutes.AI_WORKFLOW_HISTORY) { launchSingleTop = true } },
+                      onNewConversation = viewModel::clearAiWorkflowConversation,
+                      installedPluginIds = installedPluginIds,
+                      isPrimaryTab = true,
+                      onSelectAiChat = { primaryAiMode = AiAiTabMode.AI_CHAT },
+                      onOpenWorkspaceHub = { navController.navigate(LwflowRoutes.AI_WORKSPACE_HUB) { launchSingleTop = true } },
+                      onOpenWorkflowBuilder = {
+                        viewModel.openNewWorkflowEditor(activeWsId)
+                        navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                      },
+                    )
+                  } else {
+                    AiChatScreen(
+                      messages = aiChatMessages,
+                      isSending = isSendingAiChat,
+                      defaultModelId = aiPreferences.defaultModelId,
+                      onSendMessage = viewModel::sendAiChatMessage,
+                      onClearChat = viewModel::clearAiChat,
+                      onOpenModels = { navController.navigate(LwflowRoutes.AI_MODELS) { launchSingleTop = true } },
+                      onOpenWorkflows = { navigateTab(LwflowRoutes.WORKFLOWS) },
+                      onSendMessageWithAttachments = { text, model, attachments ->
+                        viewModel.sendAiChatMessage(text, model, attachments)
+                      },
+                      onOpenMediaStudio = { navController.navigate(LwflowRoutes.AI_MEDIA_STUDIO) { launchSingleTop = true } },
+                      onOpenWorkflowCreator = { primaryAiMode = AiAiTabMode.WORKFLOW_AI },
+                      onOpenPromptEnhancer = { navController.navigate(LwflowRoutes.AI_PROMPT_ENHANCER) { launchSingleTop = true } },
+                      onOpenAiAgents = { navController.navigate(LwflowRoutes.AI_AGENTS) { launchSingleTop = true } },
+                      onOpenExecutionAssistant = { navController.navigate(LwflowRoutes.AI_EXECUTION_ASSISTANT) { launchSingleTop = true } },
+                      onOpenFieldAssistant = { navController.navigate(LwflowRoutes.AI_FIELD_ASSISTANT) { launchSingleTop = true } },
+                      onOpenUsageAnalytics = { navController.navigate(LwflowRoutes.AI_USAGE) { launchSingleTop = true } },
+                      onOpenAiPreferences = { navController.navigate(LwflowRoutes.AI_PREFERENCES) { launchSingleTop = true } },
+                      onOpenWorkspaceHub = { navController.navigate(LwflowRoutes.AI_WORKSPACE_HUB) { launchSingleTop = true } },
+                      isEnhancingPrompt = isEnhancingPrompt,
+                      enhancedPrompt = enhancedPrompt,
+                      onEnhancePrompt = viewModel::enhancePrompt,
+                      onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
+                      models = aiModels,
+                      onSelectModel = viewModel::selectAiModel,
+                      onRetryMessage = { msg -> viewModel.retryAiChatMessage(msg, aiPreferences.defaultModelId) },
+                      isPrimaryTab = true,
+                      onBack = null,
+                      onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
+                      directKeyHint = directApiState.savedKeyHint,
+                      dashboardState = dashboardState,
+                      installedPluginIds = installedPluginIds,
+                      aiPreferences = aiPreferences,
+                      aiUsageStats = aiUsageStats,
+                      onOpenMcpHub = { navController.navigate(LwflowRoutes.MCP_HUB) { launchSingleTop = true } },
+                      chatTasksById = chatTasksById,
+                      onInstallPlugin = viewModel::installPluginFromChat,
+                      onConnectPluginAccount = { taskId, pluginId ->
+                        viewModel.beginConnectAccountFromChat(taskId, pluginId)
+                        navController.navigate(LwflowRoutes.pluginConnect(pluginId)) { launchSingleTop = true }
+                      },
+                      onAllowPluginPermissions = viewModel::allowPluginPermissionsFromChat,
+                      onSubmitTaskClarification = viewModel::submitClarificationFromChat,
+                      onApproveTaskProposal = viewModel::approveProposalAndRunFromChat,
+                      onEditTaskWorkflow = { taskId ->
+                        viewModel.editChatTaskInWorkflowEditor(taskId) {
+                          navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                        }
+                      },
+                      onResolveTaskApproval = viewModel::resolveChatExecutionApproval,
+                      onRetryTask = viewModel::retryChatTaskFromChat,
+                      onCancelTask = viewModel::cancelChatTaskFromChat,
+                      onSelectWorkflowAiTab = { primaryAiMode = AiAiTabMode.WORKFLOW_AI },
+                    )
+                  }
                 }
 
                 composable(LwflowRoutes.AI_WORKSPACE_HUB) {
@@ -890,6 +941,8 @@ private fun LwflowMainShell(
                 }
 
                 composable(LwflowRoutes.AI_CREATOR) {
+                  val activeWsId =
+                    (dashboardState as? UiState.Success)?.data?.activeWorkspace?.workspaceId ?: "ws_default"
                   AiWorkflowCreatorScreen(
                     dashboardState = dashboardState,
                     aiConversation = aiConversation,
@@ -905,7 +958,12 @@ private fun LwflowMainShell(
                     onEnhancePrompt = viewModel::enhancePrompt,
                     onClearEnhancedPrompt = viewModel::clearEnhancedPrompt,
                     onSubmitPrompt = { prompt, model, attachments ->
-                      viewModel.submitNaturalLanguagePrompt(prompt, model, attachments)
+                      viewModel.submitNaturalLanguagePrompt(prompt, model, attachments) { proposal ->
+                        viewModel.saveProposalAsWorkflow(proposal, activeWsId, activate = false) { savedDraft ->
+                          viewModel.openExistingWorkflowEditor(savedDraft)
+                          navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                        }
+                      }
                     },
                     onSaveProposal = { prop, wsId, activate ->
                       viewModel.saveProposalAsWorkflow(prop, wsId, activate)
@@ -917,6 +975,14 @@ private fun LwflowMainShell(
                     onOpenAppIntegrationHub = { navigateTab(LwflowRoutes.INTEGRATIONS) },
                     onOpenHistory = { navController.navigate(LwflowRoutes.AI_WORKFLOW_HISTORY) { launchSingleTop = true } },
                     onNewConversation = viewModel::clearAiWorkflowConversation,
+                    installedPluginIds = installedPluginIds,
+                    isPrimaryTab = false,
+                    onSelectAiChat = { navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true } },
+                    onOpenWorkspaceHub = { navController.navigate(LwflowRoutes.AI_WORKSPACE_HUB) { launchSingleTop = true } },
+                    onOpenWorkflowBuilder = {
+                      viewModel.openNewWorkflowEditor(activeWsId)
+                      navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                    },
                   )
                 }
 
@@ -968,6 +1034,8 @@ private fun LwflowMainShell(
                     onBack = { navController.popBackStack() },
                     onOpenHistory = { navController.navigate(LwflowRoutes.AI_CHAT_HISTORY) { launchSingleTop = true } },
                     directKeyHint = directApiState.savedKeyHint,
+                    dashboardState = dashboardState,
+                    installedPluginIds = installedPluginIds,
                     chatTasksById = chatTasksById,
                     onInstallPlugin = viewModel::installPluginFromChat,
                     onConnectPluginAccount = { taskId, pluginId ->

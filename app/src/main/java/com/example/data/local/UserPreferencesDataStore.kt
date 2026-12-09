@@ -1,19 +1,25 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.ThemePreference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.lwflowDataStore by preferencesDataStore(name = "lwflow_settings")
+private val Context.lwflowDataStore by preferencesDataStore(
+  name = "lwflow_settings",
+  corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 data class PersistedSessionMetadata(
   val uid: String = "",
@@ -325,19 +331,25 @@ class UserPreferencesDataStore(private val context: Context) {
   }
 
   suspend fun readSessionMetadata(): PersistedSessionMetadata? {
-    val prefs = context.lwflowDataStore.data.first()
-    val uid = prefs[sessionUidKey].orEmpty()
-    val isSandbox = prefs[sessionSandboxKey] ?: false
-    if (uid.isBlank() && !isSandbox) return null
-    return PersistedSessionMetadata(
-      uid = uid,
-      displayName = prefs[sessionNameKey].orEmpty(),
-      email = prefs[sessionEmailKey].orEmpty(),
-      activeWorkspaceId = prefs[sessionWorkspaceIdKey].orEmpty().ifBlank { "ws_default" },
-      expiresAtEpochMs = prefs[sessionExpiresAtKey] ?: 0L,
-      lastRefreshedEpochMs = prefs[sessionRefreshedAtKey] ?: 0L,
-      isLocalSandbox = isSandbox,
-    )
+    return try {
+      val prefs = context.lwflowDataStore.data.first()
+      val uid = prefs[sessionUidKey].orEmpty()
+      val isSandbox = prefs[sessionSandboxKey] ?: false
+      if (uid.isBlank() && !isSandbox) return null
+      PersistedSessionMetadata(
+        uid = uid,
+        displayName = prefs[sessionNameKey].orEmpty(),
+        email = prefs[sessionEmailKey].orEmpty(),
+        activeWorkspaceId = prefs[sessionWorkspaceIdKey].orEmpty().ifBlank { "ws_default" },
+        expiresAtEpochMs = prefs[sessionExpiresAtKey] ?: 0L,
+        lastRefreshedEpochMs = prefs[sessionRefreshedAtKey] ?: 0L,
+        isLocalSandbox = isSandbox,
+      )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      null
+    }
   }
 
   suspend fun clearSessionMetadata() {

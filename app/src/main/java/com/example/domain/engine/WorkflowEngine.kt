@@ -317,11 +317,16 @@ object WorkflowEngine {
     return null
   }
 
+  fun currentUtcIsoTimestamp(): String =
+    java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+      timeZone = java.util.TimeZone.getTimeZone("UTC")
+    }.format(java.util.Date())
+
   fun resolveExpressions(template: String, values: Map<String, String>): String {
     if (template.isEmpty()) return template
     var result =
       nowTokenRegex.replace(template) {
-        values["now"] ?: java.time.Instant.now().toString()
+        values["now"] ?: currentUtcIsoTimestamp()
       }
     result =
       inputTokenRegex.replace(result) { match ->

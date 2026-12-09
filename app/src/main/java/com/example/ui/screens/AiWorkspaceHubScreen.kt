@@ -85,6 +85,7 @@ fun AiWorkspaceHubScreen(
   onOpenUsageAnalytics: () -> Unit,
   onOpenAiPreferences: () -> Unit,
   onBack: (() -> Unit)? = null,
+  showTopBar: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   if (onBack != null) {
@@ -107,40 +108,42 @@ fun AiWorkspaceHubScreen(
     containerColor = Color.Transparent,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     topBar = {
-      TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-        navigationIcon = {
-          if (onBack != null) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("ai_hub_back_button")) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+      if (showTopBar) {
+        TopAppBar(
+          colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+          navigationIcon = {
+            if (onBack != null) {
+              IconButton(onClick = onBack, modifier = Modifier.testTag("ai_hub_back_button")) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+              }
             }
-          }
-        },
-        title = {
-          Column {
-            Text("Workspace Hub", fontWeight = FontWeight.Bold)
-            Text(
-              text = "Builders, agents, models & diagnostics",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        },
-        actions = {
-          IconButton(
-            onClick = { showHelpDialog = true },
-            modifier = Modifier.testTag("ai_hub_help_button"),
-          ) {
-            Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = "AI Workspace Help")
-          }
-          IconButton(
-            onClick = onOpenAiPreferences,
-            modifier = Modifier.testTag("ai_hub_settings_button"),
-          ) {
-            Icon(Icons.Default.Settings, contentDescription = "AI Preferences")
-          }
-        },
-      )
+          },
+          title = {
+            Column {
+              Text("Workspace Hub", fontWeight = FontWeight.Bold)
+              Text(
+                text = "Builders, agents, models & diagnostics",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          },
+          actions = {
+            IconButton(
+              onClick = { showHelpDialog = true },
+              modifier = Modifier.testTag("ai_hub_help_button"),
+            ) {
+              Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = "AI Workspace Help")
+            }
+            IconButton(
+              onClick = onOpenAiPreferences,
+              modifier = Modifier.testTag("ai_hub_settings_button"),
+            ) {
+              Icon(Icons.Default.Settings, contentDescription = "AI Preferences")
+            }
+          },
+        )
+      }
     },
   ) { innerPadding ->
     Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {

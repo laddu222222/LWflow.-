@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,10 +62,12 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.window.Popup
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -143,8 +146,8 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 
 enum class AiAiTabMode {
-  WORKFLOW_AI,
-  WORKSPACE_HUB
+  AI_CHAT,
+  WORKFLOW_AI
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -180,6 +183,7 @@ fun AiChatScreen(
   onOpenHistory: (() -> Unit)? = null,
   directKeyHint: String? = null,
   dashboardState: UiState<WorkspaceDashboardSnapshot> = UiState.Loading,
+  installedPluginIds: Set<String> = emptySet(),
   aiPreferences: AiPreferencesState = AiPreferencesState(),
   aiUsageStats: AiUsageStats = AiUsageStats(),
   chatTasksById: Map<String, ChatOrchestrationTask> = emptyMap(),
@@ -192,6 +196,7 @@ fun AiChatScreen(
   onResolveTaskApproval: ((taskId: String, approvalId: String, approve: Boolean) -> Unit)? = null,
   onRetryTask: ((taskId: String) -> Unit)? = null,
   onCancelTask: ((taskId: String) -> Unit)? = null,
+  onSelectWorkflowAiTab: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   if (onBack != null) {
@@ -199,7 +204,7 @@ fun AiChatScreen(
   }
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
-  var selectedAiTabMode by remember { mutableStateOf(AiAiTabMode.WORKFLOW_AI) }
+  var selectedAiTabMode by remember { mutableStateOf(AiAiTabMode.AI_CHAT) }
   var input by remember { mutableStateOf("") }
   var showPluginMentionPopup by remember { mutableStateOf(false) }
   var activeMentionQuery by remember { mutableStateOf("") }
@@ -207,6 +212,11 @@ fun AiChatScreen(
   var selectedPluginMentions by remember { mutableStateOf<List<PluginMentionData>>(emptyList()) }
   val connectedPluginAccounts = remember(dashboardState) {
     (dashboardState as? UiState.Success)?.data?.connections.orEmpty()
+  }
+  val effectiveInstalledPluginIds = remember(installedPluginIds, connectedPluginAccounts) {
+    installedPluginIds + connectedPluginAccounts.mapNotNull {
+      it.integrationId.ifBlank { it.providerKey }.takeIf { id -> id.isNotBlank() }
+    }
   }
   var awaitingEnhanceApply by remember { mutableStateOf(false) }
   var showAttachMenu by remember { mutableStateOf(false) }
@@ -402,472 +412,444 @@ fun AiChatScreen(
       }
     }
 
-  val showThinkingRow = isSending && messages.none { it.isStreaming }
-  val totalScrollItems = messages.size + if (showThinkingRow) 1 else 0
-  LaunchedEffect(totalScrollItems, messages.lastOrNull()?.text?.length) {
+  val distinctMessages = remember(messages) { messages.distinctBy { it.id } }
+  val showThinkingRow = isSending && distinctMessages.none { it.isStreaming }
+  val totalScrollItems = distinctMessages.size + if (showThinkingRow) 1 else 0
+  LaunchedEffect(totalScrollItems, distinctMessages.lastOrNull()?.text?.length) {
     if (totalScrollItems > 0) {
-      listState.animateScrollToItem(totalScrollItems - 1)
+      listState.animateScrollToItem((totalScrollItems - 1).coerceAtLeast(0))
     }
   }
 
-  Scaffold(
-    modifier = modifier.fillMaxSize(),
-    containerColor = Color.Transparent,
-    topBar = {
-      TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-        title = {
-          if (isPrimaryTab) {
-            Row(
-              modifier = Modifier.padding(end = 8.dp),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Surface(
-                onClick = { selectedAiTabMode = AiAiTabMode.WORKFLOW_AI },
-                shape = RoundedCornerShape(20.dp),
-                color = if (selectedAiTabMode == AiAiTabMode.WORKFLOW_AI) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                contentColor = if (selectedAiTabMode == AiAiTabMode.WORKFLOW_AI) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("ai_tab_workflow_ai_button"),
-              ) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                  Text("Workflow AI", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                }
-              }
+  val isDark = isDarkSurfaceTheme()
+  val footerProviderLabel =
+    remember(selectedModelConfig) {
+      val provider = selectedModelConfig?.resolvedProviderName.orEmpty()
+      if (provider.isBlank() ||
+        provider.contains("gemini", ignoreCase = true) ||
+        provider.contains("google", ignoreCase = true)
+      ) {
+        "Powered by Gemini"
+      } else {
+        "Powered by $provider"
+      }
+    }
 
-              Surface(
-                onClick = { selectedAiTabMode = AiAiTabMode.WORKSPACE_HUB },
-                shape = RoundedCornerShape(20.dp),
-                color = if (selectedAiTabMode == AiAiTabMode.WORKSPACE_HUB) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                contentColor = if (selectedAiTabMode == AiAiTabMode.WORKSPACE_HUB) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("ai_tab_ai_chat_button"),
-              ) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                  Text("AI Chat", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                }
-              }
-            }
+  fun dispatchMessage(rawText: String, payloads: List<AiAttachmentPayload> = attachedPayloads) {
+    val text = rawText.trim()
+    if (text.isEmpty() && payloads.isEmpty()) return
+    input = ""
+    selectedPluginMentions = emptyList()
+    attachedPayloads = emptyList()
+    showPluginMentionPopup = false
+    activeMentionTrigger = null
+    composerNotice = null
+    if (onSendMessageWithAttachments != null) {
+      onSendMessageWithAttachments(text, effectiveModelId, payloads)
+    } else {
+      val fallbackText =
+        if (payloads.isEmpty()) text
+        else "${text.ifBlank { "Analyze attached files" }}\n[Attached: ${payloads.joinToString(", ") { it.filename }}]"
+      onSendMessage(fallbackText, effectiveModelId)
+    }
+  }
+
+  fun openMentionPickerFromToolbar() {
+    if (showPluginMentionPopup) {
+      showPluginMentionPopup = false
+      activeMentionTrigger = null
+      return
+    }
+    val nextInput =
+      when {
+        input.isEmpty() -> "@"
+        input.endsWith("@") -> input
+        input.last().isWhitespace() -> "$input@"
+        else -> "$input @"
+      }
+    input = nextInput
+    val detected = PluginMentionParser.detectTrigger(nextInput, nextInput.length)
+    activeMentionTrigger = detected
+    activeMentionQuery = detected?.query.orEmpty()
+    showPluginMentionPopup = detected != null
+  }
+
+  fun updateComposerInput(newValue: String) {
+    input = newValue
+    val detectedTrigger = PluginMentionParser.detectTrigger(newValue, newValue.length)
+    // A selected plugin token remains in the prompt as the canonical reference.
+    // Do not reopen the picker when the user continues typing after that token.
+    val isAlreadySelectedMention =
+      detectedTrigger != null &&
+        selectedPluginMentions.any { mention ->
+          val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
+          val tokenEnd = detectedTrigger.atIndex + token.length
+          newValue.startsWith(token, detectedTrigger.atIndex) &&
+            tokenEnd <= newValue.length &&
+            (tokenEnd == newValue.length || newValue[tokenEnd].isWhitespace())
+        }
+    val trigger = detectedTrigger.takeUnless { isAlreadySelectedMention }
+    activeMentionTrigger = trigger
+    activeMentionQuery = trigger?.query.orEmpty()
+    showPluginMentionPopup = trigger != null
+  }
+
+  Box(modifier = modifier.fillMaxSize()) {
+    AiChatCosmicBackdrop(isDark = isDark)
+
+    Column(
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      AiChatModernTopHeader(
+        isDark = isDark,
+        subtitle =
+          if (selectedAiTabMode == AiAiTabMode.AI_CHAT || !isPrimaryTab) {
+            "AI Chat • Your intelligent workspace"
           } else {
-            Text("AI Chat", fontWeight = FontWeight.Bold)
-          }
+            "Workflow AI • Builders, agents & models"
+          },
+        isPrimaryTab = isPrimaryTab,
+        showChatActions = !isPrimaryTab || selectedAiTabMode == AiAiTabMode.AI_CHAT,
+        onBack = onBack,
+        onOpenHistory = onOpenHistory,
+        onNewChat = {
+          input = ""
+          selectedPluginMentions = emptyList()
+          attachedPayloads = emptyList()
+          showPluginMentionPopup = false
+          activeMentionTrigger = null
+          composerNotice = null
+          onClearChat()
         },
-        navigationIcon = {
-          if (onBack != null && (!isPrimaryTab || selectedAiTabMode == AiAiTabMode.WORKFLOW_AI)) {
-            IconButton(onClick = onBack) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-          }
-        },
-        actions = {
-          if (!isPrimaryTab || selectedAiTabMode == AiAiTabMode.WORKFLOW_AI) {
-            if (onOpenHistory != null) {
-              IconButton(
-                onClick = onOpenHistory,
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_history_button"),
-              ) {
-                Icon(Icons.Default.History, contentDescription = "AI Chat History")
-              }
-            }
-            IconButton(
-              onClick = onClearChat,
-              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_clear_button"),
-            ) {
-              Icon(Icons.Default.DeleteSweep, contentDescription = "Clear AI Chat")
-            }
-          } else {
-            if (onOpenAiPreferences != null) {
-              IconButton(
-                onClick = onOpenAiPreferences,
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_hub_settings_button"),
-              ) {
-                Icon(Icons.Default.Settings, contentDescription = "AI Preferences")
-              }
-            }
-          }
-        },
+        showToolsMenu = showToolsMenu,
+        onToggleToolsMenu = { showToolsMenu = it },
+        onOpenWorkflowCreator = onOpenWorkflowCreator,
+        onOpenModels = onOpenModels,
+        onOpenAiAgents = onOpenAiAgents,
+        onOpenPromptEnhancer = onOpenPromptEnhancer,
+        onOpenWorkspaceHub = onOpenWorkspaceHub,
+        onOpenMcpHub = onOpenMcpHub,
+        onOpenMediaStudio = onOpenMediaStudio,
+        onOpenExecutionAssistant = onOpenExecutionAssistant,
+        onOpenFieldAssistant = onOpenFieldAssistant,
+        onOpenUsageAnalytics = onOpenUsageAnalytics,
+        onOpenAiPreferences = onOpenAiPreferences,
       )
-    },
-  ) { innerPadding ->
-    val isDark = isDarkSurfaceTheme()
-    if (isPrimaryTab && selectedAiTabMode == AiAiTabMode.WORKSPACE_HUB) {
-      Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-        AiWorkspaceHubScreen(
-          dashboardState = dashboardState,
-          aiModels = models,
-          aiPreferences = aiPreferences,
-          aiUsageStats = aiUsageStats,
-          onOpenWorkflowCreator = onOpenWorkflowCreator ?: {},
-          onOpenAiChat = { selectedAiTabMode = AiAiTabMode.WORKFLOW_AI },
-          onOpenPromptEnhancer = onOpenPromptEnhancer ?: {},
-          onOpenAiAgents = onOpenAiAgents ?: {},
-          onOpenExecutionAssistant = onOpenExecutionAssistant ?: {},
-          onOpenFieldAssistant = onOpenFieldAssistant ?: {},
-          onOpenModels = onOpenModels,
-          onOpenMcpHub = onOpenMcpHub ?: {},
-          onOpenUsageAnalytics = onOpenUsageAnalytics ?: {},
-          onOpenAiPreferences = onOpenAiPreferences ?: {},
-          onBack = null,
-          modifier = Modifier.fillMaxSize(),
+
+      if (isPrimaryTab) {
+        AiChatModePillSwitcher(
+          selectedMode = selectedAiTabMode,
+          isDark = isDark,
+          onSelectMode = { mode ->
+            if (mode == AiAiTabMode.WORKFLOW_AI && onSelectWorkflowAiTab != null) {
+              onSelectWorkflowAiTab()
+            } else {
+              selectedAiTabMode = mode
+            }
+          },
         )
       }
-    } else {
-      val imeVisible = WindowInsets.isImeVisible
-      Column(
-        modifier =
-          Modifier.fillMaxSize()
-            .padding(innerPadding)
-            .consumeWindowInsets(innerPadding)
-            .imePadding(),
-      ) {
-      Surface(
-        modifier =
-          Modifier.fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .testTag("ai_chat_welcome_banner"),
-        shape = RoundedCornerShape(16.dp),
-        color =
-          if (isDark) GlassPanelTranslucentDark
-          else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-        border =
-          BorderStroke(
-            1.dp,
-            if (isDark) GlassBorderSubtle else MaterialTheme.colorScheme.outlineVariant,
-          ),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(
-            imageVector = Icons.Default.AutoAwesome,
-            contentDescription = null,
-            tint = if (isDark) NeonCyan else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text =
-              when {
-                effectiveModelId.isNotBlank() ->
-                  "Active model: ${effectiveModelLabel} (${effectiveModelId}). Ask about workflows, nodes, or debugging."
-                !directKeyHint.isNullOrBlank() ->
-                  "API key (${directKeyHint}) ready — tap No Model or menu > AI Models to select a verified model."
-                else ->
-                  "Started a fresh AI Chat thread. Ask about workflow logic, nodes, or debugging."
-              },
-            style = MaterialTheme.typography.bodySmall,
-            color =
-              if (isDark) MaterialTheme.colorScheme.onSurface
-              else MaterialTheme.colorScheme.onSurfaceVariant,
+
+      if (isPrimaryTab && selectedAiTabMode == AiAiTabMode.WORKFLOW_AI) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          AiWorkspaceHubScreen(
+            dashboardState = dashboardState,
+            aiModels = models,
+            aiPreferences = aiPreferences,
+            aiUsageStats = aiUsageStats,
+            onOpenWorkflowCreator = onOpenWorkflowCreator ?: {},
+            onOpenAiChat = { selectedAiTabMode = AiAiTabMode.AI_CHAT },
+            onOpenPromptEnhancer = onOpenPromptEnhancer ?: {},
+            onOpenAiAgents = onOpenAiAgents ?: {},
+            onOpenExecutionAssistant = onOpenExecutionAssistant ?: {},
+            onOpenFieldAssistant = onOpenFieldAssistant ?: {},
+            onOpenModels = onOpenModels,
+            onOpenMcpHub = onOpenMcpHub ?: {},
+            onOpenUsageAnalytics = onOpenUsageAnalytics ?: {},
+            onOpenAiPreferences = onOpenAiPreferences ?: {},
+            onBack = null,
+            showTopBar = false,
+            modifier = Modifier.fillMaxSize(),
           )
         }
-      }
-
-      LazyColumn(
-        state = listState,
-        modifier = Modifier.weight(1f).fillMaxWidth().testTag("ai_chat_messages_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        items(messages, key = { it.id }) { msg ->
-          val cardTask =
-            if (!msg.isUser && msg.taskId != null) {
-              chatTasksById[msg.taskId] ?: ChatOrchestrationTask.fromJsonStringOrNull(msg.taskSnapshotJson)
-            } else {
-              null
-            }
-          Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = if (msg.isUser) Alignment.CenterEnd else Alignment.CenterStart,
-          ) {
-            Column(
-              modifier = Modifier.widthIn(max = 520.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
+      } else {
+        val imeVisible = WindowInsets.isImeVisible
+        Column(
+          modifier =
+            Modifier
+              .weight(1f)
+              .fillMaxWidth()
+              .navigationBarsPadding()
+              .imePadding(),
+        ) {
+          if (distinctMessages.isEmpty() && !showThinkingRow) {
+            Box(
+              modifier = Modifier.weight(1f).fillMaxWidth(),
+              contentAlignment = Alignment.Center,
             ) {
-              Card(
-                shape = RoundedCornerShape(16.dp),
-                colors =
-                  CardDefaults.cardColors(
-                    containerColor =
+              AiChatHeroEmptyState(
+                isDark = isDark,
+                onSummarizeEmails = {
+                  dispatchMessage("Summarize my unread emails and extract key action items and priority follow-ups.")
+                },
+                onUpcomingMeetings = {
+                  dispatchMessage("Check my upcoming calendar meetings and prepare a concise schedule brief.")
+                },
+                onSearchApps = {
+                  openMentionPickerFromToolbar()
+                },
+                onAnalyzeDocument = {
+                  composerNotice = null
+                  if (input.isBlank()) {
+                    input = "Analyze this document and give me key insights and a concise summary."
+                  }
+                  docPickerLauncher.launch(arrayOf("application/pdf", "text/*", "application/json"))
+                },
+              )
+            }
+          } else {
+            LazyColumn(
+              state = listState,
+              modifier = Modifier.weight(1f).fillMaxWidth().testTag("ai_chat_messages_list"),
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              items(distinctMessages, key = { it.id }) { msg ->
+                val cardTask =
+                  if (!msg.isUser && msg.taskId != null) {
+                    chatTasksById[msg.taskId] ?: ChatOrchestrationTask.fromJsonStringOrNull(msg.taskSnapshotJson)
+                  } else {
+                    null
+                  }
+                Box(
+                  modifier = Modifier.fillMaxWidth(),
+                  contentAlignment = if (msg.isUser) Alignment.CenterEnd else Alignment.CenterStart,
+                ) {
+                  Column(
+                    modifier = Modifier.widthIn(max = 520.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    val userBrush =
+                      Brush.horizontalGradient(listOf(Color(0xFF8B3DFF), Color(0xFF6D28D9)))
+                    val bubbleBg =
                       when {
                         msg.isError -> MaterialTheme.colorScheme.errorContainer
-                        msg.isUser -> MaterialTheme.colorScheme.primary
-                        isDark -> GlassPanelTranslucentDark
+                        msg.isUser -> Color.Transparent
+                        isDark -> Color(0xCC140E2D)
                         else -> MaterialTheme.colorScheme.surfaceVariant
                       }
-                  ),
-                border =
-                  when {
-                    msg.isError -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
-                    !msg.isUser && isDark -> BorderStroke(1.dp, GlassBorderSubtle)
-                    else -> null
-                  },
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  if (msg.isError) {
-                    Row(
-                      horizontalArrangement = Arrangement.spacedBy(8.dp),
-                      verticalAlignment = Alignment.Top,
-                    ) {
-                      Icon(
-                        imageVector = Icons.Default.ErrorOutline,
-                        contentDescription = "Error",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                      )
-                      Text(
-                        text = msg.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f),
-                      )
-                    }
-                    if (onRetryMessage != null && !msg.failedPrompt.isNullOrBlank()) {
-                      OutlinedButton(
-                        onClick = { onRetryMessage(msg) },
-                        enabled = !isSending,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_chat_retry_button"),
-                      ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Retry")
-                      }
-                    }
-                  } else {
-                    if (msg.attachments.isNotEmpty()) {
-                      Text(
-                        text = "Attached: ${msg.attachments.joinToString(", ")}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color =
-                          if (msg.isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
-                          else NeonCyan,
-                      )
-                    }
-                    Text(
-                      text = msg.text,
-                      style = MaterialTheme.typography.bodyMedium,
-                      color =
+                    Card(
+                      shape = RoundedCornerShape(18.dp),
+                      colors = CardDefaults.cardColors(containerColor = bubbleBg),
+                      border =
                         when {
-                          msg.isUser -> MaterialTheme.colorScheme.onPrimary
-                          isDark -> MaterialTheme.colorScheme.onSurface
-                          else -> MaterialTheme.colorScheme.onSurfaceVariant
+                          msg.isError -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
+                          !msg.isUser && isDark -> BorderStroke(1.dp, Color(0x528B5CF6))
+                          else -> null
                         },
-                    )
-                    if (msg.isStreaming) {
-                      Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                      ) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                        Text(
-                          text = "Generating (${effectiveModelId.ifBlank { "AI" }})...",
-                          style = MaterialTheme.typography.labelSmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                      }
-                    } else if (
-                      cardTask == null &&
-                        !msg.isUser &&
-                        msg.text.contains("workflow", ignoreCase = true) &&
-                        (msg.text.contains("node", ignoreCase = true) ||
-                          msg.text.contains("trigger", ignoreCase = true) ||
-                          msg.text.contains("lwflow", ignoreCase = true))
+                      modifier = Modifier.fillMaxWidth(),
                     ) {
-                      TextButton(
-                        onClick = onOpenWorkflows,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                      Column(
+                        modifier =
+                          Modifier
+                            .fillMaxWidth()
+                            .then(
+                              if (msg.isUser && !msg.isError) {
+                                Modifier.background(userBrush)
+                              } else {
+                                Modifier
+                              }
+                            )
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                       ) {
-                        Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Open Workflows")
+                          if (msg.isError) {
+                            Row(
+                              horizontalArrangement = Arrangement.spacedBy(8.dp),
+                              verticalAlignment = Alignment.Top,
+                            ) {
+                              Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = "Error",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                              )
+                              Text(
+                                text = msg.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                              )
+                            }
+                            if (onRetryMessage != null && !msg.failedPrompt.isNullOrBlank()) {
+                              OutlinedButton(
+                                onClick = { onRetryMessage(msg) },
+                                enabled = !isSending,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_chat_retry_button"),
+                              ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                              }
+                            }
+                          } else {
+                            if (msg.attachments.isNotEmpty()) {
+                              Text(
+                                text = "Attached: ${msg.attachments.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color =
+                                  if (msg.isUser) Color.White.copy(alpha = 0.85f)
+                                  else NeonCyan,
+                              )
+                            }
+                            Text(
+                              text = msg.text,
+                              style = MaterialTheme.typography.bodyMedium,
+                              color =
+                                when {
+                                  msg.isUser -> Color.White
+                                  isDark -> MaterialTheme.colorScheme.onSurface
+                                  else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            if (msg.isStreaming) {
+                              Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                              ) {
+                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                                Text(
+                                  text = "Generating (${effectiveModelId.ifBlank { "AI" }})...",
+                                  style = MaterialTheme.typography.labelSmall,
+                                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                              }
+                            } else if (
+                              cardTask == null &&
+                                !msg.isUser &&
+                                msg.text.contains("workflow", ignoreCase = true) &&
+                                (msg.text.contains("node", ignoreCase = true) ||
+                                  msg.text.contains("trigger", ignoreCase = true) ||
+                                  msg.text.contains("lwflow", ignoreCase = true))
+                            ) {
+                              TextButton(
+                                onClick = onOpenWorkflows,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                              ) {
+                                Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open Workflows")
+                              }
+                            }
+                          }
+                        }
                       }
+                      if (cardTask != null && cardTask.cardType != ChatCardType.NONE) {
+                      AiChatTaskCard(
+                        task = cardTask,
+                        isBusy = isSending,
+                        onInstallPlugin = { taskId, pluginId -> onInstallPlugin?.invoke(taskId, pluginId) },
+                        onConnectAccount = { taskId, pluginId -> onConnectPluginAccount?.invoke(taskId, pluginId) },
+                        onAllowPermissions = { taskId, pluginId -> onAllowPluginPermissions?.invoke(taskId, pluginId) },
+                        onSubmitClarification = { taskId, inputs -> onSubmitTaskClarification?.invoke(taskId, inputs) },
+                        onApproveProposal = { taskId -> onApproveTaskProposal?.invoke(taskId) },
+                        onEditProposalWorkflow = { taskId -> onEditTaskWorkflow?.invoke(taskId) },
+                        onResolveApprovalGate = { taskId, approvalId, approve ->
+                          onResolveTaskApproval?.invoke(taskId, approvalId, approve)
+                        },
+                        onRetryTask = { taskId -> onRetryTask?.invoke(taskId) },
+                        onCancelTask = { taskId -> onCancelTask?.invoke(taskId) },
+                        onOpenWorkflowEditor = { taskId -> onEditTaskWorkflow?.invoke(taskId) },
+                      )
                     }
                   }
                 }
               }
-              if (cardTask != null && cardTask.cardType != ChatCardType.NONE) {
-                AiChatTaskCard(
-                  task = cardTask,
-                  isBusy = isSending,
-                  onInstallPlugin = { taskId, pluginId -> onInstallPlugin?.invoke(taskId, pluginId) },
-                  onConnectAccount = { taskId, pluginId -> onConnectPluginAccount?.invoke(taskId, pluginId) },
-                  onAllowPermissions = { taskId, pluginId -> onAllowPluginPermissions?.invoke(taskId, pluginId) },
-                  onSubmitClarification = { taskId, inputs -> onSubmitTaskClarification?.invoke(taskId, inputs) },
-                  onApproveProposal = { taskId -> onApproveTaskProposal?.invoke(taskId) },
-                  onEditProposalWorkflow = { taskId -> onEditTaskWorkflow?.invoke(taskId) },
-                  onResolveApprovalGate = { taskId, approvalId, approve ->
-                    onResolveTaskApproval?.invoke(taskId, approvalId, approve)
-                  },
-                  onRetryTask = { taskId -> onRetryTask?.invoke(taskId) },
-                  onCancelTask = { taskId -> onCancelTask?.invoke(taskId) },
-                  onOpenWorkflowEditor = { taskId -> onEditTaskWorkflow?.invoke(taskId) },
-                )
-              }
-            }
-          }
-        }
-        if (showThinkingRow) {
-          item(key = "ai_chat_thinking_row") {
-            Surface(
-              shape = RoundedCornerShape(16.dp),
-              color = if (isDark) GlassPanelTranslucentDark else MaterialTheme.colorScheme.surfaceVariant,
-              border =
-                BorderStroke(
-                  1.dp,
-                  if (isDark) GlassBorderSubtle else MaterialTheme.colorScheme.outlineVariant,
-                ),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-              ) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                Text(
-                  text = "Thinking (${effectiveModelId.ifBlank { "AI" }})...",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            }
-          }
-        }
-      }
-
-      val composerSurface =
-        if (isDark) GlassPanelTranslucentDark
-        else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
-      val composerBorder =
-        if (isDark) MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
-        else MaterialTheme.colorScheme.outlineVariant
-
-      Surface(
-        modifier =
-          Modifier.fillMaxWidth()
-            .padding(
-              start = 12.dp,
-              end = 12.dp,
-              top = 4.dp,
-              bottom = if (isPrimaryTab && !imeVisible) 84.dp else 8.dp,
-            ),
-        shape = RoundedCornerShape(22.dp),
-        color = composerSurface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, composerBorder),
-        tonalElevation = 4.dp,
-      ) {
-        Column(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          if (!composerNotice.isNullOrBlank()) {
-            Text(
-              text = composerNotice.orEmpty(),
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.error,
-              modifier = Modifier.padding(horizontal = 4.dp),
-            )
-          }
-          if (attachedPayloads.isNotEmpty()) {
-            LazyRow(
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              contentPadding = PaddingValues(horizontal = 4.dp),
-            ) {
-              items(attachedPayloads, key = { it.filename }) { attachment ->
-                InputChip(
-                  selected = true,
-                  onClick = { attachedPayloads = attachedPayloads.filterNot { it.filename == attachment.filename } },
-                  label = { Text(attachment.filename, maxLines = 1) },
-                  trailingIcon = {
-                    Icon(
-                      Icons.Default.Close,
-                      contentDescription = "Remove ${attachment.filename}",
-                      modifier = Modifier.size(14.dp),
-                    )
-                  },
-                )
-              }
-            }
-          }
-          if (selectedPluginMentions.isNotEmpty()) {
-            PluginMentionChipsRow(
-              mentions = selectedPluginMentions,
-              onRemoveMention = { mention ->
-                selectedPluginMentions = selectedPluginMentions.filterNot { it.uniqueKey == mention.uniqueKey }
-                val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
-                input = input.replace(token, "").replace(Regex("\\s{2,}"), " ").trimStart()
-              },
-            )
-          }
-          OutlinedTextField(
-            value = input,
-            onValueChange = { newValue ->
-              input = newValue
-              val detectedTrigger = PluginMentionParser.detectTrigger(newValue, newValue.length)
-              // A selected plugin token remains in the prompt as the canonical reference.
-              // Do not reopen the picker when the user continues typing after that token.
-              val isAlreadySelectedMention = detectedTrigger != null && selectedPluginMentions.any { mention ->
-                val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
-                val tokenEnd = detectedTrigger.atIndex + token.length
-                newValue.startsWith(token, detectedTrigger.atIndex) &&
-                  tokenEnd <= newValue.length &&
-                  (tokenEnd == newValue.length || newValue[tokenEnd].isWhitespace())
-              }
-              val trigger = detectedTrigger.takeUnless { isAlreadySelectedMention }
-              activeMentionTrigger = trigger
-              activeMentionQuery = trigger?.query.orEmpty()
-              showPluginMentionPopup = trigger != null
-            },
-            placeholder = { Text("Ask anything or describe a workflow") },
-            minLines = 1,
-            maxLines = 4,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().testTag("ai_chat_input"),
-          )
-          if (showPluginMentionPopup && activeMentionTrigger != null) {
-            PluginMentionSelectorPopup(
-              onDismiss = {
-                showPluginMentionPopup = false
-                activeMentionTrigger = null
-              },
-              onSelectPlugin = { mention ->
-                val trigger = activeMentionTrigger
-                if (trigger != null) {
-                  val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
-                  input = PluginMentionParser.applyMentionReplacement(input, trigger, token).first
-                  selectedPluginMentions = selectedPluginMentions.filterNot { it.uniqueKey == mention.uniqueKey } + mention
+              if (showThinkingRow) {
+                item(key = "ai_chat_thinking_row") {
+                  Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isDark) Color(0xCC140E2D) else MaterialTheme.colorScheme.surfaceVariant,
+                    border =
+                      BorderStroke(
+                        1.dp,
+                        if (isDark) Color(0x528B5CF6) else MaterialTheme.colorScheme.outlineVariant,
+                      ),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                      CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                      Text(
+                        text = "Thinking (${effectiveModelId.ifBlank { "AI" }})...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                  }
                 }
-                showPluginMentionPopup = false
-                activeMentionTrigger = null
-              },
-              installedPluginIds = connectedPluginAccounts.map { it.providerKey }.toSet(),
-              connectedAccounts = connectedPluginAccounts,
-              initialQuery = activeMentionQuery,
-              modifier = Modifier.testTag("ai_chat_plugin_mention_popup"),
-            )
+              }
+            }
           }
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Row(
-              modifier = Modifier.weight(1f),
-              horizontalArrangement = Arrangement.spacedBy(2.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
+
+          AiChatModernComposer(
+            isDark = isDark,
+            input = input,
+            onInputChange = ::updateComposerInput,
+            effectiveModelLabel = effectiveModelLabel,
+            effectiveModelId = effectiveModelId,
+            selectableModels = selectableModels,
+            showModelMenu = showModelMenu,
+            onToggleModelMenu = { showModelMenu = it },
+            onSelectModel = onSelectModel,
+            onOpenModels = onOpenModels,
+            isSending = isSending,
+            isEnhancingPrompt = isEnhancingPrompt,
+            canSend = input.isNotBlank() || attachedPayloads.isNotEmpty(),
+            onVoiceClick = {
+              try {
+                val intent =
+                  Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
+                  }
+                voiceLauncher.launch(intent)
+              } catch (_: Exception) {
+                composerNotice = "Speech recognition is unavailable on this device."
+              }
+            },
+            onEnhanceClick = {
+              val raw = input.trim()
+              if (raw.isEmpty()) {
+                composerNotice = "Enter a task description first to enhance it."
+              } else if (onEnhancePrompt != null) {
+                composerNotice = null
+                awaitingEnhanceApply = true
+                onEnhancePrompt(raw, effectiveModelId)
+              } else if (onOpenPromptEnhancer != null) {
+                onOpenPromptEnhancer()
+              } else {
+                composerNotice = "Connect a verified AI model in AI Models to enhance prompts."
+              }
+            },
+            onMentionClick = ::openMentionPickerFromToolbar,
+            onSendClick = { dispatchMessage(input, attachedPayloads) },
+            bottomPadding = if (isPrimaryTab && !imeVisible) 84.dp else 10.dp,
+            footerLabel = footerProviderLabel,
+            attachContent = {
               Box {
                 IconButton(
                   onClick = { showAttachMenu = true },
                   modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_attach_button"),
                 ) {
                   Icon(
-                    Icons.Default.Add,
+                    imageVector = Icons.Default.AddCircleOutline,
                     contentDescription = "Attach file",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isDark) Color(0xFFD5CBEF) else MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
                 if (showAttachMenu) {
@@ -878,13 +860,13 @@ fun AiChatScreen(
                     Surface(
                       modifier = Modifier.padding(bottom = 8.dp),
                       shape = RoundedCornerShape(16.dp),
-                      color = if (isDark) GlassPanelTranslucentDark else MaterialTheme.colorScheme.surfaceVariant,
-                      border = BorderStroke(1.dp, if (isDark) GlassBorderSubtle else MaterialTheme.colorScheme.outlineVariant),
-                      shadowElevation = 8.dp,
+                      color = if (isDark) Color(0xF0150F2E) else MaterialTheme.colorScheme.surfaceVariant,
+                      border = BorderStroke(1.dp, if (isDark) Color(0x668B5CF6) else MaterialTheme.colorScheme.outlineVariant),
+                      shadowElevation = 10.dp,
                     ) {
                       Column(
                         modifier = Modifier.padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                       ) {
                         IconButton(
@@ -892,7 +874,7 @@ fun AiChatScreen(
                             showAttachMenu = false
                             launchCamera()
                           },
-                          modifier = Modifier.size(44.dp).testTag("attach_camera_button"),
+                          modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("attach_camera_button"),
                         ) {
                           Icon(Icons.Default.CameraAlt, contentDescription = "Camera", tint = MaterialTheme.colorScheme.primary)
                         }
@@ -901,7 +883,7 @@ fun AiChatScreen(
                             showAttachMenu = false
                             imagePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                           },
-                          modifier = Modifier.size(44.dp).testTag("attach_images_button"),
+                          modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("attach_images_button"),
                         ) {
                           Icon(Icons.Default.Image, contentDescription = "Images", tint = MaterialTheme.colorScheme.primary)
                         }
@@ -910,7 +892,7 @@ fun AiChatScreen(
                             showAttachMenu = false
                             docPickerLauncher.launch(arrayOf("application/json", "text/*", "application/pdf"))
                           },
-                          modifier = Modifier.size(44.dp).testTag("attach_documents_button"),
+                          modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("attach_documents_button"),
                         ) {
                           Icon(Icons.Default.Description, contentDescription = "Documents", tint = MaterialTheme.colorScheme.primary)
                         }
@@ -919,7 +901,7 @@ fun AiChatScreen(
                             showAttachMenu = false
                             filePickerLauncher.launch(arrayOf("*/*"))
                           },
-                          modifier = Modifier.size(44.dp).testTag("attach_files_button"),
+                          modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("attach_files_button"),
                         ) {
                           Icon(Icons.Default.FolderOpen, contentDescription = "Files", tint = MaterialTheme.colorScheme.primary)
                         }
@@ -928,148 +910,77 @@ fun AiChatScreen(
                   }
                 }
               }
-              IconButton(
-                onClick = {
-                  val raw = input.trim()
-                  if (raw.isEmpty()) {
-                    composerNotice = "Enter a task description first to enhance it."
-                  } else if (onEnhancePrompt != null) {
-                    composerNotice = null
-                    awaitingEnhanceApply = true
-                    onEnhancePrompt(raw, effectiveModelId)
-                  } else if (onOpenPromptEnhancer != null) {
-                    onOpenPromptEnhancer()
-                  } else {
-                    composerNotice = "Connect a verified AI model in AI Models to enhance prompts."
-                  }
-                },
-                enabled = !isEnhancingPrompt,
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_enhance_button"),
-              ) {
-                if (isEnhancingPrompt) {
-                  CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                  Icon(
-                    Icons.Default.AutoAwesome,
-                    contentDescription = "Enhance prompt",
-                    tint = MaterialTheme.colorScheme.primary,
-                  )
-                }
-              }
-              IconButton(
-                onClick = {
-                  try {
-                    val intent =
-                      Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
-                      }
-                    voiceLauncher.launch(intent)
-                  } catch (_: Exception) {
-                    composerNotice = "Speech recognition is unavailable on this device."
-                  }
-                },
-                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_mic_button"),
-              ) {
-                Icon(
-                  Icons.Default.Mic,
-                  contentDescription = "Voice input",
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            },
+            aboveInputContent = {
+              if (!composerNotice.isNullOrBlank()) {
+                Text(
+                  text = composerNotice.orEmpty(),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.padding(horizontal = 4.dp),
                 )
               }
-              Box {
-                TextButton(
-                  onClick = {
-                    if (onSelectModel != null && selectableModels.isNotEmpty()) showModelMenu = true else onOpenModels()
-                  },
-                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_chat_model_selector"),
+              if (attachedPayloads.isNotEmpty()) {
+                LazyRow(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  contentPadding = PaddingValues(horizontal = 4.dp),
                 ) {
-                  Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
-                  Spacer(Modifier.width(4.dp))
-                  Text(
-                    text = effectiveModelLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-                if (onSelectModel != null) {
-                  DropdownMenu(
-                    expanded = showModelMenu,
-                    onDismissRequest = { showModelMenu = false },
-                  ) {
-                    selectableModels.forEach { config ->
-                      val isSelected = config.modelName.equals(effectiveModelId, ignoreCase = true)
-                      val subtitle =
-                        if (config.effectiveDisplayName.equals(config.modelName, ignoreCase = true)) {
-                          config.modelName
-                        } else {
-                          "${config.effectiveDisplayName}\n${config.modelName}"
-                        }
-                      DropdownMenuItem(
-                        text = { Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        trailingIcon = {
-                          if (isSelected) {
-                            Icon(
-                              Icons.Default.Check,
-                              contentDescription = "Selected",
-                              modifier = Modifier.size(16.dp),
-                              tint = MaterialTheme.colorScheme.primary,
-                            )
-                          }
-                        },
-                        onClick = {
-                          showModelMenu = false
-                          onSelectModel(config.modelName)
-                        },
-                      )
-                    }
-                    DropdownMenuItem(
-                      text = { Text("Configure AI Models...") },
-                      leadingIcon = {
-                        Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                      },
-                      onClick = {
-                        showModelMenu = false
-                        onOpenModels()
+                  items(attachedPayloads, key = { it.filename }) { attachment ->
+                    InputChip(
+                      selected = true,
+                      onClick = { attachedPayloads = attachedPayloads.filterNot { it.filename == attachment.filename } },
+                      label = { Text(attachment.filename, maxLines = 1) },
+                      trailingIcon = {
+                        Icon(
+                          Icons.Default.Close,
+                          contentDescription = "Remove ${attachment.filename}",
+                          modifier = Modifier.size(14.dp),
+                        )
                       },
                     )
                   }
                 }
               }
-            }
-            Button(
-              onClick = {
-                val text = input.trim()
-                val payloads = attachedPayloads
-                if (text.isNotEmpty() || payloads.isNotEmpty()) {
-                  input = ""
-                  selectedPluginMentions = emptyList()
-                  attachedPayloads = emptyList()
-                  composerNotice = null
-                  if (onSendMessageWithAttachments != null) {
-                    onSendMessageWithAttachments(text, effectiveModelId, payloads)
-                  } else {
-                    val fallbackText =
-                      if (payloads.isEmpty()) text
-                      else "${text.ifBlank { "Analyze attached files" }}\n[Attached: ${payloads.joinToString(", ") { it.filename }}]"
-                    onSendMessage(fallbackText, effectiveModelId)
-                  }
-                }
-              },
-              enabled = (input.isNotBlank() || attachedPayloads.isNotEmpty()) && !isSending,
-              contentPadding = PaddingValues(horizontal = 14.dp),
-              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).testTag("ai_chat_send_button"),
-            ) {
-              Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
-            }
-          }
+              if (selectedPluginMentions.isNotEmpty()) {
+                PluginMentionChipsRow(
+                  mentions = selectedPluginMentions,
+                  onRemoveMention = { mention ->
+                    selectedPluginMentions = selectedPluginMentions.filterNot { it.uniqueKey == mention.uniqueKey }
+                    val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
+                    input = input.replace(token, "").replace(Regex("\\s{2,}"), " ").trimStart()
+                  },
+                )
+              }
+            },
+            mentionPopupContent = {
+              if (showPluginMentionPopup && activeMentionTrigger != null) {
+                PluginMentionSelectorPopup(
+                  onDismiss = {
+                    showPluginMentionPopup = false
+                    activeMentionTrigger = null
+                  },
+                  onSelectPlugin = { mention ->
+                    val trigger = activeMentionTrigger
+                    if (trigger != null) {
+                      val token = PluginMentionParser.formatMentionToken(mention.pluginName, mention.actionName)
+                      input = PluginMentionParser.applyMentionReplacement(input, trigger, token).first
+                      selectedPluginMentions = selectedPluginMentions.filterNot { it.uniqueKey == mention.uniqueKey } + mention
+                    }
+                    showPluginMentionPopup = false
+                    activeMentionTrigger = null
+                  },
+                  installedPluginIds = effectiveInstalledPluginIds,
+                  connectedAccounts = connectedPluginAccounts,
+                  initialQuery = activeMentionQuery,
+                  modifier = Modifier.testTag("ai_chat_plugin_mention_popup"),
+                )
+              }
+            },
+          )
         }
       }
     }
   }
-}
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

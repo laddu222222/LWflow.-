@@ -430,8 +430,8 @@ fun BuildWithAiStudioSheet(
             )
           }
 
-          if (!statusError.isNullOrBlank()) {
-            ErrorStateCard(message = statusError!!)
+          statusError?.takeIf { it.isNotBlank() }?.let { message ->
+            ErrorStateCard(message = message)
           }
 
           Button(

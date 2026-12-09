@@ -1312,7 +1312,7 @@ class AutomationRepository(
       mutableMapOf(
         "n1" to cleanInput,
         "input" to cleanInput,
-        "now" to java.time.Instant.now().toString(),
+        "now" to WorkflowEngine.currentUtcIsoTimestamp(),
       )
     ctx.putAll(extra)
     runCatching {
@@ -1606,7 +1606,15 @@ class AutomationRepository(
       }
     }
 
-    val failed = lastOutcome!!
+    val failed =
+      lastOutcome
+        ?: return applyFailureBehavior(
+          node = node,
+          settings = settings,
+          errorMessage = "Step '${node.label}' failed.",
+          durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
+          attemptsUsed = maxRetries + 1,
+        )
     val totalElapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(failed.result.durationMs)
     return applyFailureBehavior(
       node = node,
@@ -1750,7 +1758,7 @@ class AutomationRepository(
         val out =
           JSONObject().apply {
             put("trigger", "manual")
-            put("timestamp", java.time.Instant.now().toString())
+            put("timestamp", WorkflowEngine.currentUtcIsoTimestamp())
             put("payload", parseJsonObjectSafe(rawPayload) ?: stepContext["input"] ?: rawPayload)
           }.toString(2)
         ok(out, out)
@@ -1784,7 +1792,7 @@ class AutomationRepository(
             put("trigger", "schedule")
             put("cron", vals["cronExpression"].orEmpty())
             put("timezone", vals["timezone"].orEmpty().ifBlank { "UTC" })
-            put("timestamp", java.time.Instant.now().toString())
+            put("timestamp", WorkflowEngine.currentUtcIsoTimestamp())
             put("payload", parseJsonObjectSafe(rawPayload) ?: rawPayload)
           }.toString(2)
         ok(out, out)
