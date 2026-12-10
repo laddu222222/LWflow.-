@@ -438,6 +438,31 @@ fun AiChatScreen(
   fun dispatchMessage(rawText: String, payloads: List<AiAttachmentPayload> = attachedPayloads) {
     val text = rawText.trim()
     if (text.isEmpty() && payloads.isEmpty()) return
+    val pluginPrefix =
+      if (selectedPluginMentions.isNotEmpty()) {
+        val accountsMap = connectedPluginAccounts.associateBy { it.integrationId.lowercase() }
+        "[Active Plugin & Data Access Context: " + selectedPluginMentions.joinToString(" | ") { m ->
+          val acct = accountsMap[m.pluginId.lowercase()]
+          buildString {
+            append(m.pluginName)
+            if (!m.actionName.isNullOrBlank()) append(" -> ").append(m.actionName)
+            if (m.description.isNotBlank()) append(" (${m.description})")
+            if (acct != null) {
+              append(" [Account: ${acct.accountLabel.ifBlank { acct.integrationName.ifBlank { "Connected" } }}]")
+              if (acct.scopes.isNotEmpty()) {
+                append(" [Scopes: ${acct.scopes.joinToString(", ")}]")
+              }
+            } else if (m.isConnected) {
+              append(" [Connected]")
+            } else {
+              append(" [Read-only / Unlinked]")
+            }
+          }
+        } + "]\n\n"
+      } else {
+        ""
+      }
+    val combinedText = "$pluginPrefix$text".trim()
     input = ""
     selectedPluginMentions = emptyList()
     attachedPayloads = emptyList()
@@ -445,11 +470,11 @@ fun AiChatScreen(
     activeMentionTrigger = null
     composerNotice = null
     if (onSendMessageWithAttachments != null) {
-      onSendMessageWithAttachments(text, effectiveModelId, payloads)
+      onSendMessageWithAttachments(combinedText, effectiveModelId, payloads)
     } else {
       val fallbackText =
-        if (payloads.isEmpty()) text
-        else "${text.ifBlank { "Analyze attached files" }}\n[Attached: ${payloads.joinToString(", ") { it.filename }}]"
+        if (payloads.isEmpty()) combinedText
+        else "${combinedText.ifBlank { "Analyze attached files" }}\n[Attached: ${payloads.joinToString(", ") { it.filename }}]"
       onSendMessage(fallbackText, effectiveModelId)
     }
   }
