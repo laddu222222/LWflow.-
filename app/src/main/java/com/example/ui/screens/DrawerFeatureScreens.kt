@@ -86,6 +86,14 @@ import com.example.ui.components.JsonCodeBlock
 import com.example.ui.components.MetricTile
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
+import com.example.ui.library.buttons.LwflowButton
+import com.example.ui.library.charts.LwflowBarChart
+import com.example.ui.library.charts.LwflowChartContainer
+import com.example.ui.library.charts.LwflowChartPoint
+import com.example.ui.library.icons.LwflowIcons
+import com.example.ui.library.layout.LwflowSection
+import com.example.ui.library.variants.LwflowSize
+import com.example.ui.library.variants.LwflowVariant
 import com.example.ui.theme.LwflowThemeCatalog
 import com.example.ui.viewmodel.WorkspaceDashboardSnapshot
 import kotlin.math.roundToInt
@@ -339,6 +347,7 @@ fun DeveloperToolsScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   onOpenCustomIntegrations: () -> Unit,
   onOpenExecutions: () -> Unit,
+  onOpenUiShowcase: () -> Unit = {},
   onCopied: () -> Unit,
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
@@ -426,7 +435,38 @@ fun DeveloperToolsScreen(
                       modifier = Modifier.weight(1f),
                     )
                   }
+                  LwflowChartContainer(title = "Workspace Telemetry Snapshot") {
+                    LwflowBarChart(
+                      points =
+                        listOf(
+                          LwflowChartPoint("Workflows", data.workflows.size.toFloat()),
+                          LwflowChartPoint("Runs", totalRuns.toFloat()),
+                          LwflowChartPoint("Success", successRuns.toFloat()),
+                          LwflowChartPoint("Plugins", data.connections.size.toFloat()),
+                        ),
+                      heightDp = 110,
+                    )
+                  }
                 }
+              }
+            }
+
+            // Developer-only UI Component Library Showcase Entry (23 Categories)
+            item {
+              LwflowSection(
+                title = "LWflow UI Library (23 Categories)",
+                subtitle = "Interactive developer catalog, variants, state rings & accessibility specs",
+                icon = LwflowIcons.Palette,
+                variant = LwflowVariant.FROSTED_GLASS,
+              ) {
+                LwflowButton(
+                  label = "Open Component Showcase",
+                  onClick = onOpenUiShowcase,
+                  variant = LwflowVariant.PRIMARY,
+                  size = LwflowSize.MD,
+                  leadingIcon = LwflowIcons.Layers,
+                  modifier = Modifier.fillMaxWidth().testTag("open_ui_showcase_button"),
+                )
               }
             }
 

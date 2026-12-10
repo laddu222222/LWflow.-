@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Webhook
 import androidx.compose.material3.AlertDialog
@@ -121,6 +122,7 @@ fun HomeDashboardScreen(
   onMarkNotificationsRead: () -> Unit,
   onOpenExecutions: () -> Unit = {},
   onOpenProfile: () -> Unit = {},
+  onOpenGlobalSearch: () -> Unit = {},
   onOpenWorkflow: (WorkflowDocument) -> Unit = { onOpenWorkflows() },
   onOpenApprovals: () -> Unit = {},
   pendingApprovalsCount: Int = 0,
@@ -171,6 +173,12 @@ fun HomeDashboardScreen(
         }
       },
       actions = {
+        IconButton(
+          onClick = onOpenGlobalSearch,
+          modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("home_global_search_button"),
+        ) {
+          Icon(Icons.Default.Search, contentDescription = "Search workspace")
+        }
         if (snapshot != null) {
           IconButton(
             onClick = { showWorkspacePicker = true },

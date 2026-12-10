@@ -108,6 +108,7 @@ fun TerminalScreen(
   state: TerminalSandboxState,
   onLoadInfo: () -> Unit,
   onRunCommand: (String) -> Unit,
+  onClearConsole: () -> Unit = {},
   onRefreshFiles: (String) -> Unit,
   onReadFile: (String) -> Unit,
   onSaveFile: (String, String) -> Unit,
@@ -129,6 +130,18 @@ fun TerminalScreen(
   var branchName by rememberSaveable { mutableStateOf("") }
   var aiGoalInput by rememberSaveable { mutableStateOf("") }
   var isExpanded by rememberSaveable { mutableStateOf(false) }
+  var pendingDangerousCommand by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+  fun submitSafeCommand(rawCmd: String) {
+    val clean = rawCmd.trim()
+    if (clean.isEmpty() || state.isBusy) return
+    val check = com.example.domain.engine.TerminalCommandSafety.evaluateCommand(clean)
+    if (check.verdict == com.example.domain.engine.TerminalSafetyVerdict.REQUIRES_CONFIRMATION) {
+      pendingDangerousCommand = clean to check.reason
+    } else {
+      onRunCommand(clean)
+    }
+  }
 
   val sessions = listOf(
     Triple("Session 1", Icons.Default.Terminal, NeonCyan),
@@ -328,27 +341,32 @@ fun TerminalScreen(
               ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                   Box(
-                    modifier = Modifier
-                      .size(8.dp)
-                      .clip(CircleShape)
-                      .background(if (state.isConnected) Color(0xFF22C55E) else Color(0xFFEF4444)),
+                    modifier =
+                      Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (state.isConnected) Color(0xFF22C55E) else Color(0xFFF59E0B)),
                   )
                   Text(
-                    text = if (state.isConnected) "Connected • Linux Environment" else "Disconnected (Tap Settings to connect)",
+                    text = if (state.isConnected) "Connected • Linux Sandbox" else "Local Diagnostics • Server Optional",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (state.isConnected) Color(0xFF4ADE80) else MaterialTheme.colorScheme.error,
+                    color = if (state.isConnected) Color(0xFF4ADE80) else Color(0xFFFBBF24),
                     fontWeight = FontWeight.Medium,
                   )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Default.Speed, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
-                    Text("CPU 4.2%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Default.Terminal, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
+                    Text("${state.history.size} cmds", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   }
                   Text("•", color = MaterialTheme.colorScheme.outline)
                   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Icon(Icons.Default.Memory, contentDescription = null, tint = NeonVioletBright, modifier = Modifier.size(14.dp))
-                    Text("RAM 310MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                      if (state.isConnected) "${state.allowedBinaries.size} bins" else "Safe Mode",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                   }
                 }
               }
@@ -523,7 +541,7 @@ fun TerminalScreen(
                       verticalAlignment = Alignment.CenterVertically,
                       horizontalArrangement = Arrangement.SpaceAround,
                     ) {
-                      TextButton(onClick = { onRunCommand("ls -la") }) {
+                      TextButton(onClick = { submitSafeCommand(if (state.isConnected) "ls -la" else "help") }) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
                         Spacer(Modifier.width(4.dp))
                         Text("Run", style = MaterialTheme.typography.labelMedium)
@@ -549,7 +567,10 @@ fun TerminalScreen(
                         Text("Paste", style = MaterialTheme.typography.labelMedium)
                       }
                       HorizontalDivider(modifier = Modifier.height(18.dp).width(1.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                      TextButton(onClick = { onLoadInfo() }) {
+                      TextButton(
+                        onClick = onClearConsole,
+                        modifier = Modifier.testTag("terminal_clear_button"),
+                      ) {
                         Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Clear", style = MaterialTheme.typography.labelMedium)
@@ -573,7 +594,7 @@ fun TerminalScreen(
                       value = commandInput,
                       onValueChange = { commandInput = it },
                       modifier = Modifier.weight(1f).testTag("terminal_command_input"),
-                      placeholder = { Text("Type a command...") },
+                      placeholder = { Text(if (state.isConnected) "Type a command..." else "Type 'help', 'status', or connect server...") },
                       singleLine = true,
                       leadingIcon = {
                         IconButton(onClick = { onRequestAiAssist(commandInput) }) {
@@ -586,7 +607,7 @@ fun TerminalScreen(
                           if (commandInput.isNotBlank() && !state.isBusy) {
                             val cmd = commandInput
                             commandInput = ""
-                            onRunCommand(cmd)
+                            submitSafeCommand(cmd)
                           }
                         },
                       ),
@@ -596,7 +617,7 @@ fun TerminalScreen(
                       onClick = {
                         val cmd = commandInput
                         commandInput = ""
-                        onRunCommand(cmd)
+                        submitSafeCommand(cmd)
                       },
                       enabled = commandInput.isNotBlank() && !state.isBusy,
                       modifier = Modifier
@@ -619,5 +640,45 @@ fun TerminalScreen(
         }
       }
     }
+  }
+
+  pendingDangerousCommand?.let { (cmd, reason) ->
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { pendingDangerousCommand = null },
+      title = { Text("Confirm Terminal Command", fontWeight = FontWeight.Bold) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(reason, style = MaterialTheme.typography.bodyMedium)
+          Surface(
+            color = CodeSurfaceDark,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = "$ $cmd",
+              fontFamily = FontFamily.Monospace,
+              color = NeonCyan,
+              style = MaterialTheme.typography.bodySmall,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+        }
+      },
+      confirmButton = {
+        androidx.compose.material3.Button(
+          onClick = {
+            pendingDangerousCommand = null
+            onRunCommand(cmd)
+          },
+        ) {
+          Text("Execute Command")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingDangerousCommand = null }) {
+          Text("Cancel")
+        }
+      },
+    )
   }
 }

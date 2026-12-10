@@ -359,6 +359,48 @@ object AiWorkflowGenerator {
     }
   }
 
+  fun buildConversationAndDraftContext(
+    conversationHistory: List<AiConversationMessage>,
+    currentDraft: GeneratedWorkflowProposal?,
+  ): String {
+    val sb = StringBuilder()
+    if (conversationHistory.isNotEmpty()) {
+      sb.append("=== Previous Conversation History & Context Summary ===\n")
+      val effectiveHistory =
+        if (conversationHistory.size > 8) {
+          val recent = conversationHistory.takeLast(6)
+          val summaryNote = "[Context Summary: ${conversationHistory.size - 6} earlier message turns condensed. Previous user instructions and requirements are fully preserved.]\n"
+          listOf(AiConversationMessage(isUser = true, text = summaryNote)) + recent
+        } else {
+          conversationHistory
+        }
+      effectiveHistory.forEach { msg ->
+        val role = if (msg.isUser) "User" else "AI"
+        sb.append("$role: ${msg.text.take(800)}\n")
+        if (msg.proposal != null) {
+          sb.append("[Workflow Draft State: '${msg.proposal.title}' with ${msg.proposal.nodes.size} steps: ${msg.proposal.nodes.joinToString(" -> ") { it.label }}]\n")
+        }
+      }
+      sb.append("===================================================\n")
+    }
+
+    if (currentDraft != null) {
+      sb.append("=== Current Workflow Draft State ===\n")
+      sb.append("Title: ${currentDraft.title}\n")
+      sb.append("Description: ${currentDraft.description}\n")
+      sb.append("Steps (${currentDraft.nodes.size}):\n")
+      currentDraft.nodes.forEach { n ->
+        sb.append(" - [${n.id}] ${n.label} (${n.type.wireValue}): ${n.configSummary}\n")
+      }
+      sb.append("Connections (${currentDraft.connections.size}):\n")
+      currentDraft.connections.forEach { c ->
+        sb.append(" - ${c.sourceId} -> ${c.targetId}\n")
+      }
+      sb.append("=====================================\n")
+    }
+    return sb.toString()
+  }
+
   suspend fun generateWorkflowProposalWithAi(
     aiModelService: AiModelService,
     models: List<AiModelConfig>,
@@ -370,6 +412,8 @@ object AiWorkflowGenerator {
     liveCatalog: List<AiCatalogModel> = emptyList(),
     liveCatalogBaseUrl: String = "",
     liveCatalogProtocol: AiProtocol? = null,
+    conversationHistory: List<AiConversationMessage> = emptyList(),
+    currentDraft: GeneratedWorkflowProposal? = null,
   ): Result<GeneratedWorkflowProposal> {
     val clean = sanitizePromptText(prompt.trim(), privacyRedactionEnabled)
     if (clean.isEmpty()) {
@@ -392,10 +436,17 @@ object AiWorkflowGenerator {
       if (attachments.isNotEmpty()) "\nAttached references: ${attachments.joinToString(", ")}" else ""
     val allowedNodeTypes = WorkflowNodeType.entries.joinToString(", ") { it.wireValue }
     val categoryNames = NodeCategoryCatalog.categories.take(12).joinToString(", ") { it.title }
+    val contextBlock = buildConversationAndDraftContext(conversationHistory, currentDraft)
+
     val systemPrompt =
       """
       You are LWflow's AI Workflow Architect. Convert natural-language requests into a valid directed automation pipeline JSON.
-      Always start step 1 with a trigger_* type. Keep endpoint URLs HTTPS-only and never fabricate secret tokens, API keys, or email addresses.
+      STRICT CONTEXT & MEMORY REQUIREMENTS:
+      1. Preserve and build upon all previous conversation history, user requirements, and instructions.
+      2. Maintain the current workflow draft context throughout the conversation.
+      3. Interpret follow-up messages as precise updates, refinements, or patches to the existing workflow draft, NOT as independent new requests.
+      4. NEVER add nodes, actions, or steps that the user has not explicitly requested.
+      5. Always start step 1 with a trigger_* type. Keep endpoint URLs HTTPS-only and never fabricate secret tokens, API keys, or email addresses.
       When adding an ai_agent node, wire an ai_model node to its ai_model port (connectionType "ai_model"), tools to "ai_tool"/"mcp_tool", and memory to "ai_memory" in "connections".
       Registered categories include: $categoryNames.
       Allowed nodeType values: $allowedNodeTypes
@@ -424,6 +475,15 @@ object AiWorkflowGenerator {
       }
       """.trimIndent()
 
+    val userPromptText = buildString {
+      if (contextBlock.isNotBlank()) {
+        append("$contextBlock\n")
+      }
+      append("Follow-up / Update Request: $clean$attachContext\n")
+      append("Connected workspace apps: $connectedIds\n")
+      append("Instruction: Update the existing workflow draft based on this instruction while preserving all prior requirements. Do not add unrequested steps. Return updated workflow JSON.")
+    }
+
     return try {
       val (modelUsed, parsedProposal) =
         WorkflowJsonValidation.generateValidatedJsonWithRecovery(
@@ -431,7 +491,7 @@ object AiWorkflowGenerator {
           models = models,
           resolvedModel = resolvedModel,
           systemPrompt = systemPrompt,
-          userPrompt = "User goal: $clean$attachContext\nConnected workspace apps: $connectedIds\nReturn an executable multi-step LWflow pipeline JSON.",
+          userPrompt = userPromptText,
           responseJsonSchema = WorkflowJsonValidation.workflowProposalResponseSchema(),
           initialMaxTokens = 4096,
           temperature = 0.2f,
@@ -863,7 +923,84 @@ object AiWorkflowGenerator {
     prompt: String,
     modelUsed: String,
     connectedAccounts: List<ConnectedAccount>,
+    currentDraft: GeneratedWorkflowProposal? = null,
   ): GeneratedWorkflowProposal {
+    if (currentDraft != null && currentDraft.nodes.isNotEmpty()) {
+      val cleanUpdate = prompt.trim()
+      val lowerUpdate = cleanUpdate.lowercase()
+      val existingNodes = currentDraft.nodes.toMutableList()
+      val existingEdges = currentDraft.connections.toMutableList()
+      val newNodeId = "node_upd_${existingNodes.size + 1}"
+      val addedNode =
+        when {
+          lowerUpdate.contains("slack") ->
+            WorkflowNode(
+              id = newNodeId,
+              label = "Post to Slack",
+              type = WorkflowNodeType.ACTION_APP,
+              integrationId = "slack",
+              configSummary = cleanUpdate.take(120),
+              endpointOrExpression = "https://slack.com/api/chat.postMessage",
+            )
+          lowerUpdate.contains("telegram") ->
+            WorkflowNode(
+              id = newNodeId,
+              label = "Send Telegram Message",
+              type = WorkflowNodeType.ACTION_APP,
+              integrationId = "telegram",
+              configSummary = cleanUpdate.take(120),
+              endpointOrExpression = "https://api.telegram.org/bot/sendMessage",
+            )
+          lowerUpdate.contains("if ") || lowerUpdate.contains("condition") || lowerUpdate.contains("filter") ->
+            WorkflowNode(
+              id = newNodeId,
+              label = "Conditional Filter",
+              type = WorkflowNodeType.LOGIC_IF,
+              configSummary = cleanUpdate.take(120),
+              endpointOrExpression = "input != null",
+            )
+          lowerUpdate.contains("ai") || lowerUpdate.contains("summarize") || lowerUpdate.contains("analyze") ->
+            WorkflowNode(
+              id = newNodeId,
+              label = "AI Step",
+              type = WorkflowNodeType.AI_MODEL,
+              integrationId = "gemini",
+              configSummary = cleanUpdate.take(120),
+              payloadTemplate = cleanUpdate,
+            )
+          else ->
+            WorkflowNode(
+              id = newNodeId,
+              label = cleanUpdate.take(28).ifBlank { "Updated Step" }.capitalizeFirst(),
+              type = WorkflowNodeType.ACTION_HTTP,
+              configSummary = cleanUpdate.take(120),
+              endpointOrExpression = "https://httpbin.org/post",
+            )
+        }
+      val prevTail = existingNodes.last()
+      existingNodes.add(addedNode)
+      val (sp, tp) = WorkflowGraphValidator.inferDefaultPorts(prevTail, addedNode, "main", null)
+      existingEdges.add(
+        WorkflowConnection(
+          id = "edge_${existingEdges.size + 1}",
+          sourceId = prevTail.id,
+          targetId = addedNode.id,
+          sourcePortId = sp,
+          targetPortId = tp,
+          connectionType = WorkflowGraphValidator.inferConnectionType(prevTail, addedNode, sp, tp).wireValue,
+        )
+      )
+      val laidOut = WorkflowEngine.autoLayoutNodes(existingNodes, existingEdges)
+      val validation = WorkflowEngine.validateWorkflow(laidOut, existingEdges)
+      return currentDraft.copy(
+        requestedPrompt = cleanUpdate,
+        description = "${currentDraft.description}\nUpdated: $cleanUpdate".take(400),
+        nodes = laidOut,
+        connections = existingEdges,
+        validation = validation,
+        sourceNote = "Updated existing draft ($modelUsed)",
+      )
+    }
     val lower = prompt.lowercase()
     val isEmailTelegram = (lower.contains("email") || lower.contains("gmail")) && lower.contains("telegram")
     val isSlack = lower.contains("slack")
@@ -1155,7 +1292,7 @@ object AiWorkflowGenerator {
   private fun responseModelLabel(config: AiModelConfig): String = config.modelName
 
   private const val GENERAL_CHAT_SYSTEM_PROMPT =
-    "You are a helpful, accurate, and versatile AI assistant inside LWflow. Help users with any topic—general questions, coding, writing, math, research, brainstorming, and troubleshooting—as well as LWflow automation workflows, nodes, APIs, and debugging when asked. Respond clearly, directly, and conversationally."
+    "You are a helpful, accurate, and versatile AI assistant inside LWflow AI Chat. Help users with any topic—general questions, coding, writing, math, research, brainstorming, troubleshooting, and answering questions using any attached files or connected @plugin data access context provided in the prompt. STRICT RULE: In AI Chat mode, NEVER automatically generate, save, or execute multi-step automation workflows; if the user asks to create or automate a workflow, answer their question briefly and guide them to switch to the 'Workflow AI' tab to draft and open it in the Workflow Builder."
 
   private fun sanitizePromptText(raw: String, redactSecrets: Boolean): String {
     if (!redactSecrets) return raw

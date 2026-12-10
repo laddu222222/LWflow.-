@@ -128,6 +128,8 @@ internal fun ChromeAutomationModeContent(
   var capturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
   var taskGoalInput by remember { mutableStateOf("") }
   var pendingGuardrailStep by remember { mutableStateOf<BrowserTaskStep?>(null) }
+  var browserAutomationApproved by remember(activeTab.url) { mutableStateOf(false) }
+  var pendingAutomationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
   var relayName by remember { mutableStateOf("Chrome Extension Relay") }
   var relayUrl by remember { mutableStateOf("https://httpbin.org/post") }
@@ -232,8 +234,33 @@ internal fun ChromeAutomationModeContent(
                     }
                   }
 
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    StatusPill(
+                      label = if (browserAutomationApproved) "Automation Permitted" else "Permission Required",
+                      tone = if (browserAutomationApproved) PillTone.SUCCESS else PillTone.WARNING,
+                    )
+                    if (browserAutomationApproved) {
+                      TextButton(
+                        onClick = { browserAutomationApproved = false },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("chrome_revoke_automation_button"),
+                      ) {
+                        Text("Revoke Permission")
+                      }
+                    }
+                  }
+
                   OutlinedButton(
-                    onClick = onDispatchCloudBrowserPlan,
+                    onClick = {
+                      if (browserAutomationApproved) {
+                        onDispatchCloudBrowserPlan()
+                      } else {
+                        pendingAutomationAction = { onDispatchCloudBrowserPlan() }
+                      }
+                    },
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("chrome_dispatch_cloud_plan_button"),
                   ) {
                     Icon(Icons.Default.Webhook, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -331,10 +358,17 @@ internal fun ChromeAutomationModeContent(
                         } else {
                           Button(
                             onClick = {
-                              if (step.requiresConfirmation) {
-                                pendingGuardrailStep = step
+                              val triggerStep: () -> Unit = {
+                                if (step.requiresConfirmation) {
+                                  pendingGuardrailStep = step
+                                } else {
+                                  executeLocalBrowserStep(step)
+                                }
+                              }
+                              if (browserAutomationApproved) {
+                                triggerStep()
                               } else {
-                                executeLocalBrowserStep(step)
+                                pendingAutomationAction = triggerStep
                               }
                             },
                             enabled = !plan.isPaused,
@@ -674,6 +708,55 @@ internal fun ChromeAutomationModeContent(
       },
       dismissButton = {
         TextButton(onClick = { showRelayConfirmDialog = false }) { Text("Cancel") }
+      },
+    )
+  }
+
+  pendingAutomationAction?.let { action ->
+    val targetDomain =
+      runCatching { java.net.URI(targetUrl.trim()).host ?: targetUrl.trim() }.getOrDefault(targetUrl.trim())
+    val isNonHttpsRemote =
+      targetUrl.trim().startsWith("http://", ignoreCase = true) &&
+        !targetDomain.equals("localhost", ignoreCase = true) &&
+        targetDomain != "127.0.0.1" &&
+        targetDomain != "10.0.2.2"
+    AlertDialog(
+      onDismissRequest = { pendingAutomationAction = null },
+      title = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Text("Allow AI Browser Automation?")
+        }
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            "Allow LWflow to inspect DOM structure, capture snapshots, or run the planned automation steps on '$targetDomain' for this tab session?",
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          if (isNonHttpsRemote) {
+            Text(
+              "Security Notice: This URL uses cleartext HTTP instead of HTTPS. Only proceed if you trust this endpoint.",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.error,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            browserAutomationApproved = true
+            val run = action
+            pendingAutomationAction = null
+            run()
+          },
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("chrome_approve_automation_button"),
+        ) { Text("Allow for Tab") }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingAutomationAction = null }) { Text("Deny") }
       },
     )
   }

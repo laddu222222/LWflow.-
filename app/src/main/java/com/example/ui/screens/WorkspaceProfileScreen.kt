@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,17 +75,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 import com.example.auth.domain.model.AuthUiState
 import com.example.data.remote.BackendHealthSnapshot
 import com.example.domain.model.ThemePreference
@@ -127,6 +134,8 @@ fun WorkspaceProfileScreen(
   onTestBackendHealth: (String) -> Unit = {},
   onAuthenticateBackend: (url: String, email: String, password: String, isRegister: Boolean) -> Unit = { _, _, _, _ -> },
   onDisconnectBackend: () -> Unit = {},
+  onBuildBackupJson: (suspend () -> String)? = null,
+  onRestoreBackupJson: (String) -> Unit = {},
   onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
@@ -145,6 +154,33 @@ fun WorkspaceProfileScreen(
   var serverPasswordInput by remember { mutableStateOf("") }
   var serverPasswordVisible by remember { mutableStateOf(false) }
   var serverRegisterMode by remember { mutableStateOf(false) }
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var pendingBackupJson by remember { mutableStateOf<String?>(null) }
+  val exportBackupLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+      val payload = pendingBackupJson
+      pendingBackupJson = null
+      if (uri != null && payload != null) {
+        runCatching {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(payload.toByteArray(Charsets.UTF_8))
+          }
+        }
+      }
+    }
+  val importBackupLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        val raw =
+          runCatching {
+            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+          }.getOrNull()
+        if (!raw.isNullOrBlank()) {
+          onRestoreBackupJson(raw)
+        }
+      }
+    }
 
   val signedInSession =
     (authState as? AuthUiState.Authenticated)?.session?.takeIf { !it.isLocalSandbox }
@@ -835,6 +871,36 @@ fun WorkspaceProfileScreen(
                     Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Open Theme & Appearance Studio")
+                  }
+                  if (onBuildBackupJson != null) {
+                    Text(
+                      text = "Backup & Restore (Workflows, AI Chats, Workflow AI history — Keystore secrets excluded)",
+                      style = MaterialTheme.typography.labelMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                      OutlinedButton(
+                        onClick = {
+                          scope.launch {
+                            pendingBackupJson = onBuildBackupJson.invoke()
+                            exportBackupLauncher.launch("lwflow-workspace-backup.json")
+                          }
+                        },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("export_workspace_backup_button"),
+                      ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export Backup")
+                      }
+                      OutlinedButton(
+                        onClick = { importBackupLauncher.launch(arrayOf("application/json", "text/*")) },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("import_workspace_backup_button"),
+                      ) {
+                        Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Restore")
+                      }
+                    }
                   }
                 }
               }

@@ -56,9 +56,12 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -124,6 +127,7 @@ import com.example.domain.model.AiModelConfig
 import com.example.domain.model.AiModelConnectionSettings
 import com.example.domain.model.AiModelRole
 import com.example.domain.model.AiProtocol
+import com.example.domain.model.AiWorkflowVersion
 import com.example.domain.model.ConnectedAccount
 import com.example.domain.model.McpServerConnection
 import com.example.domain.model.NodeCatalogItem
@@ -248,7 +252,11 @@ fun WorkflowEditorScreen(
   onGroupSelectedNodes: () -> Unit = {},
   onUngroupSelectedNodes: () -> Unit = {},
   onDuplicateWorkflow: () -> Unit = {},
+  onRunInBackground: () -> Unit = {},
+  onPauseTestPreview: () -> Unit = {},
   onCancelTestPreview: () -> Unit = {},
+  editorVersions: List<AiWorkflowVersion> = emptyList(),
+  onRestoreVersion: (AiWorkflowVersion) -> Unit = {},
   onRetryFailedNode: (String) -> Unit = {},
   onDiagnoseNodeWithAi: (WorkflowNode) -> Unit = {},
   isDiagnosingWithAi: Boolean = false,
@@ -294,6 +302,7 @@ fun WorkflowEditorScreen(
   var showDiscardDialog by remember { mutableStateOf(false) }
   var showAiStudioSheet by remember { mutableStateOf(false) }
   var showOverflowMenu by remember { mutableStateOf(false) }
+  var showVersionHistoryDialog by remember { mutableStateOf(false) }
   var importExportTab by remember { mutableStateOf<Int?>(null) }
   var contextMenuNodeId by remember { mutableStateOf<String?>(null) }
 
@@ -379,6 +388,22 @@ fun WorkflowEditorScreen(
               Icon(Icons.Default.MoreVert, contentDescription = "More editor actions")
             }
             DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+              DropdownMenuItem(
+                text = { Text("Version History (${editorVersions.size})") },
+                leadingIcon = { Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                  showOverflowMenu = false
+                  showVersionHistoryDialog = true
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("Run in Background") },
+                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                  showOverflowMenu = false
+                  onRunInBackground()
+                },
+              )
               DropdownMenuItem(
                 text = { Text("Duplicate Workflow") },
                 onClick = {
@@ -480,6 +505,10 @@ fun WorkflowEditorScreen(
               CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
               Spacer(Modifier.width(6.dp))
               Text("Running...")
+            } else if (editorState.isTestPaused) {
+              Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Resume (${editorState.pausedOutputs.size})")
             } else {
               Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(4.dp))
@@ -487,6 +516,20 @@ fun WorkflowEditorScreen(
             }
           }
           if (editorState.isTesting) {
+            OutlinedButton(
+              onClick = onPauseTestPreview,
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("editor_pause_test_button"),
+            ) {
+              Icon(Icons.Default.Pause, contentDescription = "Pause execution", modifier = Modifier.size(18.dp))
+            }
+            OutlinedButton(
+              onClick = onCancelTestPreview,
+              colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("editor_stop_test_button"),
+            ) {
+              Icon(Icons.Default.Stop, contentDescription = "Stop execution", modifier = Modifier.size(18.dp))
+            }
+          } else if (editorState.isTestPaused) {
             OutlinedButton(
               onClick = onCancelTestPreview,
               colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -1600,6 +1643,74 @@ fun WorkflowEditorScreen(
       exportedJson = onExportWorkflowJson(),
       onImportJson = onImportWorkflowJson,
       onDismiss = { importExportTab = null },
+    )
+  }
+
+  if (showVersionHistoryDialog) {
+    AlertDialog(
+      onDismissRequest = { showVersionHistoryDialog = false },
+      title = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Default.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Text("Workflow Version History", fontWeight = FontWeight.Bold)
+        }
+      },
+      text = {
+        if (editorVersions.isEmpty()) {
+          Text(
+            text = "No saved snapshots yet. Every manual or automatic save creates a restorable version snapshot.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().height(320.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            items(editorVersions, key = { it.versionId }) { ver ->
+              LwflowGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(12.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                      text = "v${ver.version} • ${ver.workflowName}",
+                      style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = "${ver.promptUsed.ifBlank { "Snapshot" }} • ${formatCanvasTimestamp(ver.createdAtEpochMs)}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  Spacer(Modifier.width(8.dp))
+                  OutlinedButton(
+                    onClick = {
+                      onRestoreVersion(ver)
+                      showVersionHistoryDialog = false
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("restore_version_${ver.version}"),
+                  ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Restore")
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showVersionHistoryDialog = false }) { Text("Close") }
+      },
     )
   }
 

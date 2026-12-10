@@ -84,6 +84,10 @@ class UserPreferencesDataStore(private val context: Context) {
   private val sessionExpiresAtKey = longPreferencesKey("session_expires_at")
   private val sessionRefreshedAtKey = longPreferencesKey("session_refreshed_at")
   private val sessionSandboxKey = booleanPreferencesKey("session_sandbox")
+  private val lastWorkflowConversationIdKey = stringPreferencesKey("last_workflow_conversation_id")
+  private val lastChatConversationIdKey = stringPreferencesKey("last_chat_conversation_id")
+  private val workflowDraftLinksJsonKey = stringPreferencesKey("workflow_draft_links_json")
+  private val selectedMcpToolIdsKey = stringSetPreferencesKey("selected_mcp_tool_ids")
 
   val themePreference: Flow<ThemePreference> =
     context.lwflowDataStore.data.map { prefs ->
@@ -362,5 +366,39 @@ class UserPreferencesDataStore(private val context: Context) {
       prefs.remove(sessionRefreshedAtKey)
       prefs.remove(sessionSandboxKey)
     }
+  }
+
+  val lastWorkflowConversationId: Flow<String?> =
+    context.lwflowDataStore.data.map { prefs -> prefs[lastWorkflowConversationIdKey]?.takeIf { it.isNotBlank() } }
+
+  suspend fun setLastWorkflowConversationId(conversationId: String?) {
+    context.lwflowDataStore.edit { prefs ->
+      if (conversationId.isNullOrBlank()) prefs.remove(lastWorkflowConversationIdKey)
+      else prefs[lastWorkflowConversationIdKey] = conversationId.trim()
+    }
+  }
+
+  val lastChatConversationId: Flow<String?> =
+    context.lwflowDataStore.data.map { prefs -> prefs[lastChatConversationIdKey]?.takeIf { it.isNotBlank() } }
+
+  suspend fun setLastChatConversationId(conversationId: String?) {
+    context.lwflowDataStore.edit { prefs ->
+      if (conversationId.isNullOrBlank()) prefs.remove(lastChatConversationIdKey)
+      else prefs[lastChatConversationIdKey] = conversationId.trim()
+    }
+  }
+
+  val workflowDraftLinksRaw: Flow<String> =
+    context.lwflowDataStore.data.map { prefs -> prefs[workflowDraftLinksJsonKey] ?: "{}" }
+
+  suspend fun saveWorkflowDraftLinksRaw(json: String) {
+    context.lwflowDataStore.edit { prefs -> prefs[workflowDraftLinksJsonKey] = json }
+  }
+
+  val selectedMcpToolIds: Flow<Set<String>> =
+    context.lwflowDataStore.data.map { prefs -> prefs[selectedMcpToolIdsKey] ?: emptySet() }
+
+  suspend fun saveSelectedMcpToolIds(ids: Set<String>) {
+    context.lwflowDataStore.edit { prefs -> prefs[selectedMcpToolIdsKey] = ids }
   }
 }

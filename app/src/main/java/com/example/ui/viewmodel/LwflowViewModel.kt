@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.data.catalog.IntegrationCatalog
 import com.example.data.local.AppFontChoice
 import com.example.data.local.ConnectivityObserver
 import com.example.data.local.LwflowLocalDao
@@ -36,6 +37,8 @@ import com.example.domain.engine.WorkflowEngine
 import com.example.domain.engine.WorkflowExplanation
 import com.example.domain.engine.WorkflowGraphValidator
 import com.example.domain.engine.WorkflowJsonValidation
+import com.example.domain.engine.WorkflowNotificationHelper
+import com.example.domain.engine.WorkflowBackgroundJobService
 import com.example.domain.engine.WorkflowOptimizationReport
 import com.example.domain.engine.ChatTaskCoordinator
 import com.example.domain.engine.PluginCapabilityRegistry
@@ -77,6 +80,7 @@ import com.example.domain.model.DEFAULT_DISCOVER_TOPICS
 import com.example.domain.model.DiscoverFeedTab
 import com.example.domain.model.DashboardMetrics
 import com.example.domain.model.HttpExecutionPreview
+import com.example.domain.model.IntegrationDefinition
 import com.example.domain.model.McpServerConnection
 import com.example.domain.model.PendingApprovalRequest
 import com.example.domain.model.ThemePreference
@@ -94,6 +98,7 @@ import com.example.domain.model.WorkflowValidationResult
 import com.example.domain.model.Workspace
 import com.example.domain.model.WorkspaceNotification
 import com.example.domain.model.AiWorkflowConversation
+import com.example.domain.model.AiWorkflowVersion
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -185,6 +190,9 @@ data class WorkflowEditorState(
   val isDirty: Boolean = false,
   val isSaving: Boolean = false,
   val isTesting: Boolean = false,
+  val isTestPaused: Boolean = false,
+  val pausedOutputs: Map<String, String> = emptyMap(),
+  val pausedIdempotencyKeys: Set<String> = emptySet(),
   val undoStack: List<WorkflowGraphSnapshot> = emptyList(),
   val redoStack: List<WorkflowGraphSnapshot> = emptyList(),
   val selectedEdgeId: String? = null,
@@ -273,6 +281,18 @@ data class DirectApiConnectionUiState(
   val isPartialResult: Boolean = false,
 )
 
+data class WorkspaceSearchResults(
+  val query: String = "",
+  val workflows: List<WorkflowDocument> = emptyList(),
+  val chats: List<AiChatConversation> = emptyList(),
+  val workflowThreads: List<AiWorkflowConversation> = emptyList(),
+  val executions: List<WorkflowExecution> = emptyList(),
+  val plugins: List<IntegrationDefinition> = emptyList(),
+) {
+  val totalCount: Int
+    get() = workflows.size + chats.size + workflowThreads.size + executions.size + plugins.size
+}
+
 private data class WorkspaceCoreStreams(
   val profile: UserProfile?,
   val workspaces: List<Workspace>,
@@ -306,6 +326,9 @@ class LwflowViewModel(
 
   private val _editorState = MutableStateFlow(WorkflowEditorState())
   val editorState: StateFlow<WorkflowEditorState> = _editorState.asStateFlow()
+
+  private val _editorVersions = MutableStateFlow<List<AiWorkflowVersion>>(emptyList())
+  val editorVersions: StateFlow<List<AiWorkflowVersion>> = _editorVersions.asStateFlow()
 
   private val _isCreatingStarter = MutableStateFlow(false)
   val isCreatingStarter: StateFlow<Boolean> = _isCreatingStarter.asStateFlow()
@@ -433,6 +456,7 @@ class LwflowViewModel(
 
   private val _pendingSetupTaskId = MutableStateFlow<String?>(null)
   private val activeChatExecJobs = mutableMapOf<String, Job>()
+  private val workflowDraftIdsByConversation = mutableMapOf<String, String>()
   internal var pluginEndpointOverrides: Map<String, String> = emptyMap()
 
   private val _testingAiModelId = MutableStateFlow<String?>(null)
@@ -474,6 +498,9 @@ class LwflowViewModel(
     MutableStateFlow<UiState<List<ChromeDiscoverArticle>>>(UiState.Loading)
   val discoverArticlesState: StateFlow<UiState<List<ChromeDiscoverArticle>>> =
     _discoverArticlesState.asStateFlow()
+
+  private val _globalSearchResults = MutableStateFlow(WorkspaceSearchResults())
+  val globalSearchResults: StateFlow<WorkspaceSearchResults> = _globalSearchResults.asStateFlow()
 
   private var discoverFeedJob: Job? = null
   private var lastDiscoverLoadedKey: String? = null
@@ -708,6 +735,7 @@ class LwflowViewModel(
   fun selectAiChatConversation(conversationId: String) {
     _aiChatSelectedConversationId.value = conversationId
     viewModelScope.launch {
+      preferences.setLastChatConversationId(conversationId)
       try {
         val localTasks = repository.getChatTasksForConversation(conversationId)
         if (localTasks.isNotEmpty()) {
@@ -878,6 +906,7 @@ class LwflowViewModel(
   fun selectAiWorkflowConversation(conversationId: String) {
     _aiWorkflowSelectedConversationId.value = conversationId
     viewModelScope.launch {
+      preferences.setLastWorkflowConversationId(conversationId)
       try {
         val messages = repository.getWorkflowMessages(conversationId)
         _aiConversation.value =
@@ -920,6 +949,7 @@ class LwflowViewModel(
   fun clearAiWorkflowConversation() {
     _aiWorkflowSelectedConversationId.value = null
     _aiConversation.value = defaultWorkflowWelcomeMessages()
+    viewModelScope.launch { preferences.setLastWorkflowConversationId(null) }
   }
 
   fun archiveAiWorkflowConversation(conversationId: String) {
@@ -1244,6 +1274,47 @@ class LwflowViewModel(
     loadAiWorkflowHistory()
     bootstrapDefaultAiApiKeyIfConfigured()
     restorePendingChatTaskOnStartup()
+    restoreLastActiveConversationsOnStartup()
+  }
+
+  private fun restoreLastActiveConversationsOnStartup() {
+    viewModelScope.launch {
+      try {
+        val linksRaw = preferences.workflowDraftLinksRaw.first()
+        runCatching {
+          val obj = JSONObject(linksRaw)
+          obj.keys().forEach { k ->
+            val v = obj.optString(k).trim()
+            if (k.isNotBlank() && v.isNotBlank()) workflowDraftIdsByConversation[k] = v
+          }
+        }
+        val lastWfConv = preferences.lastWorkflowConversationId.first()
+        if (!lastWfConv.isNullOrBlank() && _aiWorkflowSelectedConversationId.value == null) {
+          if (repository.getWorkflowConversation(lastWfConv) != null) {
+            selectAiWorkflowConversation(lastWfConv)
+          }
+        }
+        val lastChatConv = preferences.lastChatConversationId.first()
+        if (!lastChatConv.isNullOrBlank() && _aiChatSelectedConversationId.value == null && _aiChatMessages.value.isEmpty()) {
+          if (repository.getChatConversation(lastChatConv) != null) {
+            selectAiChatConversation(lastChatConv)
+          }
+        }
+        val persistedTools = runCatching { preferences.selectedMcpToolIds.first() }.getOrDefault(emptySet())
+        if (persistedTools.isNotEmpty() && _selectedMcpToolIds.value.isEmpty()) {
+          _selectedMcpToolIds.value = persistedTools
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private suspend fun persistWorkflowDraftLinks() {
+    val obj = JSONObject()
+    workflowDraftIdsByConversation.forEach { (convId, wfId) -> obj.put(convId, wfId) }
+    preferences.saveWorkflowDraftLinksRaw(obj.toString())
   }
 
   private fun restorePendingChatTaskOnStartup() {
@@ -1511,6 +1582,7 @@ class LwflowViewModel(
         validationResult = WorkflowEngine.validateWorkflow(nodes, edges),
         isDirty = false,
       )
+    _editorVersions.value = emptyList()
   }
 
   fun openExistingWorkflowEditor(workflow: WorkflowDocument) {
@@ -1534,6 +1606,7 @@ class LwflowViewModel(
         validationResult = WorkflowEngine.validateWorkflow(parsedNodes, parsedEdges),
         isDirty = false,
       )
+    loadEditorVersions(workflow.workflowId)
   }
 
   fun updateEditorMetadata(name: String, description: String) {
@@ -1556,7 +1629,7 @@ class LwflowViewModel(
       viewModelScope.launch {
         kotlinx.coroutines.delay(2000L)
         val cur = _editorState.value
-        if (cur.autosaveEnabled && cur.isDirty && !cur.isSaving && !cur.workflowId.isNullOrBlank() && cur.name.isNotBlank()) {
+        if (cur.autosaveEnabled && cur.isDirty && !cur.isSaving && cur.name.isNotBlank() && cur.nodes.isNotEmpty()) {
           saveCurrentWorkflow()
         }
       }
@@ -2401,6 +2474,7 @@ class LwflowViewModel(
       result.fold(
         onSuccess = { wfId ->
           val savedNow = System.currentTimeMillis()
+          val savedVersion = if (current.workflowId == null) 1 else current.version + 1
           _editorState.update { latest ->
             val modifiedDuringSave =
               latest.nodes != current.nodes ||
@@ -2410,7 +2484,7 @@ class LwflowViewModel(
             latest.copy(
               workflowId = wfId,
               status = statusToSave,
-              version = if (current.workflowId == null) 1 else current.version + 1,
+              version = savedVersion,
               isDirty = modifiedDuringSave,
               isSaving = false,
               lastSavedEpochMs = savedNow,
@@ -2418,7 +2492,41 @@ class LwflowViewModel(
               validationResult = if (modifiedDuringSave) latest.validationResult else validation,
             )
           }
-          _snackbarMessage.value = "Workflow saved (${statusToSave.label})"
+          runCatching {
+            val snapshotDoc =
+              WorkflowDocument(
+                workflowId = wfId,
+                workspaceId = current.workspaceId,
+                name = cleanName,
+                description = current.description,
+                status = statusToSave.wireValue,
+                version = savedVersion,
+                triggerType = current.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: WorkflowNodeType.TRIGGER_MANUAL.wireValue,
+                nodeCount = current.nodes.size,
+                nodes = current.nodes.map { it.toFirestoreMap() },
+                connections = current.connections.map { it.toFirestoreMap() },
+              )
+            val versionConvId = "wf_versions_$wfId"
+            if (repository.getWorkflowConversation(versionConvId) == null) {
+              repository.saveWorkflowConversation(
+                userId = currentUserId,
+                workspaceId = "__internal_versions__",
+                conversationId = versionConvId,
+                title = cleanName,
+                isArchived = true,
+              )
+            }
+            repository.saveWorkflowVersion(
+              conversationId = versionConvId,
+              version = savedVersion,
+              workflowName = cleanName,
+              workflowJson = snapshotDoc.toJson().toString(),
+              promptUsed = if (current.workflowId == null) "Initial draft (v1)" else "Saved edit (v$savedVersion)",
+              modelUsed = "editor",
+            )
+            loadEditorVersions(wfId)
+          }
+          _snackbarMessage.value = "Workflow saved (${statusToSave.label} • v$savedVersion)"
           onSaved(wfId)
         },
         onFailure = { err ->
@@ -2427,6 +2535,50 @@ class LwflowViewModel(
           _snackbarMessage.value = msg
         },
       )
+    }
+  }
+
+  fun loadEditorVersions(workflowId: String?) {
+    if (workflowId.isNullOrBlank()) {
+      _editorVersions.value = emptyList()
+      return
+    }
+    viewModelScope.launch {
+      val list = runCatching { repository.getWorkflowVersions("wf_versions_$workflowId") }.getOrDefault(emptyList())
+      _editorVersions.value = list.sortedByDescending { it.version }
+    }
+  }
+
+  fun restoreEditorVersion(versionEntry: AiWorkflowVersion) {
+    runCatching {
+      val doc = WorkflowDocument.fromJson(JSONObject(versionEntry.workflowJson))
+      val (migratedNodes, migratedEdges) =
+        WorkflowGraphValidator.migrateLegacyWorkflow(
+          workflowId = doc.workflowId.ifBlank { _editorState.value.workflowId ?: "wf_restored" },
+          nodes = doc.parsedNodes(),
+          connections = doc.parsedConnections(),
+        )
+      _editorState.update { state ->
+        val prev = WorkflowGraphSnapshot(state.nodes, state.connections)
+        state.copy(
+          name = doc.name.ifBlank { state.name },
+          description = doc.description.orEmpty(),
+          nodes = migratedNodes,
+          connections = migratedEdges,
+          selectedNodeId = migratedNodes.firstOrNull()?.id,
+          selectedNodeIds = listOfNotNull(migratedNodes.firstOrNull()?.id).toSet(),
+          validationResult = WorkflowEngine.validateWorkflow(migratedNodes, migratedEdges),
+          isDirty = true,
+          isTestPaused = false,
+          pausedOutputs = emptyMap(),
+          pausedIdempotencyKeys = emptySet(),
+          undoStack = (state.undoStack + prev).takeLast(20),
+          redoStack = emptyList(),
+        )
+      }
+      _snackbarMessage.value = "Restored v${versionEntry.version} — tap Save to commit"
+    }.onFailure { err ->
+      _snackbarMessage.value = err.localizedMessage ?: "Failed to restore workflow version"
     }
   }
 
@@ -2495,6 +2647,7 @@ class LwflowViewModel(
         validationResult = WorkflowEngine.validateWorkflow(parsedNodes, parsedEdges),
         isDirty = false,
       )
+    loadEditorVersions(workflow.workflowId)
   }
 
   fun duplicateEditorNode(nodeId: String) {
@@ -2766,8 +2919,7 @@ class LwflowViewModel(
   }
 
   fun cancelCurrentWorkflowTestPreview() {
-    val job = activeTestJob ?: return
-    job.cancel()
+    activeTestJob?.cancel()
     activeTestJob = null
     _editorState.update { state ->
       val updatedMap =
@@ -2778,9 +2930,38 @@ class LwflowViewModel(
             snap
           }
         }
-      state.copy(isTesting = false, nodeRuntimeStates = updatedMap)
+      state.copy(
+        isTesting = false,
+        isTestPaused = false,
+        pausedOutputs = emptyMap(),
+        pausedIdempotencyKeys = emptySet(),
+        nodeRuntimeStates = updatedMap,
+      )
     }
-    _snackbarMessage.value = "Workflow execution preview cancelled"
+    _snackbarMessage.value = "Workflow execution stopped"
+  }
+
+  fun pauseCurrentWorkflowTestPreview() {
+    val job = activeTestJob ?: return
+    job.cancel()
+    activeTestJob = null
+    _editorState.update { state ->
+      val updatedMap =
+        state.nodeRuntimeStates.mapValues { (_, snap) ->
+          if (snap.status == CanvasNodeRuntimeStatus.RUNNING) {
+            snap.copy(status = CanvasNodeRuntimeStatus.WAITING)
+          } else {
+            snap
+          }
+        }
+      state.copy(
+        isTesting = false,
+        isTestPaused = true,
+        nodeRuntimeStates = updatedMap,
+      )
+    }
+    val completedCount = _editorState.value.pausedOutputs.size
+    _snackbarMessage.value = "Execution paused ($completedCount step(s) checkpointed — tap Resume to continue)"
   }
 
   fun runCurrentWorkflowTestPreview(onExecutionCreated: (String) -> Unit) {
@@ -2792,19 +2973,34 @@ class LwflowViewModel(
       _snackbarMessage.value = "Fix blocking errors before running a test preview"
       return
     }
+    val priorOutputs = if (current.isTestPaused) current.pausedOutputs else emptyMap()
+    val priorKeys = if (current.isTestPaused) current.pausedIdempotencyKeys else emptySet()
     activeTestJob =
       viewModelScope.launch {
         val startedMs = System.currentTimeMillis()
         val initialRuntime =
           current.nodes.associate { node ->
+            val existing = current.nodeRuntimeStates[node.id]
+            val status =
+              when {
+                !node.enabled -> CanvasNodeRuntimeStatus.DISABLED
+                current.isTestPaused && priorOutputs.containsKey(node.id) -> CanvasNodeRuntimeStatus.SUCCEEDED
+                else -> CanvasNodeRuntimeStatus.WAITING
+              }
             node.id to
-              NodeExecutionDebugSnapshot(
+              (existing?.takeIf { status == CanvasNodeRuntimeStatus.SUCCEEDED } ?: NodeExecutionDebugSnapshot(
                 nodeId = node.id,
-                status = if (!node.enabled) CanvasNodeRuntimeStatus.DISABLED else CanvasNodeRuntimeStatus.WAITING,
+                status = status,
                 startedAtEpochMs = startedMs,
-              )
+              ))
           }
-        _editorState.update { it.copy(isTesting = true, nodeRuntimeStates = initialRuntime) }
+        _editorState.update {
+          it.copy(
+            isTesting = true,
+            isTestPaused = false,
+            nodeRuntimeStates = initialRuntime,
+          )
+        }
         val wfDoc =
           WorkflowDocument(
             workflowId = current.workflowId ?: "wf_preview",
@@ -2819,6 +3015,8 @@ class LwflowViewModel(
         val snapshotMcp = dashboardSnap?.mcpServers.orEmpty()
         val snapshotConnections = dashboardSnap?.connections.orEmpty()
         val snapshotWorkflows = dashboardSnap?.workflows.orEmpty()
+        val liveOutputs = priorOutputs.toMutableMap()
+        val liveKeys = priorKeys.toMutableSet()
         try {
           val result =
             repository.runWorkflowTestPreviewWithApproval(
@@ -2831,6 +3029,38 @@ class LwflowViewModel(
               selectedMcpToolIds = _selectedMcpToolIds.value,
               connectedAccounts = snapshotConnections,
               availableWorkflows = snapshotWorkflows,
+              priorCompletedOutputs = priorOutputs,
+              priorIdempotencyKeys = priorKeys,
+              onStepProgress = { step, rawOut, idemKey ->
+                val stepStatus =
+                  when (step.status) {
+                    ExecutionStatus.SUCCEEDED.wireValue -> {
+                      liveOutputs[step.nodeId] = rawOut
+                      if (idemKey.isNotBlank()) liveKeys += idemKey
+                      CanvasNodeRuntimeStatus.SUCCEEDED
+                    }
+                    ExecutionStatus.WAITING.wireValue -> CanvasNodeRuntimeStatus.APPROVAL_REQUIRED
+                    ExecutionStatus.FAILED.wireValue -> CanvasNodeRuntimeStatus.FAILED
+                    else -> CanvasNodeRuntimeStatus.RUNNING
+                  }
+                val liveSnap =
+                  NodeExecutionDebugSnapshot(
+                    nodeId = step.nodeId,
+                    status = stepStatus,
+                    startedAtEpochMs = startedMs,
+                    finishedAtEpochMs = System.currentTimeMillis(),
+                    durationMs = step.durationMs,
+                    outputPreview = SecretSanitizer.sanitizeText(step.outputPreview),
+                    errorMessage = step.errorMessage?.let { SecretSanitizer.sanitizeText(it) },
+                  )
+                _editorState.update { st ->
+                  st.copy(
+                    pausedOutputs = liveOutputs.toMap(),
+                    pausedIdempotencyKeys = liveKeys.toSet(),
+                    nodeRuntimeStates = st.nodeRuntimeStates + (step.nodeId to liveSnap),
+                  )
+                }
+              },
             )
           result.fold(
             onSuccess = { outcome ->
@@ -2846,7 +3076,7 @@ class LwflowViewModel(
                           NodeExecutionDebugSnapshot(n.id, CanvasNodeRuntimeStatus.DISABLED)
                         step == null ->
                           NodeExecutionDebugSnapshot(n.id, CanvasNodeRuntimeStatus.SKIPPED)
-                        step.status == com.example.domain.model.ExecutionStatus.WAITING.wireValue ->
+                        step.status == ExecutionStatus.WAITING.wireValue ->
                           NodeExecutionDebugSnapshot(
                             nodeId = n.id,
                             status = CanvasNodeRuntimeStatus.APPROVAL_REQUIRED,
@@ -2856,7 +3086,7 @@ class LwflowViewModel(
                             outputPreview = SecretSanitizer.sanitizeText(step.outputPreview),
                             approvalStatus = "Pending human approval",
                           )
-                        step.status == com.example.domain.model.ExecutionStatus.FAILED.wireValue ->
+                        step.status == ExecutionStatus.FAILED.wireValue ->
                           NodeExecutionDebugSnapshot(
                             nodeId = n.id,
                             status = CanvasNodeRuntimeStatus.FAILED,
@@ -2886,18 +3116,42 @@ class LwflowViewModel(
                       lastTestError = step.errorMessage.orEmpty(),
                     )
                   }
-                cur.copy(isTesting = false, nodes = syncedNodes, nodeRuntimeStates = nextRuntime)
+                cur.copy(
+                  isTesting = false,
+                  isTestPaused = false,
+                  pausedOutputs = emptyMap(),
+                  pausedIdempotencyKeys = emptySet(),
+                  nodes = syncedNodes,
+                  nodeRuntimeStates = nextRuntime,
+                )
               }
               if (outcome.pendingApproval != null) {
                 _pendingApprovals.update { listOf(outcome.pendingApproval) + it }
                 _snackbarMessage.value = "Paused at Approval Gate: ${outcome.pendingApproval.nodeLabel}"
               } else {
+                val ok = outcome.execution.parsedStatus() == ExecutionStatus.SUCCEEDED
                 _snackbarMessage.value = "Test preview ${outcome.execution.parsedStatus().label.lowercase()}"
+                WorkflowNotificationHelper.notifyExecutionFinished(
+                  context = appContext,
+                  workflowName = wfDoc.name,
+                  executionId = outcome.execution.executionId,
+                  succeeded = ok,
+                  summary =
+                    if (ok) "Executed ${outcome.execution.parsedNodeResults().size} node(s) cleanly."
+                    else SecretSanitizer.sanitizeText(outcome.execution.errorSummary ?: "Execution failed."),
+                )
               }
               onExecutionCreated(outcome.execution.executionId)
             },
             onFailure = { err ->
-              _editorState.update { it.copy(isTesting = false) }
+              _editorState.update {
+                it.copy(
+                  isTesting = false,
+                  isTestPaused = false,
+                  pausedOutputs = emptyMap(),
+                  pausedIdempotencyKeys = emptySet(),
+                )
+              }
               _snackbarMessage.value = err.localizedMessage ?: "Test preview failed"
             },
           )
@@ -2907,6 +3161,74 @@ class LwflowViewModel(
           activeTestJob = null
         }
       }
+  }
+
+  fun retryExecutionById(executionId: String, onExecutionCreated: (String) -> Unit) {
+    val snapshot = (dashboardState.value as? UiState.Success)?.data ?: return
+    val exec = snapshot.executions.firstOrNull { it.executionId == executionId } ?: return
+    val wf = snapshot.workflows.firstOrNull { it.workflowId == exec.workflowId }
+    if (wf == null) {
+      _snackbarMessage.value = "Original workflow no longer exists"
+      return
+    }
+    if (_editorState.value.isTesting) return
+    val (nodes, edges) =
+      WorkflowGraphValidator.migrateLegacyWorkflow(
+        workflowId = wf.workflowId,
+        nodes = wf.parsedNodes(),
+        connections = wf.parsedConnections(),
+      )
+    val nodeById = nodes.associateBy { it.id }
+    val priorOutputs = mutableMapOf<String, String>()
+    val priorKeys = mutableSetOf<String>()
+    exec.parsedNodeResults()
+      .filter { ExecutionStatus.fromWire(it.status) == ExecutionStatus.SUCCEEDED }
+      .forEach { step ->
+        priorOutputs[step.nodeId] = step.outputPreview.ifBlank { "{}" }
+        val node = nodeById[step.nodeId]
+        val idem = node?.parsedConfigObject()?.optString("idempotencyKey")?.trim().orEmpty()
+          .ifBlank { "${wf.workflowId}_${step.nodeId}" }
+        priorKeys += idem
+      }
+    _editorState.update { it.copy(isTesting = true) }
+    viewModelScope.launch {
+      try {
+        val result =
+          repository.runWorkflowTestPreviewWithApproval(
+            userId = currentUserId,
+            workflow = wf,
+            nodes = nodes,
+            connections = edges,
+            policy = approvalPolicy.value,
+            mcpServers = snapshot.mcpServers,
+            selectedMcpToolIds = _selectedMcpToolIds.value,
+            connectedAccounts = snapshot.connections,
+            availableWorkflows = snapshot.workflows,
+            priorCompletedOutputs = priorOutputs,
+            priorIdempotencyKeys = priorKeys,
+          )
+        result.fold(
+          onSuccess = { outcome ->
+            _editorState.update { it.copy(isTesting = false) }
+            if (outcome.pendingApproval != null) {
+              _pendingApprovals.update { listOf(outcome.pendingApproval) + it }
+              _snackbarMessage.value = "Retry paused for approval: ${outcome.pendingApproval.nodeLabel}"
+            } else {
+              _snackbarMessage.value =
+                "Retry finished (${outcome.execution.parsedStatus().label.lowercase()})"
+            }
+            onExecutionCreated(outcome.execution.executionId)
+          },
+          onFailure = { err ->
+            _editorState.update { it.copy(isTesting = false) }
+            _snackbarMessage.value = err.localizedMessage ?: "Retry failed"
+          },
+        )
+      } catch (ce: CancellationException) {
+        _editorState.update { it.copy(isTesting = false) }
+        throw ce
+      }
+    }
   }
 
   // ---- Workflow List Actions ----
@@ -2959,6 +3281,56 @@ class LwflowViewModel(
     }
   }
 
+  fun runCurrentWorkflowInBackground() {
+    val cur = _editorState.value
+    val validation = WorkflowEngine.validateWorkflow(cur.nodes, cur.connections)
+    _editorState.update { it.copy(validationResult = validation) }
+    if (!validation.passed) {
+      _snackbarMessage.value = "Fix blocking validation errors before running in background"
+      return
+    }
+    if (cur.workflowId.isNullOrBlank() || cur.isDirty) {
+      saveCurrentWorkflow { savedWfId ->
+        val latest = _editorState.value
+        val doc =
+          WorkflowDocument(
+            workflowId = savedWfId,
+            workspaceId = latest.workspaceId,
+            name = latest.name.ifBlank { "Untitled Workflow" },
+            description = latest.description,
+            status = latest.status.wireValue,
+            version = latest.version,
+            triggerType = latest.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: "trigger_manual",
+            nodeCount = latest.nodes.size,
+            nodes = latest.nodes.map { it.toFirestoreMap() },
+            connections = latest.connections.map { it.toFirestoreMap() },
+          )
+        val ok = WorkflowBackgroundJobService.enqueueBackgroundRun(appContext, currentUserId, doc)
+        _snackbarMessage.value =
+          if (ok) "Scheduled '${doc.name}' to run in background"
+          else "Unable to schedule background job on this device"
+      }
+      return
+    }
+    val doc =
+      WorkflowDocument(
+        workflowId = cur.workflowId,
+        workspaceId = cur.workspaceId,
+        name = cur.name.ifBlank { "Untitled Workflow" },
+        description = cur.description,
+        status = cur.status.wireValue,
+        version = cur.version,
+        triggerType = cur.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: "trigger_manual",
+        nodeCount = cur.nodes.size,
+        nodes = cur.nodes.map { it.toFirestoreMap() },
+        connections = cur.connections.map { it.toFirestoreMap() },
+      )
+    val ok = WorkflowBackgroundJobService.enqueueBackgroundRun(appContext, currentUserId, doc)
+    _snackbarMessage.value =
+      if (ok) "Scheduled '${doc.name}' to run in background"
+      else "Unable to schedule background job on this device"
+  }
+
   fun toggleWorkflowStatus(workflow: WorkflowDocument) {
     val nextStatus =
       if (workflow.parsedStatus() == WorkflowStatus.ACTIVE) WorkflowStatus.INACTIVE
@@ -2973,6 +3345,13 @@ class LwflowViewModel(
     }
     viewModelScope.launch {
       val res = repository.updateWorkflowStatus(currentUserId, workflow.workflowId, nextStatus)
+      if (res.isSuccess) {
+        if (nextStatus == WorkflowStatus.ACTIVE && workflow.triggerType == WorkflowNodeType.TRIGGER_SCHEDULE.wireValue) {
+          WorkflowBackgroundJobService.enqueueBackgroundRun(appContext, currentUserId, workflow, periodicMinutes = 15L)
+        } else if (nextStatus != WorkflowStatus.ACTIVE) {
+          WorkflowBackgroundJobService.cancelScheduledRuns(appContext, workflow.workflowId)
+        }
+      }
       _snackbarMessage.value =
         if (res.isSuccess) "${workflow.name} is now ${nextStatus.label}"
         else res.exceptionOrNull()?.localizedMessage ?: "Status update failed"
@@ -2983,6 +3362,9 @@ class LwflowViewModel(
     if (workflow.parsedStatus() == WorkflowStatus.ARCHIVED) return
     viewModelScope.launch {
       val res = repository.updateWorkflowStatus(currentUserId, workflow.workflowId, WorkflowStatus.ARCHIVED)
+      if (res.isSuccess) {
+        WorkflowBackgroundJobService.cancelScheduledRuns(appContext, workflow.workflowId)
+      }
       _snackbarMessage.value =
         if (res.isSuccess) "Archived '${workflow.name}'"
         else res.exceptionOrNull()?.localizedMessage ?: "Archive failed"
@@ -3019,6 +3401,7 @@ class LwflowViewModel(
 
   fun deleteWorkflow(workflowId: String) {
     viewModelScope.launch {
+      WorkflowBackgroundJobService.cancelScheduledRuns(appContext, workflowId)
       val res = repository.deleteWorkflow(currentUserId, workflowId)
       _snackbarMessage.value =
         if (res.isSuccess) "Workflow deleted" else res.exceptionOrNull()?.localizedMessage ?: "Delete failed"
@@ -3225,11 +3608,11 @@ class LwflowViewModel(
   fun toggleMcpTool(serverId: String, toolName: String) {
     val key = "$serverId::$toolName"
     viewModelScope.launch {
-      _selectedMcpToolIds.value = if (_selectedMcpToolIds.value.contains(key)) {
-        _selectedMcpToolIds.value - key
-      } else {
-        _selectedMcpToolIds.value + key
-      }
+      val next =
+        if (_selectedMcpToolIds.value.contains(key)) _selectedMcpToolIds.value - key
+        else _selectedMcpToolIds.value + key
+      _selectedMcpToolIds.value = next
+      preferences.saveSelectedMcpToolIds(next)
     }
   }
 
@@ -3555,6 +3938,7 @@ class LwflowViewModel(
     val initialTitle = clean.replace('\n', ' ').trim().take(60).ifBlank { "New Workflow" }
 
     viewModelScope.launch {
+      preferences.setLastWorkflowConversationId(conversationId)
       val wsId = activeHistoryWorkspaceId()
       if (isNewWorkflowThread || repository.getWorkflowConversation(conversationId) == null) {
         repository.saveWorkflowConversation(
@@ -3577,6 +3961,8 @@ class LwflowViewModel(
         val models = aiModels.value
         val privacy = aiPreferences.value.privacyRedactionEnabled
         val directState = _directApiState.value
+        val conversationHistory = _aiConversation.value
+        val currentDraft = conversationHistory.lastOrNull { it.proposal != null }?.proposal
         val res =
           AiWorkflowGenerator.generateWorkflowProposalWithAi(
             aiModelService = aiModelService,
@@ -3589,6 +3975,8 @@ class LwflowViewModel(
             liveCatalog = directState.availableModels,
             liveCatalogBaseUrl = directState.resolvedBaseUrl,
             liveCatalogProtocol = directState.resolvedProtocol,
+            conversationHistory = conversationHistory,
+            currentDraft = currentDraft,
           )
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         res.fold(
@@ -3683,21 +4071,32 @@ class LwflowViewModel(
     onSaved: (WorkflowDocument) -> Unit = {},
   ) {
     viewModelScope.launch {
+      val convId = _aiWorkflowSelectedConversationId.value
+      val existingDraftId = convId?.let { workflowDraftIdsByConversation[it] }
+      val existingWorkflow =
+        existingDraftId?.let { id ->
+          (dashboardState.value as? UiState.Success)?.data?.workflows?.firstOrNull { it.workflowId == id }
+        }
+      val nextVersion = (existingWorkflow?.version ?: 0) + 1
       val statusToSave = if (activate) WorkflowStatus.ACTIVE else WorkflowStatus.DRAFT
       val result =
         repository.saveWorkflow(
           userId = currentUserId,
           workspaceId = workspaceId,
-          existingWorkflowId = null,
+          existingWorkflowId = existingWorkflow?.workflowId ?: existingDraftId,
           name = proposal.title,
           description = proposal.description,
           status = statusToSave,
           nodes = proposal.nodes,
           connections = proposal.connections,
-          currentVersion = 1,
+          currentVersion = nextVersion,
         )
       result.fold(
         onSuccess = { wfId ->
+          if (!convId.isNullOrBlank()) {
+            workflowDraftIdsByConversation[convId] = wfId
+            persistWorkflowDraftLinks()
+          }
           val doc =
             WorkflowDocument(
               workflowId = wfId,
@@ -3705,11 +4104,25 @@ class LwflowViewModel(
               name = proposal.title,
               description = proposal.description,
               status = statusToSave.wireValue,
-              version = 1,
+              version = nextVersion,
+              triggerType = proposal.nodes.firstOrNull { it.type.isTrigger }?.type?.wireValue ?: WorkflowNodeType.TRIGGER_MANUAL.wireValue,
+              nodeCount = proposal.nodes.size,
               nodes = proposal.nodes.map { it.toFirestoreMap() },
               connections = proposal.connections.map { it.toFirestoreMap() },
             )
-          _snackbarMessage.value = "Saved '${proposal.title}' as ${statusToSave.label}"
+          if (!convId.isNullOrBlank()) {
+            saveAiWorkflowVersion(
+              conversationId = convId,
+              version = nextVersion,
+              workflowName = proposal.title,
+              workflowJson = doc.toJson().toString(),
+              promptUsed = proposal.requestedPrompt,
+              modelUsed = proposal.modelUsed,
+            )
+          }
+          _snackbarMessage.value =
+            if (existingDraftId != null) "Updated draft '${proposal.title}' (v$nextVersion)"
+            else "Saved '${proposal.title}' as ${statusToSave.label}"
           onSaved(doc)
         },
         onFailure = { err ->
@@ -4379,6 +4792,7 @@ class LwflowViewModel(
     val derivedTitle = displayText.replace('\n', ' ').trim().take(60).ifBlank { "New Chat" }
     val wsId = activeHistoryWorkspaceId()
     viewModelScope.launch {
+      preferences.setLastChatConversationId(conversationId)
       if (isNewChat || repository.getChatConversation(conversationId) == null) {
         repository.saveChatConversation(
           userId = currentUserId,
@@ -4435,21 +4849,15 @@ class LwflowViewModel(
       return
     }
 
-    if (PluginCapabilityRegistry.isAutomationOrPluginRequest(sanitizedDisplay)) {
-      orchestrateAutomationFromChat(
-        cleanGoal = sanitizedDisplay,
-        conversationId = conversationId,
-        modelChoice = modelChoice,
-      )
-    } else {
-      executeAiChatTurn(
-        clean = sanitizedDisplay,
-        history = historySnapshot,
-        modelChoice = modelChoice,
-        attachments = attachments,
-        conversationId = conversationId,
-      )
-    }
+    // Strict separation: AI Chat handles normal conversations and @plugin data access context
+    // without automatically generating or executing workflows.
+    executeAiChatTurn(
+      clean = sanitizedDisplay,
+      history = historySnapshot,
+      modelChoice = modelChoice,
+      attachments = attachments,
+      conversationId = conversationId,
+    )
   }
 
   // ============================================================================
@@ -5089,6 +5497,7 @@ class LwflowViewModel(
     _aiChatSelectedConversationId.value = null
     _activeChatSessionId.value = null
     _aiChatMessages.value = emptyList()
+    viewModelScope.launch { preferences.setLastChatConversationId(null) }
   }
 
   fun updateAiPreferences(state: AiPreferencesState) {
@@ -5922,15 +6331,90 @@ class LwflowViewModel(
     }
   }
 
+  fun clearTerminalHistory() {
+    _terminalState.update {
+      it.copy(
+        history = emptyList(),
+        errorMessage = null,
+      )
+    }
+  }
+
   fun runTerminalCommand(command: String) {
     val cleanCmd = command.trim()
     if (cleanCmd.isEmpty()) return
+
+    val safetyCheck = com.example.domain.engine.TerminalCommandSafety.evaluateCommand(cleanCmd)
+    if (safetyCheck.verdict == com.example.domain.engine.TerminalSafetyVerdict.BLOCKED) {
+      val currentCwd = _terminalState.value.cwd
+      _terminalState.update {
+        it.copy(
+          errorMessage = safetyCheck.reason,
+          history =
+            (it.history +
+              TerminalLogLine(
+                command = cleanCmd,
+                cwd = currentCwd,
+                exitCode = 126,
+                stdout = "",
+                stderr = "Blocked by LWflow safety policy: ${safetyCheck.reason}",
+                durationMs = 0L,
+              )).takeLast(60),
+        )
+      }
+      return
+    }
+
     val creds = readBackendCredentials()
+    val localAttempt =
+      com.example.domain.engine.TerminalCommandSafety.tryRunLocalDiagnostic(
+        rawCommand = cleanCmd,
+        cwd = _terminalState.value.cwd,
+        isServerConnected = creds != null,
+        allowedBinaries = _terminalState.value.allowedBinaries,
+      )
+    if (localAttempt.handledLocally) {
+      if (localAttempt.clearRequested) {
+        clearTerminalHistory()
+        return
+      }
+      val currentCwd = _terminalState.value.cwd
+      _terminalState.update {
+        it.copy(
+          errorMessage = null,
+          history =
+            (it.history +
+              TerminalLogLine(
+                command = cleanCmd,
+                cwd = currentCwd,
+                exitCode = localAttempt.exitCode,
+                stdout = localAttempt.stdout,
+                stderr = localAttempt.stderr,
+                durationMs = 1L,
+              )).takeLast(60),
+        )
+      }
+      return
+    }
+
     if (creds == null) {
+      val currentCwd = _terminalState.value.cwd
+      val msg =
+        "Remote LWflow Server not connected. Type 'help' for local diagnostic commands, or tap Settings to connect a Linux sandbox server."
       _terminalState.update {
         it.copy(
           isConnected = false,
-          errorMessage = "Backend authentication required before executing Linux commands.",
+          errorMessage = msg,
+          history =
+            (it.history +
+              TerminalLogLine(
+                command = cleanCmd,
+                cwd = currentCwd,
+                exitCode = 1,
+                stdout = "",
+                stderr = msg,
+                durationMs = 0L,
+              )).takeLast(60),
         )
       }
       return
@@ -6644,6 +7128,268 @@ class LwflowViewModel(
       val creds = backendCredentialsOrNull() ?: return@launch
       val res = backendClient.deleteAiWorkflowHistory(creds.first, creds.second, creds.third, historyId)
       if (res.ok) loadAiWorkflowHistories()
+    }
+  }
+
+  fun searchWorkspaceAll(rawQuery: String, recordRecent: Boolean = false) {
+    val clean = rawQuery.trim()
+    val snap = (dashboardState.value as? UiState.Success)?.data
+    val allWorkflows = snap?.workflows.orEmpty()
+    val allExecutions = snap?.executions.orEmpty()
+    val allChats = (_aiChatActiveConversations.value + _aiChatArchivedConversations.value).distinctBy { it.conversationId }
+    val allWorkflowThreads =
+      (_aiWorkflowActiveConversations.value + _aiWorkflowArchivedConversations.value)
+        .filter { !it.conversationId.startsWith("wf_versions_") }
+        .distinctBy { it.conversationId }
+    val results =
+      if (clean.isEmpty()) {
+        WorkspaceSearchResults(
+          query = "",
+          workflows = allWorkflows.take(5),
+          chats = allChats.take(5),
+          workflowThreads = allWorkflowThreads.take(5),
+          executions = allExecutions.take(5),
+          plugins = IntegrationCatalog.integrations.take(5),
+        )
+      } else {
+        val q = clean.lowercase()
+        WorkspaceSearchResults(
+          query = clean,
+          workflows =
+            allWorkflows.filter {
+              it.name.lowercase().contains(q) ||
+                it.description.orEmpty().lowercase().contains(q) ||
+                it.triggerType.lowercase().contains(q)
+            }.take(15),
+          chats = allChats.filter { it.title.lowercase().contains(q) }.take(15),
+          workflowThreads = allWorkflowThreads.filter { it.title.lowercase().contains(q) }.take(15),
+          executions =
+            allExecutions.filter {
+              it.workflowName.lowercase().contains(q) ||
+                it.executionId.lowercase().contains(q) ||
+                it.status.lowercase().contains(q)
+            }.take(15),
+          plugins =
+            IntegrationCatalog.integrations.filter {
+              it.name.lowercase().contains(q) ||
+                it.summary.lowercase().contains(q) ||
+                it.category.title.lowercase().contains(q)
+            }.take(15),
+        )
+      }
+    _globalSearchResults.value = results
+    if (recordRecent && clean.length >= 2) {
+      viewModelScope.launch {
+        runCatching {
+          localDao.upsertRecentSearch(
+            RecentSearchEntity(query = clean, searchedAtEpochMs = System.currentTimeMillis())
+          )
+        }
+      }
+    }
+  }
+
+  fun clearRecentSearchHistory() {
+    viewModelScope.launch {
+      runCatching { localDao.clearRecentSearches() }
+    }
+  }
+
+  suspend fun buildWorkspaceBackupJson(): String {
+    val snap = (dashboardState.value as? UiState.Success)?.data
+    val wsId = snap?.activeWorkspace?.workspaceId ?: activeHistoryWorkspaceId()
+    val workflowsArr = JSONArray()
+    snap?.workflows.orEmpty().forEach { wf -> workflowsArr.put(wf.toJson()) }
+
+    val chatsArr = JSONArray()
+    val allChats = (_aiChatActiveConversations.value + _aiChatArchivedConversations.value).distinctBy { it.conversationId }
+    for (conv in allChats) {
+      val msgs = runCatching { repository.getChatMessages(conv.conversationId) }.getOrDefault(emptyList())
+      val msgsArr = JSONArray()
+      msgs.forEach { m ->
+        msgsArr.put(
+          JSONObject()
+            .put("messageId", m.messageId)
+            .put("isUser", m.isUser)
+            .put("text", SecretSanitizer.sanitizeText(m.text))
+            .put("timestamp", m.timestamp)
+        )
+      }
+      chatsArr.put(
+        JSONObject()
+          .put("conversationId", conv.conversationId)
+          .put("title", conv.title)
+          .put("workspaceId", conv.workspaceId)
+          .put("isArchived", conv.isArchived)
+          .put("isPinned", conv.isPinned)
+          .put("messages", msgsArr)
+      )
+    }
+
+    val wfThreadsArr = JSONArray()
+    val allWfThreads =
+      (_aiWorkflowActiveConversations.value + _aiWorkflowArchivedConversations.value)
+        .filter { !it.conversationId.startsWith("wf_versions_") }
+        .distinctBy { it.conversationId }
+    for (conv in allWfThreads) {
+      val msgs = runCatching { repository.getWorkflowMessages(conv.conversationId) }.getOrDefault(emptyList())
+      val msgsArr = JSONArray()
+      msgs.forEach { m ->
+        msgsArr.put(
+          JSONObject()
+            .put("messageId", m.messageId)
+            .put("isUser", m.isUser)
+            .put("text", SecretSanitizer.sanitizeText(m.text))
+            .put("proposalJson", m.proposalJson)
+            .put("modelUsed", m.modelUsed)
+            .put("timestamp", m.timestamp)
+        )
+      }
+      wfThreadsArr.put(
+        JSONObject()
+          .put("conversationId", conv.conversationId)
+          .put("title", conv.title)
+          .put("workspaceId", conv.workspaceId)
+          .put("isArchived", conv.isArchived)
+          .put("isPinned", conv.isPinned)
+          .put("messages", msgsArr)
+      )
+    }
+
+    val prefsObj =
+      JSONObject()
+        .put("themePreference", themePreference.value.name)
+        .put("installedPluginIds", JSONArray(installedPluginIds.value.toList()))
+        .put("selectedMcpToolIds", JSONArray(selectedMcpToolIds.value.toList()))
+
+    return JSONObject()
+      .put("schema", "lwflow_backup_v1")
+      .put("exportedAtEpochMs", System.currentTimeMillis())
+      .put("workspaceId", wsId)
+      .put("secretsIncluded", false)
+      .put("workflows", workflowsArr)
+      .put("aiChats", chatsArr)
+      .put("aiWorkflowThreads", wfThreadsArr)
+      .put("preferences", prefsObj)
+      .toString(2)
+  }
+
+  fun restoreWorkspaceBackupJson(rawJson: String) {
+    viewModelScope.launch {
+      try {
+        val root = JSONObject(rawJson.trim())
+        val schema = root.optString("schema")
+        if (!schema.startsWith("lwflow_backup")) {
+          _snackbarMessage.value = "Invalid LWflow backup file"
+          return@launch
+        }
+        val activeWs = activeHistoryWorkspaceId()
+        var wfCount = 0
+        var chatCount = 0
+        var threadCount = 0
+
+        val workflowsArr = root.optJSONArray("workflows") ?: JSONArray()
+        for (i in 0 until workflowsArr.length()) {
+          val obj = workflowsArr.optJSONObject(i) ?: continue
+          val parsed = WorkflowDocument.fromJson(obj)
+          val saveRes =
+            repository.saveWorkflow(
+              userId = currentUserId,
+              workspaceId = activeWs,
+              existingWorkflowId = null,
+              name = parsed.name.ifBlank { "Restored Workflow" },
+              description = parsed.description.orEmpty(),
+              status = WorkflowStatus.DRAFT,
+              nodes = parsed.parsedNodes(),
+              connections = parsed.parsedConnections(),
+              currentVersion = 1,
+            )
+          if (saveRes.isSuccess) wfCount++
+        }
+
+        val chatsArr = root.optJSONArray("aiChats") ?: JSONArray()
+        for (i in 0 until chatsArr.length()) {
+          val obj = chatsArr.optJSONObject(i) ?: continue
+          val convId = "chat_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+          repository.saveChatConversation(
+            userId = currentUserId,
+            workspaceId = activeWs,
+            conversationId = convId,
+            title = obj.optString("title").ifBlank { "Restored Chat" },
+            isArchived = obj.optBoolean("isArchived", false),
+            isPinned = obj.optBoolean("isPinned", false),
+          )
+          val msgsArr = obj.optJSONArray("messages") ?: JSONArray()
+          for (j in 0 until msgsArr.length()) {
+            val m = msgsArr.optJSONObject(j) ?: continue
+            repository.saveChatMessage(
+              conversationId = convId,
+              isUser = m.optBoolean("isUser", false),
+              text = m.optString("text"),
+              timestampEpochMs = m.optLong("timestamp", System.currentTimeMillis()),
+            )
+          }
+          chatCount++
+        }
+
+        val wfThreadsArr = root.optJSONArray("aiWorkflowThreads") ?: JSONArray()
+        for (i in 0 until wfThreadsArr.length()) {
+          val obj = wfThreadsArr.optJSONObject(i) ?: continue
+          val convId = "wf_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+          repository.saveWorkflowConversation(
+            userId = currentUserId,
+            workspaceId = activeWs,
+            conversationId = convId,
+            title = obj.optString("title").ifBlank { "Restored Workflow AI" },
+            isArchived = obj.optBoolean("isArchived", false),
+            isPinned = obj.optBoolean("isPinned", false),
+          )
+          val msgsArr = obj.optJSONArray("messages") ?: JSONArray()
+          for (j in 0 until msgsArr.length()) {
+            val m = msgsArr.optJSONObject(j) ?: continue
+            repository.saveWorkflowMessage(
+              conversationId = convId,
+              isUser = m.optBoolean("isUser", false),
+              text = m.optString("text"),
+              proposalJson = m.optString("proposalJson").takeIf { it.isNotBlank() },
+              modelUsed = m.optString("modelUsed"),
+              timestampEpochMs = m.optLong("timestamp", System.currentTimeMillis()),
+            )
+          }
+          threadCount++
+        }
+
+        val prefsObj = root.optJSONObject("preferences")
+        if (prefsObj != null) {
+          prefsObj.optJSONArray("installedPluginIds")?.let { arr ->
+            for (i in 0 until arr.length()) {
+              val id = arr.optString(i).trim()
+              if (id.isNotEmpty()) preferences.installPlugin(id)
+            }
+          }
+          prefsObj.optJSONArray("selectedMcpToolIds")?.let { arr ->
+            val set = buildSet {
+              for (i in 0 until arr.length()) {
+                val id = arr.optString(i).trim()
+                if (id.isNotEmpty()) add(id)
+              }
+            }
+            if (set.isNotEmpty()) {
+              val merged = _selectedMcpToolIds.value + set
+              _selectedMcpToolIds.value = merged
+              preferences.saveSelectedMcpToolIds(merged)
+            }
+          }
+        }
+
+        loadAiChatHistory()
+        loadAiWorkflowHistory()
+        _snackbarMessage.value = "Restored $wfCount workflow(s), $chatCount chat(s), $threadCount AI thread(s)"
+      } catch (e: CancellationException) {
+        throw e
+      } catch (err: Exception) {
+        _snackbarMessage.value = err.localizedMessage ?: "Failed to parse backup JSON"
+      }
     }
   }
 }

@@ -72,6 +72,7 @@ import com.example.domain.model.AiProtocol
 import com.example.ui.components.LwflowGlassCanvas
 import com.example.ui.components.LwflowGlassCard
 import com.example.ui.components.PrimaryGradientButton
+import com.example.ui.library.media.LwflowBoundVideoPlayer
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonViolet
 import com.example.ui.viewmodel.AiMediaStudioState
@@ -436,11 +437,17 @@ fun AiMediaStudioScreen(
                   }
                 }
                 if (!job.videoUri.isNullOrBlank()) {
+                  val parsedUri = remember(job.videoUri) { Uri.parse(job.videoUri) }
                   Text("Video URI Ready", style = MaterialTheme.typography.labelMedium, color = NeonViolet)
+                  LwflowBoundVideoPlayer(
+                    videoUri = parsedUri,
+                    title = "Generated Video Preview",
+                    modifier = Modifier.fillMaxWidth(),
+                  )
                   OutlinedButton(
                     onClick = {
                       runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(job.videoUri)))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, parsedUri))
                       }
                     },
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("media_open_video_btn"),

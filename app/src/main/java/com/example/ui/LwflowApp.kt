@@ -1,24 +1,43 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -26,15 +45,21 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,11 +71,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -87,6 +115,7 @@ import com.example.ui.components.FloatingGlassBottomBar
 import com.example.ui.components.LWflowNavigationDrawer
 import com.example.ui.components.LwflowGlassCanvas
 import com.example.data.catalog.IntegrationCatalog
+import com.example.ui.library.showcase.UiComponentShowcaseScreen
 import com.example.ui.screens.ActionsLibraryScreen
 import com.example.ui.screens.AiAgentsScreen
 import com.example.ui.screens.AiAiTabMode
@@ -163,6 +192,7 @@ object LwflowRoutes {
   const val PLUGIN_SUCCESS = "plugin_success/{pluginId}?accountLabel={accountLabel}"
   const val TEAM_GOVERNANCE = "team_governance"
   const val DEVELOPER_TOOLS = "developer_tools"
+  const val UI_SHOWCASE = "ui_showcase"
   const val TERMINAL = "terminal"
   const val THEME_STUDIO = "theme_studio"
   const val SUPPORT_INFO = "support_info"
@@ -330,6 +360,14 @@ private fun LwflowMainShell(
 
   val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
   val editorState by viewModel.editorState.collectAsStateWithLifecycle()
+  val editorVersions by viewModel.editorVersions.collectAsStateWithLifecycle()
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (!granted) {
+        viewModel.showMessage("Notification permission denied — running workflow without system alert")
+      }
+      viewModel.runCurrentWorkflowInBackground()
+    }
   val isCreatingStarter by viewModel.isCreatingStarter.collectAsStateWithLifecycle()
   val chromeHttpTestState by viewModel.chromeHttpTestState.collectAsStateWithLifecycle()
   val customHttpTestState by viewModel.customHttpTestState.collectAsStateWithLifecycle()
@@ -390,10 +428,14 @@ private fun LwflowMainShell(
   val aiMediaState by viewModel.aiMediaState.collectAsStateWithLifecycle()
   val isEditingWorkflowWithAi by viewModel.isEditingWorkflowWithAi.collectAsStateWithLifecycle()
   val chromeDownloads by viewModel.chromeDownloads.collectAsStateWithLifecycle()
+  val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+  val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
   val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
   var openTemplatesRequested by remember { mutableStateOf(false) }
   var pendingCreatorDraftPrompt by remember { mutableStateOf("") }
   var optionsSheetPluginId by remember { mutableStateOf<String?>(null) }
+  var showGlobalSearchDialog by remember { mutableStateOf(false) }
+  var globalSearchQuery by remember { mutableStateOf("") }
 
   val snackbarHostState = remember { SnackbarHostState() }
   LaunchedEffect(snackbarMessage) {
@@ -546,6 +588,10 @@ private fun LwflowMainShell(
                     onMarkNotificationsRead = viewModel::markAllNotificationsRead,
                     onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
                     onOpenProfile = { navController.navigate(LwflowRoutes.WORKSPACE) { launchSingleTop = true } },
+                    onOpenGlobalSearch = {
+                      viewModel.searchWorkspaceAll(globalSearchQuery, recordRecent = false)
+                      showGlobalSearchDialog = true
+                    },
                     onOpenWorkflow = { wf ->
                       viewModel.openExistingWorkflowEditor(wf)
                       navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
@@ -1235,6 +1281,8 @@ private fun LwflowMainShell(
                       viewModel.authenticateBackend(url, email, password, isRegister)
                     },
                     onDisconnectBackend = viewModel::disconnectBackendSession,
+                    onBuildBackupJson = viewModel::buildWorkspaceBackupJson,
+                    onRestoreBackupJson = viewModel::restoreWorkspaceBackupJson,
                     onBack = { navController.popBackStack() },
                   )
                 }
@@ -1333,7 +1381,19 @@ private fun LwflowMainShell(
                     onGroupSelectedNodes = { viewModel.groupSelectedNodes() },
                     onUngroupSelectedNodes = viewModel::ungroupSelectedNodes,
                     onDuplicateWorkflow = { viewModel.duplicateOpenWorkflow() },
+                    onRunInBackground = {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !com.example.domain.engine.WorkflowNotificationHelper.hasNotificationPermission(context)
+                      ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                      } else {
+                        viewModel.runCurrentWorkflowInBackground()
+                      }
+                    },
+                    onPauseTestPreview = viewModel::pauseCurrentWorkflowTestPreview,
                     onCancelTestPreview = viewModel::cancelCurrentWorkflowTestPreview,
+                    editorVersions = editorVersions,
+                    onRestoreVersion = viewModel::restoreEditorVersion,
                     onRetryFailedNode = viewModel::retryFailedEditorNode,
                     onDiagnoseNodeWithAi = viewModel::diagnoseEditorNodeFailureWithAi,
                     isDiagnosingWithAi = isDiagnosingError,
@@ -1457,7 +1517,14 @@ private fun LwflowMainShell(
                     dashboardState = dashboardState,
                     onOpenCustomIntegrations = { navController.navigate(LwflowRoutes.CUSTOM_INTEGRATIONS) { launchSingleTop = true } },
                     onOpenExecutions = { navController.navigate(LwflowRoutes.EXECUTIONS) { launchSingleTop = true } },
+                    onOpenUiShowcase = { navController.navigate(LwflowRoutes.UI_SHOWCASE) { launchSingleTop = true } },
                     onCopied = { viewModel.showMessage("Copied cURL command") },
+                    onBack = { navController.popBackStack() },
+                  )
+                }
+
+                composable(LwflowRoutes.UI_SHOWCASE) {
+                  UiComponentShowcaseScreen(
                     onBack = { navController.popBackStack() },
                   )
                 }
@@ -1467,6 +1534,7 @@ private fun LwflowMainShell(
                     state = terminalState,
                     onLoadInfo = viewModel::loadTerminalInfo,
                     onRunCommand = viewModel::runTerminalCommand,
+                    onClearConsole = viewModel::clearTerminalHistory,
                     onRefreshFiles = viewModel::refreshTerminalFiles,
                     onReadFile = viewModel::readTerminalFile,
                     onSaveFile = viewModel::saveTerminalFile,
@@ -1547,6 +1615,12 @@ private fun LwflowMainShell(
                     dashboardState = dashboardState,
                     aiErrorDiagnosis = aiErrorDiagnosis,
                     isDiagnosingError = isDiagnosingError,
+                    isRetryingExecution = editorState.isTesting,
+                    onRetryExecution = { execId ->
+                      viewModel.retryExecutionById(execId) { newExecId ->
+                        navController.navigate(LwflowRoutes.executionDetail(newExecId)) { launchSingleTop = true }
+                      }
+                    },
                     onBack = { navController.popBackStack() },
                     onOpenWorkflowById = { wfId ->
                       val wf = (dashboardState as? UiState.Success)?.data?.workflows?.firstOrNull { it.workflowId == wfId }
@@ -1619,6 +1693,276 @@ private fun LwflowMainShell(
           },
         )
       }
+    }
+
+    if (showGlobalSearchDialog) {
+      GlobalSearchDialog(
+        query = globalSearchQuery,
+        recentSearches = recentSearches,
+        results = globalSearchResults,
+        onQueryChange = { q ->
+          globalSearchQuery = q
+          viewModel.searchWorkspaceAll(q, recordRecent = false)
+        },
+        onSubmitSearch = { q ->
+          globalSearchQuery = q
+          viewModel.searchWorkspaceAll(q, recordRecent = true)
+        },
+        onClearRecent = viewModel::clearRecentSearchHistory,
+        onDismiss = { showGlobalSearchDialog = false },
+        onSelectWorkflow = { wf ->
+          viewModel.searchWorkspaceAll(globalSearchQuery, recordRecent = true)
+          showGlobalSearchDialog = false
+          viewModel.openExistingWorkflowEditor(wf)
+          navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+        },
+        onSelectChat = { conv ->
+          viewModel.searchWorkspaceAll(globalSearchQuery, recordRecent = true)
+          showGlobalSearchDialog = false
+          viewModel.selectAiChatConversation(conv.conversationId)
+          navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true }
+        },
+        onSelectWorkflowThread = { thread ->
+          viewModel.searchWorkspaceAll(globalSearchQuery, recordRecent = true)
+          showGlobalSearchDialog = false
+          viewModel.selectAiWorkflowConversation(thread.conversationId)
+          navController.navigate(LwflowRoutes.AI_CREATOR) { launchSingleTop = true }
+        },
+        onSelectExecution = { exec ->
+          viewModel.searchWorkspaceAll(globalSearchQuery, recordRecent = true)
+          showGlobalSearchDialog = false
+          navController.navigate(LwflowRoutes.executionDetail(exec.executionId)) { launchSingleTop = true }
+        },
+        onSelectPlugin = { plugin ->
+          viewModel.searchWorkspaceAll(globalSearchQuery, recordRecent = true)
+          showGlobalSearchDialog = false
+          navController.navigate(LwflowRoutes.pluginDetails(plugin.id)) { launchSingleTop = true }
+        },
+      )
+    }
+  }
+}
+
+@Composable
+private fun GlobalSearchDialog(
+  query: String,
+  recentSearches: List<String>,
+  results: com.example.ui.viewmodel.WorkspaceSearchResults,
+  onQueryChange: (String) -> Unit,
+  onSubmitSearch: (String) -> Unit,
+  onClearRecent: () -> Unit,
+  onDismiss: () -> Unit,
+  onSelectWorkflow: (com.example.domain.model.WorkflowDocument) -> Unit,
+  onSelectChat: (com.example.domain.model.AiChatConversation) -> Unit,
+  onSelectWorkflowThread: (com.example.domain.model.AiWorkflowConversation) -> Unit,
+  onSelectExecution: (com.example.domain.model.WorkflowExecution) -> Unit,
+  onSelectPlugin: (com.example.domain.model.IntegrationDefinition) -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("Search Workspace", fontWeight = FontWeight.Bold)
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("global_search_close_button"),
+        ) {
+          Icon(Icons.Default.Close, contentDescription = "Close global search")
+        }
+      }
+    },
+    text = {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        OutlinedTextField(
+          value = query,
+          onValueChange = onQueryChange,
+          singleLine = true,
+          label = { Text("Workflows, chats, executions, plugins") },
+          leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+          trailingIcon = {
+            if (query.isNotEmpty()) {
+              IconButton(
+                onClick = { onQueryChange("") },
+                modifier = Modifier.defaultMinSize(48.dp, 48.dp),
+              ) {
+                Icon(Icons.Default.Close, contentDescription = "Clear search query")
+              }
+            }
+          },
+          modifier = Modifier.fillMaxWidth().testTag("global_search_input"),
+        )
+
+        if (recentSearches.isNotEmpty()) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Recent", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            TextButton(
+              onClick = onClearRecent,
+              modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("clear_recent_searches_button"),
+            ) {
+              Text("Clear")
+            }
+          }
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(recentSearches) { recent ->
+              FilterChip(
+                selected = query.equals(recent, ignoreCase = true),
+                onClick = { onSubmitSearch(recent) },
+                label = { Text(recent, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              )
+            }
+          }
+        }
+
+        val totalCount =
+          results.workflows.size +
+            results.chats.size +
+            results.workflowThreads.size +
+            results.executions.size +
+            results.plugins.size
+
+        if (totalCount == 0) {
+          Text(
+            "No matching workflows, chats, executions, or plugins found.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            if (results.workflows.isNotEmpty()) {
+              item { SearchSectionLabel("Workflows (${results.workflows.size})") }
+              items(results.workflows, key = { "wf_${it.workflowId}" }) { wf ->
+                SearchResultRow(
+                  title = wf.name,
+                  subtitle = "${wf.status} • ${wf.nodeCount} nodes",
+                  onClick = { onSelectWorkflow(wf) },
+                  tag = "search_result_wf_${wf.workflowId}",
+                )
+              }
+            }
+            if (results.workflowThreads.isNotEmpty()) {
+              item { SearchSectionLabel("Workflow AI (${results.workflowThreads.size})") }
+              items(results.workflowThreads, key = { "wft_${it.conversationId}" }) { thread ->
+                SearchResultRow(
+                  title = thread.title,
+                  subtitle = "Workflow AI conversation",
+                  onClick = { onSelectWorkflowThread(thread) },
+                  tag = "search_result_wft_${thread.conversationId}",
+                )
+              }
+            }
+            if (results.chats.isNotEmpty()) {
+              item { SearchSectionLabel("AI Chats (${results.chats.size})") }
+              items(results.chats, key = { "chat_${it.conversationId}" }) { conv ->
+                SearchResultRow(
+                  title = conv.title,
+                  subtitle = "AI Chat conversation",
+                  onClick = { onSelectChat(conv) },
+                  tag = "search_result_chat_${conv.conversationId}",
+                )
+              }
+            }
+            if (results.executions.isNotEmpty()) {
+              item { SearchSectionLabel("Executions (${results.executions.size})") }
+              items(results.executions, key = { "exec_${it.executionId}" }) { exec ->
+                SearchResultRow(
+                  title = exec.workflowName,
+                  subtitle = "${exec.status} • ${exec.durationMs}ms",
+                  onClick = { onSelectExecution(exec) },
+                  tag = "search_result_exec_${exec.executionId}",
+                )
+              }
+            }
+            if (results.plugins.isNotEmpty()) {
+              item { SearchSectionLabel("Plugins (${results.plugins.size})") }
+              items(results.plugins, key = { "plug_${it.id}" }) { plugin ->
+                SearchResultRow(
+                  title = plugin.name,
+                  subtitle = "${plugin.category.title} • ${plugin.summary}",
+                  onClick = { onSelectPlugin(plugin) },
+                  tag = "search_result_plugin_${plugin.id}",
+                )
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = { onSubmitSearch(query) },
+        modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("global_search_submit_button"),
+      ) {
+        Text("Search")
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.defaultMinSize(48.dp, 48.dp),
+      ) {
+        Text("Close")
+      }
+    },
+  )
+}
+
+@Composable
+private fun SearchSectionLabel(title: String) {
+  Text(
+    text = title,
+    style = MaterialTheme.typography.labelSmall,
+    fontWeight = FontWeight.Bold,
+    color = MaterialTheme.colorScheme.primary,
+    modifier = Modifier.padding(top = 4.dp),
+  )
+}
+
+@Composable
+private fun SearchResultRow(
+  title: String,
+  subtitle: String,
+  onClick: () -> Unit,
+  tag: String,
+) {
+  Surface(
+    shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = 48.dp)
+        .clickable(onClick = onClick)
+        .testTag(tag),
+  ) {
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
     }
   }
 }

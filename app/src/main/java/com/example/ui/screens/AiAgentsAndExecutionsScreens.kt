@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -573,6 +574,8 @@ fun ExecutionDetailScreen(
   dashboardState: UiState<WorkspaceDashboardSnapshot>,
   aiErrorDiagnosis: AiErrorDiagnosis?,
   isDiagnosingError: Boolean,
+  isRetryingExecution: Boolean = false,
+  onRetryExecution: (String) -> Unit = {},
   onBack: () -> Unit,
   onOpenWorkflowById: (String) -> Unit,
   onOpenWorkflowNode: (workflowId: String, focusNodeId: String?) -> Unit = { wfId, _ -> onOpenWorkflowById(wfId) },
@@ -690,14 +693,42 @@ fun ExecutionDetailScreen(
                         }
                       }
                     }
+                    if (snapshot.workflows.any { it.workflowId == exec.workflowId }) {
+                      OutlinedButton(
+                        onClick = { onRetryExecution(exec.executionId) },
+                        enabled = !isRetryingExecution,
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("retry_execution_button"),
+                      ) {
+                        if (isRetryingExecution) {
+                          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                          Spacer(Modifier.width(6.dp))
+                          Text("Retrying Failed Nodes...")
+                        } else {
+                          Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Spacer(Modifier.width(6.dp))
+                          Text("Retry Failed / Resume Run")
+                        }
+                      }
+                    }
                   }
                 }
               } else if (snapshot.workflows.any { it.workflowId == exec.workflowId }) {
-                OutlinedButton(
-                  onClick = { onOpenWorkflowNode(exec.workflowId, null) },
-                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                ) {
-                  Text("Open Workflow in Editor")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                  OutlinedButton(
+                    onClick = { onOpenWorkflowNode(exec.workflowId, null) },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                  ) {
+                    Text("Open in Editor")
+                  }
+                  Button(
+                    onClick = { onRetryExecution(exec.executionId) },
+                    enabled = !isRetryingExecution,
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("rerun_execution_button"),
+                  ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isRetryingExecution) "Running..." else "Re-run")
+                  }
                 }
               }
             }

@@ -659,10 +659,10 @@ private fun McpServerCard(
                 OutlinedButton(
                   onClick = { onToggleMcpTool(tool.name) },
                   enabled = !isAnySyncing,
-                  modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("mcp_tool_permission_${serverId}_${tool.name}"),
                   contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                  Text(if (isEnabled) "Enabled" else "Enable", style = MaterialTheme.typography.labelSmall)
+                  Text(if (isEnabled) "Allowed" else "Allow", style = MaterialTheme.typography.labelSmall)
                 }
                 OutlinedButton(
                   onClick = {
@@ -670,7 +670,7 @@ private fun McpServerCard(
                     onCallMcpTool(tool.name, mutableMapOf())
                   },
                   enabled = isEnabled && !isAnySyncing && !isTesting,
-                  modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                   contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                   if (isTesting) {
