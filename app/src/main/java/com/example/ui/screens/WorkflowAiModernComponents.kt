@@ -21,8 +21,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1279,11 +1282,16 @@ fun WorkflowAllExamplesSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
     containerColor = if (isDark) Color(0xFF120C27) else MaterialTheme.colorScheme.surface,
+    contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    modifier = Modifier.statusBarsPadding(),
   ) {
+    com.example.ui.components.ImeFirstBackHandler()
     Column(
       modifier =
         Modifier
           .fillMaxWidth()
+          .navigationBarsPadding()
+          .imePadding()
           .padding(horizontal = 16.dp, vertical = 8.dp)
           .padding(bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),

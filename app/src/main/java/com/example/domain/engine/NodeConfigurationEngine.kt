@@ -1518,7 +1518,24 @@ object NodeConfigurationEngine {
   fun schemaFor(type: WorkflowNodeType): NodeSchemaDefinition =
     schemasByType[type] ?: error("Missing configuration schema for $type")
 
-  fun schemaFor(node: WorkflowNode): NodeSchemaDefinition = schemaFor(node.type)
+  fun schemaFor(node: WorkflowNode): NodeSchemaDefinition =
+    IntegrationNodeSchemaRegistry.customizeSchema(
+      base = schemaFor(node.type),
+      node = node,
+      catalogItem = catalogItemFor(node),
+    )
+
+  fun schemaFor(
+    node: WorkflowNode,
+    liveValues: Map<String, String>,
+    catalogItem: NodeCatalogItem? = catalogItemFor(node),
+  ): NodeSchemaDefinition =
+    IntegrationNodeSchemaRegistry.customizeSchema(
+      base = schemaFor(node.type),
+      node = node,
+      providerOverride = liveValues["providerKey"],
+      catalogItem = catalogItem,
+    )
 
   fun allSchemas(): List<NodeSchemaDefinition> = WorkflowNodeType.entries.map { schemaFor(it) }
 
@@ -1560,9 +1577,9 @@ object NodeConfigurationEngine {
   }
 
   fun readSnapshot(node: WorkflowNode): ResolvedNodeConfigSnapshot {
-    val schema = schemaFor(node.type)
-    val cfg = safeConfigObject(node)
     val catalogItem = catalogItemFor(node)
+    val schema = IntegrationNodeSchemaRegistry.customizeSchema(schemaFor(node.type), node, catalogItem = catalogItem)
+    val cfg = safeConfigObject(node)
     val effectiveStatus = effectiveImplementationStatus(node)
     val values = linkedMapOf<String, String>()
 
@@ -1669,7 +1686,7 @@ object NodeConfigurationEngine {
     labelOverride: String? = null,
     preserveExistingConfigKeys: Boolean = true,
   ): WorkflowNode {
-    val schema = schemaFor(baseNode.type)
+    val schema = schemaFor(baseNode, values)
     val cfgObj =
       if (preserveExistingConfigKeys) SecretSanitizer.stripSecretsFromJsonObject(baseNode.parsedConfigObject())
       else JSONObject()

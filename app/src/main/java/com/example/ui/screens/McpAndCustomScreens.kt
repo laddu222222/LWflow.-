@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -353,18 +355,23 @@ fun McpHubScreen(
         }
 
         if (showAddServerSheet) {
+          val addMcpSheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
           ModalBottomSheet(
             onDismissRequest = { if (!isSyncingMcp) showAddServerSheet = false },
+            sheetState = addMcpSheetState,
             containerColor = if (isDark) GlassPanelDark else MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+            modifier = Modifier.statusBarsPadding(),
           ) {
+            com.example.ui.components.ImeFirstBackHandler()
             Column(
               modifier =
                 Modifier
                   .fillMaxWidth()
-                  .verticalScroll(rememberScrollState())
                   .navigationBarsPadding()
                   .imePadding()
+                  .verticalScroll(rememberScrollState())
                   .padding(horizontal = 20.dp, vertical = 8.dp),
               verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -845,7 +852,7 @@ fun CustomIntegrationsScreen(
       }
       is UiState.Success -> {
         val data = dashboardState.data
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding).imePadding(), contentAlignment = Alignment.TopCenter) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),

@@ -57,6 +57,7 @@ class UserPreferencesDataStore(private val context: Context) {
   private val workflowFoldersKey = stringPreferencesKey("workflow_folders_json")
   private val envVariablesKey = stringPreferencesKey("workspace_env_variables_json")
   private val activeEnvKey = stringPreferencesKey("workspace_active_env")
+  private val pluginPermissionModesKey = stringPreferencesKey("plugin_permission_modes_json")
 
   // AI workspace preferences & truthful usage tracking
   private val aiDefaultModelKey = stringPreferencesKey("ai_default_model_id")
@@ -177,6 +178,37 @@ class UserPreferencesDataStore(private val context: Context) {
 
   val installedPluginIds: Flow<Set<String>> =
     context.lwflowDataStore.data.map { prefs -> prefs[installedPluginsKey] ?: emptySet() }
+
+  val pluginPermissionModes: Flow<Map<String, String>> =
+    context.lwflowDataStore.data.map { prefs ->
+      val raw = prefs[pluginPermissionModesKey].orEmpty()
+      if (raw.isBlank()) {
+        emptyMap()
+      } else {
+        runCatching {
+          val obj = org.json.JSONObject(raw)
+          buildMap {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+              val k = keys.next()
+              put(k, obj.optString(k))
+            }
+          }
+        }.getOrDefault(emptyMap())
+      }
+    }
+
+  suspend fun setPluginPermissionMode(pluginId: String, modeWireValue: String) {
+    val cleanId = pluginId.trim()
+    if (cleanId.isEmpty()) return
+    context.lwflowDataStore.edit { prefs ->
+      val obj =
+        runCatching { org.json.JSONObject(prefs[pluginPermissionModesKey].orEmpty()) }
+          .getOrElse { org.json.JSONObject() }
+      obj.put(cleanId, modeWireValue.trim())
+      prefs[pluginPermissionModesKey] = obj.toString()
+    }
+  }
 
   suspend fun setThemePreference(preference: ThemePreference) {
     context.lwflowDataStore.edit { prefs -> prefs[themeKey] = preference.name }

@@ -3195,5 +3195,127 @@ class AutomationRepository(
 
   suspend fun getWorkflowVersions(conversationId: String): List<AiWorkflowVersion> =
     localDao.observeWorkflowVersions(conversationId).first().map { AiWorkflowVersion.fromEntity(it) }
+
+  /**
+   * Executes a single App Plugin HTTPS call directly on behalf of AI Chat without creating,
+   * saving, or executing any workflow document or workflow node graph.
+   */
+  suspend fun executeDirectChatPluginCall(
+    pluginId: String,
+    credentialId: String,
+    method: String,
+    endpointUrl: String,
+    bodyPayload: String = "{}",
+    headersRaw: String = "",
+    idempotencyKey: String = "",
+    connectedAccounts: List<ConnectedAccount> = emptyList(),
+  ): DirectPluginCallResult {
+    val cleanPlugin = pluginId.trim()
+    val cleanCredId = credentialId.trim()
+    val cleanUrl = endpointUrl.trim()
+    val normalizedMethod =
+      method.trim().uppercase().takeIf { it in setOf("GET", "POST", "PUT", "PATCH", "DELETE") }
+        ?: if (bodyPayload.trim() in setOf("", "{}")) "GET" else "POST"
+
+    val secret = if (cleanCredId.isNotBlank()) vault.readSecret(cleanCredId) else null
+    if (secret.isNullOrBlank()) {
+      return DirectPluginCallResult(
+        pluginId = cleanPlugin,
+        method = normalizedMethod,
+        endpointUrl = cleanUrl,
+        statusCode = 0,
+        durationMs = 0L,
+        succeeded = false,
+        sanitizedBody = "",
+        errorMessage = "Missing encrypted credential '$cleanCredId' for '$cleanPlugin' in Android Keystore. Reconnect this App Plugin first.",
+      )
+    }
+
+    val unresolvedPlaceholder = Regex("\\{\\{\\s*([^}]+?)\\s*\\}\\}").find(cleanUrl)?.groupValues?.getOrNull(1)
+    if (!unresolvedPlaceholder.isNullOrBlank()) {
+      return DirectPluginCallResult(
+        pluginId = cleanPlugin,
+        method = normalizedMethod,
+        endpointUrl = cleanUrl,
+        statusCode = 0,
+        durationMs = 0L,
+        succeeded = false,
+        sanitizedBody = "",
+        errorMessage = "Missing required endpoint parameter '$unresolvedPlaceholder' for '$cleanPlugin'. Provide that value in chat to run the call.",
+      )
+    }
+
+    if (!httpClient.isAllowedEndpointUrl(cleanUrl)) {
+      return DirectPluginCallResult(
+        pluginId = cleanPlugin,
+        method = normalizedMethod,
+        endpointUrl = cleanUrl,
+        statusCode = 0,
+        durationMs = 0L,
+        succeeded = false,
+        sanitizedBody = "",
+        errorMessage = "Plugin endpoint '$cleanUrl' must be a valid HTTPS URL (no simulated App Plugin responses).",
+      )
+    }
+
+    val finalHeaders =
+      if (idempotencyKey.isNotBlank() && normalizedMethod != "GET") {
+        listOf(headersRaw.trim(), "X-Idempotency-Key: ${idempotencyKey.trim()}")
+          .filter { it.isNotEmpty() }
+          .joinToString("\n")
+      } else {
+        headersRaw.trim()
+      }
+
+    val acct =
+      connectedAccounts.firstOrNull {
+        it.connectionId.equals(cleanCredId, ignoreCase = true) ||
+          it.integrationId.equals(cleanPlugin, ignoreCase = true)
+      }
+    val authType = mapConnectionAuthType(acct?.authType ?: "bearer")
+
+    val resp =
+      httpClient.executeHttpRequest(
+        url = cleanUrl,
+        method = normalizedMethod,
+        headersRaw = finalHeaders,
+        bodyPayload = if (normalizedMethod == "GET") "" else bodyPayload,
+        authType = authType,
+        secretId = cleanCredId,
+      )
+
+    val safeBody = SecretSanitizer.sanitizeText(resp.responseBody)
+    val safeErr =
+      if (resp.succeeded) {
+        null
+      } else {
+        SecretSanitizer.sanitizeText(
+          "$cleanPlugin HTTP ${resp.statusCode}: ${resp.errorMessage ?: "Plugin request failed"}"
+        )
+      }
+
+    return DirectPluginCallResult(
+      pluginId = cleanPlugin,
+      method = normalizedMethod,
+      endpointUrl = cleanUrl,
+      statusCode = resp.statusCode,
+      durationMs = resp.durationMs,
+      succeeded = resp.succeeded,
+      sanitizedBody = safeBody,
+      errorMessage = safeErr,
+    )
+  }
 }
+
+data class DirectPluginCallResult(
+  val pluginId: String,
+  val method: String,
+  val endpointUrl: String,
+  val statusCode: Int,
+  val durationMs: Long,
+  val succeeded: Boolean,
+  val sanitizedBody: String,
+  val errorMessage: String?,
+)
+
 

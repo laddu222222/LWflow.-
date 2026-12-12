@@ -328,13 +328,18 @@ fun BuildWithAiStudioSheet(
     }
 
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  ModalBottomSheet(onDismissRequest = { if (!isBusy) onDismiss() }, sheetState = sheetState) {
+  ModalBottomSheet(
+    onDismissRequest = { if (!isBusy) onDismiss() },
+    sheetState = sheetState,
+    contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) },
+  ) {
+    com.example.ui.components.ImeFirstBackHandler()
     Column(
       modifier =
         Modifier.fillMaxWidth()
-          .verticalScroll(rememberScrollState())
           .navigationBarsPadding()
           .imePadding()
+          .verticalScroll(rememberScrollState())
           .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

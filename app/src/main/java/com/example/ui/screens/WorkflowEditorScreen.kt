@@ -331,7 +331,20 @@ fun WorkflowEditorScreen(
     if (editorState.isDirty) showDiscardDialog = true else onBack()
   }
 
-  BackHandler { attemptBack() }
+  BackHandler {
+    when {
+      contextMenuNodeId != null -> contextMenuNodeId = null
+      showOverflowMenu -> showOverflowMenu = false
+      importExportTab != null -> importExportTab = null
+      showVersionHistoryDialog -> showVersionHistoryDialog = false
+      inspectedEdgeForOverrides != null -> inspectedEdgeForOverrides = null
+      inspectedNode != null -> inspectedNode = null
+      showAiStudioSheet -> showAiStudioSheet = false
+      showAddNodeSheet -> showAddNodeSheet = false
+      isTabletNodeLibraryExpanded -> isTabletNodeLibraryExpanded = false
+      else -> attemptBack()
+    }
+  }
 
   Scaffold(
     modifier = modifier.fillMaxSize(),

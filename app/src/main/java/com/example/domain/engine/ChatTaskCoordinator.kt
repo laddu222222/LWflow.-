@@ -319,13 +319,13 @@ object ChatTaskCoordinator {
   fun buildMessageTextForTask(task: ChatOrchestrationTask): String =
     when (task.status) {
       ChatTaskLifecycleStatus.NEEDS_INSTALL ->
-        "${task.targetPluginName ?: "Required plugin"} is not installed yet. Install it to continue preparing your workflow."
+        "${task.targetPluginName ?: "Required plugin"} is not installed yet. Install it to use it in AI Chat."
       ChatTaskLifecycleStatus.NEEDS_CONNECT -> {
         val report = task.readinessReports.firstOrNull { it.pluginId == task.targetPluginId }
         if (report?.status == PluginReadinessStatus.EXPIRED_OR_REVOKED) {
-          "${task.targetPluginName ?: "Account"} connection expired or lost credentials. Reconnect to resume."
+          "${task.targetPluginName ?: "Account"} connection expired or lost credentials. Reconnect to resume in AI Chat."
         } else {
-          "Connect your ${task.targetPluginName ?: "plugin"} account so LWflow can run this action."
+          "Connect your ${task.targetPluginName ?: "plugin"} account so AI Chat can read data or run approved actions."
         }
       }
       ChatTaskLifecycleStatus.NEEDS_PERMISSION -> {
@@ -333,24 +333,24 @@ object ChatTaskCoordinator {
         "Additional permission needed on ${task.targetPluginName ?: "plugin"}: ${report?.missingScopes?.joinToString(", ").orEmpty()}."
       }
       ChatTaskLifecycleStatus.NEEDS_INPUT ->
-        task.clarificationQuestion ?: "Please fill in the required inputs to finish building your workflow."
+        task.clarificationQuestion ?: "Please fill in the required details to run this plugin action in AI Chat."
       ChatTaskLifecycleStatus.AWAITING_PROPOSAL_APPROVAL,
       ChatTaskLifecycleStatus.READY_TO_RUN ->
-        "Validated workflow ready: ${task.proposal?.title ?: "Automation"} (${task.steps.size} plugin steps)."
+        "Plugin action ready in AI Chat (${task.steps.size} step(s)). Review and approve to run."
       ChatTaskLifecycleStatus.AWAITING_EXECUTION_APPROVAL ->
         "Approval required before running external action: ${task.approvalSummary ?: "Sensitive step"}."
       ChatTaskLifecycleStatus.RUNNING ->
-        "Executing ${task.proposal?.title ?: "workflow"} through LWflow Workflow Engine..."
+        "Running direct App Plugin action in AI Chat..."
       ChatTaskLifecycleStatus.PARTIAL_SUCCESS ->
-        task.resultSummary ?: "Workflow partially completed with a step error."
+        task.resultSummary ?: "Plugin action partially completed with an error."
       ChatTaskLifecycleStatus.SUCCEEDED ->
-        task.resultSummary ?: "Workflow completed successfully."
+        task.resultSummary ?: "Plugin action completed in AI Chat."
       ChatTaskLifecycleStatus.FAILED ->
-        task.errorSummary ?: "Workflow execution failed."
+        task.errorSummary ?: "Plugin action failed."
       ChatTaskLifecycleStatus.REJECTED ->
-        "Execution rejected by user. No further external actions will run."
+        "Action rejected by user. No external changes were made."
       ChatTaskLifecycleStatus.CANCELLED ->
-        "Workflow task cancelled."
+        "Plugin action cancelled."
       ChatTaskLifecycleStatus.UNSUPPORTED ->
         task.errorSummary ?: "This capability is not supported in the App Plugin registry."
     }.let { SecretSanitizer.sanitizeText(it) }

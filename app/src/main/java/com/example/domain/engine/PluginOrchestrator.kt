@@ -122,9 +122,10 @@ object PluginCapabilityRegistry {
   val capabilities: List<RegisteredPluginCapability> by lazy {
     IntegrationCatalog.integrations.map { def ->
       val actionSpecs =
-        def.actions.mapIndexed { idx, actionName ->
-          buildActionSpec(def, idx, actionName)
-        }
+        PluginActionCatalog.actionsFor(def)
+          ?: def.actions.mapIndexed { idx, actionName ->
+            buildActionSpec(def, idx, actionName)
+          }
       RegisteredPluginCapability(
         definition = def,
         actions = actionSpecs,
@@ -175,7 +176,8 @@ object PluginCapabilityRegistry {
   ): RegisteredPluginActionSpec {
     val actionId = "${def.id}_action_${index + 1}"
     val lower = actionName.lowercase(Locale.US)
-    val isReadOnly = readOnlyActionPrefixes.any { lower.startsWith(it) || lower.contains("stats") || lower.contains("analytics") || lower.contains("status") }
+    val startsWithWrite = lower.startsWith("post ") || lower.startsWith("send ") || lower.startsWith("create ") || lower.startsWith("update ") || lower.startsWith("delete ")
+    val isReadOnly = !startsWithWrite && readOnlyActionPrefixes.any { lower.startsWith(it) || lower.contains("stats") || lower.contains("analytics") || lower.contains("status") }
     val requiresApproval = !isReadOnly && (sensitiveWriteKeywords.any { lower.contains(it) } || def.requiredScopes.isNotEmpty())
     val httpMethod = if (isReadOnly) "GET" else "POST"
     val endpointTemplate = defaultEndpointFor(def.id, lower)
@@ -355,6 +357,202 @@ object PluginCapabilityRegistry {
       }
     }
     return orderedMatches.sortedBy { it.first }.map { it.second }.distinctBy { it.id }
+  }
+
+  /**
+   * App Plugins are dedicated strictly to AI Chat (reading real plugin data, rewriting content,
+   * and running approved direct chat actions) rather than Workflow Editor action nodes.
+   */
+  fun isVisibleInWorkflowPalette(nodeType: WorkflowNodeType): Boolean =
+    nodeType != WorkflowNodeType.ACTION_APP
+
+  private val activePluginContextPrefixRegex =
+    Regex("^\\[Active Plugin & Data Access Context:(.*?)\\]\\s*", setOf(RegexOption.DOT_MATCHES_ALL))
+
+  private val atMentionTokenRegex =
+    Regex("(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_\\-]*)(?::([A-Za-z0-9_\\-]+))?")
+
+  fun stripActivePluginContextPrefix(prompt: String): String =
+    activePluginContextPrefixRegex.replace(prompt.trim(), "").trim()
+
+  private fun normalizeLookupKey(raw: String): String =
+    raw.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+
+  private fun resolveCapabilityByToken(rawToken: String): IntegrationDefinition? {
+    val norm = normalizeLookupKey(rawToken)
+    if (norm.isEmpty()) return null
+    for (cap in capabilities) {
+      val def = cap.definition
+      val candidates = listOf(def.id, def.name) + pluginSynonyms[def.id].orEmpty()
+      if (candidates.any { normalizeLookupKey(it) == norm }) {
+        return def
+      }
+    }
+    return null
+  }
+
+  /**
+   * Extracts App Plugins explicitly addressed in AI Chat via `@plugin` / `@PluginName:Action`
+   * syntax or the composer's `[Active Plugin & Data Access Context: ...]` header.
+   * Ignores email addresses such as `user@gmail.com`.
+   */
+  fun extractExplicitPluginMentions(prompt: String): List<IntegrationDefinition> {
+    val found = mutableListOf<IntegrationDefinition>()
+    val seenIds = mutableSetOf<String>()
+
+    fun record(def: IntegrationDefinition?) {
+      if (def != null && seenIds.add(def.id)) {
+        found += def
+      }
+    }
+
+    activePluginContextPrefixRegex.find(prompt.trim())?.groupValues?.getOrNull(1)?.let { header ->
+      header.split("|").forEach { segment ->
+        val rawName =
+          segment
+            .substringBefore("->")
+            .substringBefore("(")
+            .substringBefore("[")
+            .trim()
+        record(resolveCapabilityByToken(rawName))
+      }
+    }
+
+    val body = stripActivePluginContextPrefix(prompt)
+    atMentionTokenRegex.findAll(body).forEach { match ->
+      val token = match.groupValues[1]
+      record(resolveCapabilityByToken(token))
+    }
+
+    return found
+  }
+
+  /**
+   * Resolves App Plugins targeted by an AI Chat message—either explicitly via `@plugin` mentions /
+   * composer chips, or naturally (e.g., "read my gmail and rewrite it", "send a slack message").
+   * Pure conceptual questions ("what is github?", "explain slack") and explicit workflow-builder
+   * prompts return an empty list so normal AI Chat is never interrupted.
+   */
+  fun resolveTargetPluginsForChat(prompt: String): List<IntegrationDefinition> {
+    val explicit = extractExplicitPluginMentions(prompt)
+    if (explicit.isNotEmpty()) return explicit
+
+    val body = stripActivePluginContextPrefix(prompt).trim()
+    val lower = body.lowercase(Locale.US)
+    if (lower.isEmpty()) return emptyList()
+
+    val isPureQuestion =
+      lower.startsWith("what is ") ||
+        lower.startsWith("what are ") ||
+        lower.startsWith("who made ") ||
+        lower.startsWith("who owns ") ||
+        lower.startsWith("explain ") ||
+        lower.startsWith("how does ") ||
+        lower.startsWith("how to use ") ||
+        lower.startsWith("compare ") ||
+        lower.startsWith("difference between ")
+    if (isPureQuestion) return emptyList()
+
+    // Don't hijack explicit workflow-architecture questions in AI Chat.
+    if (lower.contains("workflow") || lower.contains("node graph") || lower.contains("node action")) {
+      return emptyList()
+    }
+
+    val detected = detectPluginsFromPrompt(body)
+    if (detected.isEmpty()) return emptyList()
+
+    val directIntentPattern =
+      Regex(
+        "\\b(read|fetch|get|list|show|view|check|find|search|query|latest|recent|summariz\\w*|analyz\\w*|rewrite|rephrase|improve|polish|proofread|translate|draft|send|post|publish|create|update|delete|remove|append|dispatch|reply|forward|upload|comment|archive|notify)\\b"
+      )
+    val referencesPersonalAccount =
+      detected.any { def ->
+        val nameLower = def.name.lowercase(Locale.US)
+        lower.contains("my $nameLower") || lower.contains("my ${def.id}") ||
+          pluginSynonyms[def.id].orEmpty().any { syn -> lower.contains("my ${syn.lowercase(Locale.US)}") }
+      }
+
+    return if (referencesPersonalAccount || directIntentPattern.containsMatchIn(lower)) {
+      detected
+    } else {
+      emptyList()
+    }
+  }
+
+  /**
+   * Returns true when a chat prompt targeting an @plugin asks to fetch, read, inspect, summarize,
+   * explain, translate, draft, or rewrite plugin data inside AI Chat rather than mutating state
+   * on the external app immediately.
+   */
+  fun isReadOrRewriteIntent(prompt: String): Boolean {
+    val lower = stripActivePluginContextPrefix(prompt).lowercase(Locale.US)
+    if (lower.isBlank()) return true
+
+    val mutatingPatterns =
+      listOf(
+        "\\bsend\\b",
+        "\\bpost\\b",
+        "\\bpublish\\b",
+        "\\bcreate\\b",
+        "\\bupdate\\b",
+        "\\bdelete\\b",
+        "\\bremove\\b",
+        "\\bappend\\b",
+        "\\bdispatch\\b",
+        "\\breply\\b",
+        "\\bforward\\b",
+        "\\bupload\\b",
+        "\\bcomment\\b",
+        "\\barchive\\b",
+        "\\bnotify\\b",
+      )
+    val readOrRewritePatterns =
+      listOf(
+        "\\bread\\b",
+        "\\bfetch\\b",
+        "\\bget\\b",
+        "\\blist\\b",
+        "\\bshow\\b",
+        "\\bview\\b",
+        "\\bcheck\\b",
+        "\\bfind\\b",
+        "\\bsearch\\b",
+        "\\bquery\\b",
+        "\\blatest\\b",
+        "\\brecent\\b",
+        "\\bsummariz",
+        "\\banalyz",
+        "\\bexplain\\b",
+        "\\brewrite\\b",
+        "\\brephrase\\b",
+        "\\bimprove\\b",
+        "\\bpolish\\b",
+        "\\bproofread\\b",
+        "\\btranslate\\b",
+        "\\bedit text\\b",
+        "\\bdraft\\b",
+      )
+
+    val hasMutating = mutatingPatterns.any { Regex(it).containsMatchIn(lower) }
+    val hasReadOrRewrite = readOrRewritePatterns.any { Regex(it).containsMatchIn(lower) }
+    if (!hasMutating) return true
+    // If user asks to rewrite/draft/summarize before sending (e.g. "rewrite before sending", "don't send"), keep read/rewrite mode.
+    val defersSend =
+      hasReadOrRewrite &&
+        (lower.contains("before send") || lower.contains("don't send") || lower.contains("do not send") || lower.contains("draft only") || lower.contains("just rewrite"))
+    return defersSend
+  }
+
+  /**
+   * Returns the preferred read-only action for fetching context into AI Chat, if supported.
+   */
+  fun preferredReadActionForPlugin(pluginId: String): RegisteredPluginActionSpec? {
+    val cap = getCapability(pluginId) ?: return null
+    return cap.actions.firstOrNull { it.isReadOnly }
+      ?: cap.actions.firstOrNull {
+        val l = it.actionName.lowercase(Locale.US)
+        l.contains("read") || l.contains("list") || l.contains("get") || l.contains("query") || l.contains("search")
+      }
   }
 
   fun analyzeRequest(
@@ -586,33 +784,38 @@ object PluginCapabilityRegistry {
   ): RegisteredPluginActionSpec {
     val id = cap.definition.id
     val actions = cap.actions
+    val wantsRead =
+      lowerGoal.contains("find") || lowerGoal.contains("invoice") || lowerGoal.contains("read") ||
+        lowerGoal.contains("search") || lowerGoal.contains("attachment") || lowerGoal.contains("fetch") ||
+        lowerGoal.contains("show") || lowerGoal.contains("list") || lowerGoal.contains("latest") ||
+        lowerGoal.contains("recent") || lowerGoal.contains("summariz") || lowerGoal.contains("rewrite")
     return when (id) {
       "gmail" ->
         when {
-          lowerGoal.contains("find") || lowerGoal.contains("invoice") || lowerGoal.contains("read") ||
-            lowerGoal.contains("search") || lowerGoal.contains("attachment") || (total > 1 && position == 0) ->
-            actions.firstOrNull { it.actionName.contains("Read", true) } ?: actions.first()
           lowerGoal.contains("draft") ->
             actions.firstOrNull { it.actionName.contains("Draft", true) } ?: actions.first()
+          wantsRead || (total > 1 && position == 0) ->
+            actions.firstOrNull { it.actionName.contains("Read", true) } ?: actions.first()
           else -> actions.firstOrNull { it.actionName.contains("Send", true) } ?: actions.first()
         }
       "google_workspace" ->
         when {
           lowerGoal.contains("save") || lowerGoal.contains("attachment") || lowerGoal.contains("folder") || lowerGoal.contains("drive") ->
             actions.firstOrNull { it.actionName.contains("Folder", true) } ?: actions.first()
-          lowerGoal.contains("read") && !lowerGoal.contains("append") ->
+          wantsRead && !lowerGoal.contains("append") ->
             actions.firstOrNull { it.actionName.contains("Read", true) } ?: actions.first()
           else -> actions.firstOrNull { it.actionName.contains("Append", true) } ?: actions.first()
         }
       "slack" ->
         when {
-          lowerGoal.contains("list") -> actions.firstOrNull { it.actionName.contains("List", true) } ?: actions.first()
+          wantsRead && !lowerGoal.contains("send") && !lowerGoal.contains("post") ->
+            actions.firstOrNull { it.actionName.contains("List", true) } ?: actions.first()
           lowerGoal.contains("update") -> actions.firstOrNull { it.actionName.contains("Update", true) } ?: actions.first()
           else -> actions.firstOrNull { it.actionName.contains("Send", true) } ?: actions.first()
         }
       "notion" ->
         when {
-          lowerGoal.contains("query") || lowerGoal.contains("find") || lowerGoal.contains("search") ->
+          lowerGoal.contains("query") || (wantsRead && !lowerGoal.contains("create") && !lowerGoal.contains("update")) ->
             actions.firstOrNull { it.actionName.contains("Query", true) } ?: actions.first()
           lowerGoal.contains("update") -> actions.firstOrNull { it.actionName.contains("Update", true) } ?: actions.first()
           else -> actions.firstOrNull { it.actionName.contains("Create", true) } ?: actions.first()

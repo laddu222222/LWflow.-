@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -205,7 +206,7 @@ fun InstalledPluginsScreen(
       }
 
       LazyColumn(
-        modifier = Modifier.widthIn(max = 840.dp).fillMaxSize(),
+        modifier = Modifier.widthIn(max = 840.dp).fillMaxSize().imePadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 128.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -214,7 +215,7 @@ fun InstalledPluginsScreen(
             EmptyStateCard(
               icon = Icons.Default.Extension,
               title = "No plugins installed yet",
-              message = "Install plugins from the App Plugin Store to connect accounts and automate tasks.",
+              message = "Install plugins from the App Plugin Store to read app data, rewrite content, and run approved actions directly in AI Chat using @mentions.",
               actionLabel = "Browse Plugin Store",
               onAction = onBrowseStore,
             )
@@ -471,7 +472,7 @@ fun ActionsLibraryScreen(
       }
 
       LazyColumn(
-        modifier = Modifier.widthIn(max = 840.dp).fillMaxSize(),
+        modifier = Modifier.widthIn(max = 840.dp).fillMaxSize().imePadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {

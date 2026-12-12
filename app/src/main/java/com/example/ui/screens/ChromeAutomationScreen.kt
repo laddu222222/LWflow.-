@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -329,7 +330,7 @@ fun ChromeAutomationScreen(
     val imeVisible = WindowInsets.isImeVisible
     val hasBottomBarClearance = !useRail && !imeVisible
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().imePadding()) {
       if (chromeMode == 0) {
         ChromeTopToolbar(
           activeTab = activeTab,

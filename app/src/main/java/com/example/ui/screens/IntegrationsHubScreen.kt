@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -246,10 +247,12 @@ fun IntegrationsHubScreen(
       val q = searchQuery.trim().lowercase()
       val featuredPlugins = remember(q, selectedCategoryPill, allInstalledIds) {
         IntegrationCatalog.integrations.filter { def ->
+          val registeredActions = com.example.domain.engine.PluginCapabilityRegistry.getCapability(def.id)?.actions.orEmpty()
           val matchesQuery = q.isEmpty() ||
             def.name.lowercase().contains(q) ||
             def.summary.lowercase().contains(q) ||
-            def.actions.any { it.lowercase().contains(q) }
+            def.actions.any { it.lowercase().contains(q) } ||
+            registeredActions.any { it.actionName.lowercase().contains(q) || it.description.lowercase().contains(q) }
 
           val matchesCategory = when (selectedCategoryPill) {
             "All" -> true
@@ -269,7 +272,7 @@ fun IntegrationsHubScreen(
           .statusBarsPadding(),
       ) {
         LazyColumn(
-          modifier = Modifier.fillMaxSize(),
+          modifier = Modifier.fillMaxSize().imePadding(),
           contentPadding = PaddingValues(top = 12.dp, bottom = 120.dp),
           verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -729,8 +732,11 @@ fun IntegrationsHubScreen(
                       horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                       Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFFACC15), modifier = Modifier.size(12.dp))
+                      val actionCount = remember(def.id) {
+                        com.example.domain.engine.PluginCapabilityRegistry.getCapability(def.id)?.actions?.size ?: def.actions.size
+                      }
                       Text(
-                        text = "4.8 (120k+) • ${def.actions.size} actions",
+                        text = "4.8 (120k+) • $actionCount actions",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
@@ -805,6 +811,7 @@ fun IntegrationsHubScreen(
           onDismissRequest = { showFilterSheet = false },
           containerColor = if (isDark) GlassPanelDark else MaterialTheme.colorScheme.surface,
           contentColor = MaterialTheme.colorScheme.onSurface,
+          contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         ) {
           Column(
             modifier = Modifier
@@ -1079,17 +1086,22 @@ private fun ConnectAccountSheet(
   var isAuthenticatingGoogle by remember { mutableStateOf(false) }
   var localError by remember(definition.id, selectedMethod) { mutableStateOf<String?>(null) }
 
+  val connectSheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
     onDismissRequest = onDismiss,
+    sheetState = connectSheetState,
     containerColor = if (isDark) GlassPanelDark else MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
+    contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    modifier = Modifier.statusBarsPadding(),
   ) {
+    com.example.ui.components.ImeFirstBackHandler()
     Column(
       modifier =
         Modifier.fillMaxWidth()
-          .verticalScroll(rememberScrollState())
           .navigationBarsPadding()
           .imePadding()
+          .verticalScroll(rememberScrollState())
           .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -1630,17 +1642,22 @@ fun PluginOptionsSheet(
   val isDark = isDarkSurfaceTheme()
   val isConnected = linkedAccounts.isNotEmpty()
 
+  val detailSheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
     onDismissRequest = onDismiss,
+    sheetState = detailSheetState,
     containerColor = if (isDark) GlassPanelDark else MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
+    contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    modifier = Modifier.statusBarsPadding(),
   ) {
+    com.example.ui.components.ImeFirstBackHandler()
     Column(
       modifier = modifier
         .fillMaxWidth()
-        .verticalScroll(rememberScrollState())
         .navigationBarsPadding()
         .imePadding()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {

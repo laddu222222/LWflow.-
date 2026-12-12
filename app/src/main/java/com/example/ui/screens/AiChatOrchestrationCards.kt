@@ -15,12 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
@@ -325,9 +324,9 @@ internal fun AiChatTaskCard(
             modifier = Modifier.testTag("chat_card_workflow_proposal"),
           ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Icon(Icons.Default.AccountTree, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+              Icon(Icons.Default.Extension, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
               Text(
-                text = proposal?.title ?: "Workflow Proposal",
+                text = "Plugin Action Plan",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
@@ -368,6 +367,38 @@ internal fun AiChatTaskCard(
                 }
               }
             }
+            val previewNode = proposal?.nodes?.firstOrNull { it.type == com.example.domain.model.WorkflowNodeType.ACTION_APP }
+            if (previewNode != null) {
+              val previewCfg = previewNode.parsedConfigObject()
+              val methodLabel = previewCfg.optString("method").ifBlank { "POST" }
+              val endpointLabel = previewCfg.optString("operation").ifBlank { previewNode.endpointOrExpression }
+              val bodyLabel = previewCfg.optString("body").ifBlank { previewNode.payloadTemplate }.trim()
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(
+                    text = "$methodLabel $endpointLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonCyan,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (bodyLabel.isNotBlank() && bodyLabel != "{}") {
+                    Text(
+                      text = bodyLabel.take(420),
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 6,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+            }
             if (task.collectedInputs.isNotEmpty()) {
               Text(
                 text = "Inputs: ${task.collectedInputs.entries.joinToString(", ") { "${it.key}=${it.value}" }}",
@@ -387,15 +418,7 @@ internal fun AiChatTaskCard(
               ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Approve & Run")
-              }
-              OutlinedButton(
-                onClick = { onEditProposalWorkflow(task.taskId) },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("chat_proposal_edit"),
-              ) {
-                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Edit Workflow")
+                Text("Approve & Run in Chat")
               }
               TextButton(
                 onClick = { onCancelTask(task.taskId) },
@@ -545,8 +568,8 @@ internal fun AiChatTaskCard(
             task.steps.forEach { step ->
               StepStatusRow(step)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-              if (task.status == ChatTaskLifecycleStatus.FAILED || task.status == ChatTaskLifecycleStatus.PARTIAL_SUCCESS) {
+            if (task.status == ChatTaskLifecycleStatus.FAILED || task.status == ChatTaskLifecycleStatus.PARTIAL_SUCCESS) {
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                   onClick = { onRetryTask(task.taskId) },
                   contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -555,14 +578,6 @@ internal fun AiChatTaskCard(
                   Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
                   Text("Retry Safe")
-                }
-              }
-              if (task.proposal != null) {
-                OutlinedButton(
-                  onClick = { onOpenWorkflowEditor(task.taskId) },
-                  modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("chat_result_open_workflow"),
-                ) {
-                  Text("Open Workflow")
                 }
               }
             }

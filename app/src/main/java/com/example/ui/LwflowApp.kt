@@ -376,6 +376,7 @@ private fun LwflowMainShell(
   val isConnectingIntegration by viewModel.isConnectingIntegration.collectAsStateWithLifecycle()
   val installedPluginIds by viewModel.installedPluginIds.collectAsStateWithLifecycle()
   val installingPluginIds by viewModel.installingPluginIds.collectAsStateWithLifecycle()
+  val pluginPermissionModes by viewModel.pluginPermissionModes.collectAsStateWithLifecycle()
   val pluginLogs by viewModel.pluginLogs.collectAsStateWithLifecycle()
   val isSavingCustomConnector by viewModel.isSavingCustomConnector.collectAsStateWithLifecycle()
   val isSavingAiAgent by viewModel.isSavingAiAgent.collectAsStateWithLifecycle()
@@ -469,6 +470,15 @@ private fun LwflowMainShell(
 
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
+  val isHomeTab = currentRoute == LwflowRoutes.HOME
+
+  LaunchedEffect(isHomeTab) {
+    if (!isHomeTab && drawerState.isOpen) {
+      drawerState.close()
+    }
+  }
+
+  com.example.ui.components.ImeFirstBackHandler()
 
   BackHandler(enabled = drawerState.isOpen) {
     scope.launch { drawerState.close() }
@@ -485,6 +495,7 @@ private fun LwflowMainShell(
     session = session,
     activeWorkspaceName = activeWsName,
     activeEnvironment = activeEnvironment,
+    gesturesEnabled = isHomeTab,
     onNavigate = { route ->
       scope.launch { drawerState.close() }
       if (route in primaryTabs.map { it.route }) {
@@ -857,17 +868,34 @@ private fun LwflowMainShell(
                         navController.navigate(LwflowRoutes.pluginConnect(def.id)) { launchSingleTop = true }
                       },
                       onOpenOptions = { optionsSheetPluginId = def.id },
-                      onAddActionToWorkflow = { actionName, actionId ->
-                        viewModel.addPluginActionToWorkflow(
-                          workspaceId = wsId,
-                          pluginId = def.id,
-                          pluginName = def.name,
-                          actionName = actionName,
-                          actionId = actionId,
-                        ) {
-                          navController.navigate(LwflowRoutes.WORKFLOW_EDITOR) { launchSingleTop = true }
+                      onTryInChat = { initialPrompt ->
+                        navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true }
+                        if (initialPrompt.isNotBlank()) {
+                          viewModel.sendAiChatMessage(initialPrompt)
                         }
                       },
+                      onTestConnection = { acc, onResult ->
+                        viewModel.verifyIntegrationConnection(acc) { msg ->
+                          val failed = msg.contains("fail", ignoreCase = true) ||
+                            msg.contains("error", ignoreCase = true) ||
+                            msg.contains("missing", ignoreCase = true) ||
+                            msg.contains("invalid", ignoreCase = true)
+                          onResult(!failed, msg)
+                        }
+                      },
+                      onDisconnectAccount = { acc ->
+                        viewModel.disconnectIntegration(acc.connectionId, acc.integrationName)
+                      },
+                      onUninstall = {
+                        viewModel.uninstallPlugin(
+                          pluginId = def.id,
+                          pluginName = def.name,
+                          connectionIds = linked.map { it.connectionId },
+                        )
+                      },
+                      onViewLogs = { optionsSheetPluginId = def.id },
+                      permissionMode = com.example.domain.engine.PluginChatPermissionMode.fromWire(pluginPermissionModes[def.id]),
+                      onChangePermissionMode = { mode -> viewModel.setPluginPermissionMode(def.id, mode) },
                     )
                   }
                 }
@@ -936,7 +964,10 @@ private fun LwflowMainShell(
                       definition = def,
                       accountLabel = accountLabel,
                       onDone = { navController.popBackStack() },
-                      onManageAccount = { optionsSheetPluginId = def.id },
+                      onManageAccount = { navController.popBackStack() },
+                      onTryInChat = {
+                        navController.navigate(LwflowRoutes.AI_CHAT) { launchSingleTop = true }
+                      },
                     )
                   }
                 }

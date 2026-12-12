@@ -8,10 +8,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -272,11 +275,14 @@ fun WorkflowsScreen(
     floatingActionButton = {
       val wsId = (dashboardState as? UiState.Success)?.data?.activeWorkspace?.workspaceId
       if (wsId != null) {
-        FloatingActionButton(
-          onClick = { onCreateBlankWorkflow(wsId) },
-          modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp).testTag("fab_new_workflow"),
-        ) {
-          Icon(Icons.Default.Add, contentDescription = "Create workflow")
+        val imeBottom = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+        if (imeBottom == 0) {
+          FloatingActionButton(
+            onClick = { onCreateBlankWorkflow(wsId) },
+            modifier = Modifier.navigationBarsPadding().padding(bottom = 84.dp).testTag("fab_new_workflow"),
+          ) {
+            Icon(Icons.Default.Add, contentDescription = "Create workflow")
+          }
         }
       }
     },
@@ -351,7 +357,10 @@ fun WorkflowsScreen(
             }
           }
 
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.TopCenter) {
+        Box(
+          modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding).imePadding(),
+          contentAlignment = Alignment.TopCenter,
+        ) {
           LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 148.dp),
@@ -611,12 +620,16 @@ fun WorkflowsScreen(
   if (showTemplatesSheet) {
     val wsId = (dashboardState as? UiState.Success)?.data?.activeWorkspace?.workspaceId
     if (wsId != null) {
-      ModalBottomSheet(onDismissRequest = { showTemplatesSheet = false }) {
+      ModalBottomSheet(
+        onDismissRequest = { showTemplatesSheet = false },
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+      ) {
         Column(
           modifier =
             Modifier.fillMaxWidth()
-              .verticalScroll(rememberScrollState())
               .navigationBarsPadding()
+              .imePadding()
+              .verticalScroll(rememberScrollState())
               .padding(horizontal = 20.dp, vertical = 8.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

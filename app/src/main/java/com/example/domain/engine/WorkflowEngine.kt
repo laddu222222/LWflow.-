@@ -167,9 +167,14 @@ object WorkflowEngine {
       }
     }
 
+    val flowOrdered =
+      ordered
+        .filter { it.id in layerById }
+        .sortedWith(compareBy<WorkflowNode>({ layerById[it.id] ?: Int.MAX_VALUE }, { if (it.type.isTrigger) 0 else 1 }))
+
     val rowCounterByLayer = mutableMapOf<Int, Int>()
     val basePositions = mutableMapOf<String, Pair<Float, Float>>()
-    for (node in nodes) {
+    for (node in flowOrdered) {
       val layer = layerById[node.id] ?: continue
       val row = rowCounterByLayer[layer] ?: 0
       rowCounterByLayer[layer] = row + 1
@@ -185,10 +190,27 @@ object WorkflowEngine {
       }
     }
 
-    return nodes.map { node ->
-      val pos = basePositions[node.id] ?: (72f to 96f)
-      node.copy(posX = pos.first, posY = pos.second)
+    val sequencedResult = mutableListOf<WorkflowNode>()
+    val emittedIds = mutableSetOf<String>()
+    for (node in flowOrdered) {
+      if (emittedIds.add(node.id)) {
+        val pos = basePositions[node.id] ?: (72f to 96f)
+        sequencedResult += node.copy(posX = pos.first, posY = pos.second)
+      }
+      subNodesByConsumer[node.id].orEmpty().forEach { subNode ->
+        if (emittedIds.add(subNode.id)) {
+          val pos = basePositions[subNode.id] ?: (72f to 246f)
+          sequencedResult += subNode.copy(posX = pos.first, posY = pos.second)
+        }
+      }
     }
+    nodes.forEach { node ->
+      if (emittedIds.add(node.id)) {
+        val pos = basePositions[node.id] ?: (72f to 96f)
+        sequencedResult += node.copy(posX = pos.first, posY = pos.second)
+      }
+    }
+    return sequencedResult
   }
 
   /**

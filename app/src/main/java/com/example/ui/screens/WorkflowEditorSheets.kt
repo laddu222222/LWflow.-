@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -135,7 +137,10 @@ fun AddWorkflowNodeSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
     dragHandle = null,
+    contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    modifier = Modifier.statusBarsPadding(),
   ) {
+    com.example.ui.components.ImeFirstBackHandler()
     NodeLibraryPanelContent(
       onAddNode = onAddNode,
       onAddCatalogItem = onAddCatalogItem,
@@ -181,7 +186,9 @@ fun NodeLibraryPanelContent(
 
   val allCatalogNodes =
     remember {
-      NodeCategoryCatalog.items.distinctBy { it.name.trim().lowercase() }
+      NodeCategoryCatalog.items
+        .filter { com.example.domain.engine.PluginCapabilityRegistry.isVisibleInWorkflowPalette(it.nodeType) }
+        .distinctBy { it.name.trim().lowercase() }
     }
 
   val filterCounts =
@@ -496,7 +503,10 @@ fun NodeInspectorSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
     dragHandle = null,
+    contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    modifier = Modifier.statusBarsPadding(),
   ) {
+    com.example.ui.components.ImeFirstBackHandler()
     NodeInspectorContent(
       node = node,
       allNodes = allNodes,
@@ -657,12 +667,21 @@ fun NodeInspectorContent(
     remember(node, label, paramValues, runtimeSettings, ownerWorkflowId, routingPolicy, subAgents, modelParams, selectedAiModelConfigId) {
       buildDraftNode()
     }
+  val activeSchema =
+    remember(node, initialSnapshot.catalogItem, paramValues["providerKey"]) {
+      NodeConfigurationEngine.schemaFor(
+        node = node,
+        liveValues = paramValues,
+        catalogItem = initialSnapshot.catalogItem,
+      )
+    }
   val liveValidationErrors =
-    remember(liveDraftNode, initialSnapshot.schema, initialSnapshot.effectiveStatus, initialSnapshot.catalogItem) {
+    remember(liveDraftNode, activeSchema, initialSnapshot.effectiveStatus, initialSnapshot.catalogItem, paramValues, runtimeSettings) {
       NodeConfigurationEngine.validateNode(
         node = liveDraftNode,
         snapshot =
           initialSnapshot.copy(
+            schema = activeSchema,
             values = paramValues,
             settings = runtimeSettings,
           ),
@@ -1036,7 +1055,7 @@ fun NodeInspectorContent(
           )
 
           UniversalNodeParametersSection(
-            schema = initialSnapshot.schema,
+            schema = activeSchema,
             effectiveStatus = initialSnapshot.effectiveStatus,
             nodeLabel = label.ifBlank { node.label },
             ownerWorkflowId = ownerWorkflowId,

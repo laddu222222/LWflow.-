@@ -567,6 +567,11 @@ internal fun UniversalParameterField(
     }
 
     NodeParameterType.SELECT -> {
+      val allowCustomValue =
+        spec.supportsExpressions ||
+          spec.testTagOverride == "inspector_endpoint_input" ||
+          spec.key == "eventType" ||
+          spec.key == "operation"
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FieldLabelHeader(label = spec.label, required = spec.required)
         FlowRow(
@@ -581,6 +586,16 @@ internal fun UniversalParameterField(
               modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("${fieldTag}_${opt.value}"),
             )
           }
+        }
+        if (allowCustomValue) {
+          OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = if (spec.placeholder.isNotBlank()) ({ Text(spec.placeholder) }) else null,
+            singleLine = true,
+            isError = error != null,
+            modifier = Modifier.fillMaxWidth().testTag(fieldTag),
+          )
         }
         if (error != null) {
           Text(

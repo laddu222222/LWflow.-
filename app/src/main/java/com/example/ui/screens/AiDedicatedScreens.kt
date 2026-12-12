@@ -754,6 +754,7 @@ fun AiChatScreen(
                             } else if (
                               cardTask == null &&
                                 !msg.isUser &&
+                                !msg.text.contains("plugin", ignoreCase = true) &&
                                 msg.text.contains("workflow", ignoreCase = true) &&
                                 (msg.text.contains("node", ignoreCase = true) ||
                                   msg.text.contains("trigger", ignoreCase = true) ||
